@@ -298,8 +298,8 @@ class ServerConfig:
     # (MCP 2025-11-25 §security). When unset and `public_url` is configured,
     # the scheme://host[:port] derived from it is used. When unset on a
     # localhost bind, MCPServer applies its own localhost wildcard defaults.
-    # Wildcard ports work as ``http://example.com:*``. Same shape as
-    # ``allowed_hosts`` but for the Origin header rather than Host.
+    # Wildcard ports work as ``http://example.com:*``. ``allowed_hosts`` is
+    # unrelated: it is the client IP allowlist, not a Host header list.
     allowed_origins: list[str] | None = None
     # IPs of reverse proxies whose X-Forwarded-For / Forwarded headers
     # we trust for client-IP attribution. Empty (default) means we only

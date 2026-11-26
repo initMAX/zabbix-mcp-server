@@ -281,9 +281,10 @@ compact_output = true
 # ---------------------------------------------------------------------------
 # List of allowed Origin header values. Bad Origin returns HTTP 403; bad
 # Host returns 421. The whole protection layer is OFF when none of
-# `public_url`, `allowed_origins`, `allowed_hosts` are set on a non-localhost
-# bind (BC). The moment ANY of them is configured, protection flips on
-# automatically.
+# `public_url` and `allowed_origins` are set on a non-localhost bind (BC). The
+# moment either is configured, protection flips on automatically. The IP
+# allowlist `allowed_hosts` is a list of client addresses and plays no part
+# here: the Host header holds the address a client used to reach this server.
 #
 # Smart default: if `public_url` above is set (e.g. "https://mcp.example.com"),
 # the host[:port] and scheme://host[:port] are added to the Host / Origin

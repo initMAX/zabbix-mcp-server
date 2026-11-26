@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **An IP allowlist (`[server].allowed_hosts`) made every request fail with "Invalid Host header"** ([#112](https://github.com/initMAX/zabbix-mcp-server/issues/112)). The list holds client addresses and networks, but it was also handed to the SDK as the list of valid `Host` header values, which are the address a client used to reach the server (`10.1.2.3:8080`). A network never matches a `Host` value, and a bare address lacks the port, so with the list set the SDK answered every request with HTTP 421. The list is no longer used for the `Host` check and no longer switches DNS-rebinding protection on by itself; `public_url` and `allowed_origins` do, as documented, and the IP allowlist keeps being enforced as before.
+
 ## v1.43 - 2026-11-13
 
 The fields of `selectXxx` in the tool schemas ([#106](https://github.com/initMAX/zabbix-mcp-server/issues/106), @Amelkahil), the part of that issue v1.42 left for later.
