@@ -2233,21 +2233,28 @@ def _build_transport_security(config: AppConfig, host: str, port: int) -> Transp
 
     We keep that BC in the no-config case (return None and let MCPServer
     decide), but the moment the operator declares ``public_url`` or sets
-    ``allowed_hosts`` / ``allowed_origins`` explicitly, we flip
-    DNS-rebinding protection on. ``public_url`` alone is enough on its
-    own - we derive ``host:port`` for Host and ``scheme://host[:port]``
-    for Origin, which covers the typical reverse-proxy deployment.
+    ``allowed_origins`` explicitly, we flip DNS-rebinding protection on.
+    ``public_url`` alone is enough on its own - we derive ``host:port``
+    for Host and ``scheme://host[:port]`` for Origin, which covers the
+    typical reverse-proxy deployment.
+
+    ``[server].allowed_hosts`` is deliberately not used here. It is the
+    *client* IP / CIDR allowlist, enforced by ``_IPAllowlistMiddleware``,
+    while the Host header carries the address the client used to reach
+    *this* server. Copying client addresses into the Host allowlist never
+    matched a real request (a CIDR is not a Host value, and a bare IP
+    lacks the port), so setting an IP allowlist made the SDK answer every
+    request with 421 "Invalid Host header".
 
     Returns None when there is no config at all, in which case MCPServer
     falls back to its localhost-only smart default when bound to
     127.0.0.1 / ::1 / localhost, or leaves protection off when bound to
     0.0.0.0. Callers should log a warning in the latter case.
     """
-    explicit_hosts = list(config.server.allowed_hosts or [])
     explicit_origins = list(config.server.allowed_origins or [])
     public_url = (config.server.public_url or "").rstrip("/")
 
-    if not explicit_hosts and not explicit_origins and not public_url:
+    if not explicit_origins and not public_url:
         return None
 
     derived_host = ""
@@ -2259,7 +2266,7 @@ def _build_transport_security(config: AppConfig, host: str, port: int) -> Transp
             derived_host = parsed.hostname if not parsed.port else f"{parsed.hostname}:{parsed.port}"
             derived_origin = f"{parsed.scheme}://{derived_host}"
 
-    allowed_hosts = explicit_hosts.copy()
+    allowed_hosts: list[str] = []
     if derived_host and derived_host not in allowed_hosts:
         allowed_hosts.append(derived_host)
     # Keep localhost reachable for /health probes from the same box.
@@ -4831,7 +4838,7 @@ def run_server(
         )
     elif host not in ("127.0.0.1", "localhost", "::1") and transport != "stdio":
         logger.warning(
-            "DNS rebinding protection is OFF (host='%s', no public_url / allowed_hosts / allowed_origins set). "
+            "DNS rebinding protection is OFF (host='%s', no public_url / allowed_origins set). "
             "MCP 2025-11-25 spec recommends Origin/Host validation. Set [server].public_url or "
             "[server].allowed_origins in config.toml to enable.",
             host,

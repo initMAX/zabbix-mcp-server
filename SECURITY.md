@@ -102,7 +102,7 @@ For additional origins (e.g. an internal admin dashboard at a different URL), po
 allowed_origins = ["https://app.example.com", "https://office.example.com:*"]
 ```
 
-When `public_url`, `allowed_origins`, and `allowed_hosts` are all unset on a non-localhost bind, protection stays off (backwards compat) and the server logs a startup warning pointing here.
+When `public_url` and `allowed_origins` are both unset on a non-localhost bind, protection stays off (backwards compat) and the server logs a startup warning pointing here.
 
 ### Read-Only Mode
 
