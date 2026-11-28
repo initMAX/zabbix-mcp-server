@@ -42,6 +42,8 @@ from __future__ import annotations
 import re
 
 # First release that has the method (methods present in 5.0 are not listed).
+# module.* is one of those: the reference pages list it only since 6.4, but
+# every release from 5.0.47 on answers it (frontend modules arrived in 5.0).
 METHOD_SINCE: dict[str, str] = {
     # Zabbix 5.2
     "authentication.get": "5.2",
@@ -97,12 +99,6 @@ METHOD_SINCE: dict[str, str] = {
     "userdirectory.get": "6.2",
     "userdirectory.test": "6.2",
     "userdirectory.update": "6.2",
-    # Zabbix 6.0 (module.* is on the reference pages only since 6.4, but
-    # the API exists and answers on 6.0.48 and 6.2.9)
-    "module.create": "6.0",
-    "module.delete": "6.0",
-    "module.get": "6.0",
-    "module.update": "6.0",
     # Zabbix 6.4
     "connector.create": "6.4",
     "connector.delete": "6.4",

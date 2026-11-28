@@ -129,12 +129,35 @@ def rewrite(result: Any, api_method: str, call: Callable[[str, dict], Any]) -> l
     the stored form: unreadable, and refused by ``trigger.update``, which is
     the point. Zabbix's own expansion would read well and take the macros
     with it when written back.
+
+    The triggers a row depends on (``selectDependencies``) are rewritten with
+    it: a trigger depends on triggers, a prototype on prototypes and triggers.
     """
-    rows = [row for row in _rows(result)
+    rows = _rows(result)
+    failed = _rewrite_rows(rows, api_method, call)
+    dependencies = [d for row in rows for d in _rows(row.get("dependencies"))]
+    if dependencies:
+        failed.extend(_rewrite_either(dependencies, api_method, call))
+    return failed
+
+
+def _rewrite_either(rows: list[dict], first: str, call: Callable[[str, dict], Any]) -> list[str]:
+    """``_rewrite_rows`` for rows that are triggers or trigger prototypes: looked up as
+    *first*, and what that does not find as the other of the two."""
+    missing = _rewrite_rows(rows, first, call)
+    if missing:
+        other = "triggerprototype.get" if first == "trigger.get" else "trigger.get"
+        missing = _rewrite_rows([t for t in rows if str(t.get("triggerid")) in set(missing)], other, call)
+    return missing
+
+
+def _rewrite_rows(result: list[dict], api_method: str, call: Callable[[str, dict], Any]) -> list[str]:
+    rows = [row for row in result
             if row.get("triggerid") and any(_PLACEHOLDER.search(str(row.get(f) or "")) for f in FIELDS)]
     if not rows:
         return []
-    ids = [str(row["triggerid"]) for row in rows]
+    # each trigger once: the events of one trigger all carry it
+    ids = list(dict.fromkeys(str(row["triggerid"]) for row in rows))
     pieces: dict[str, dict] = {}
     for start in range(0, len(ids), _CHUNK):
         answer = call(api_method, {"triggerids": ids[start:start + _CHUNK], "output": ["triggerid"], **_SELECTS})
@@ -158,7 +181,8 @@ def rewrite(result: Any, api_method: str, call: Callable[[str, dict], Any]) -> l
 
 
 # Triggers a get of another object carries (template.get / host.get / item.get with
-# selectTriggers, discoveryrule.get with selectTriggers = its prototypes): the same
+# selectTriggers, discoveryrule.get with selectTriggers = its prototypes, event.get
+# with selectRelatedObject): the same
 # stored form, which a model copying a template sends to trigger_create as it is.
 NESTED = (("triggers", "trigger.get"), ("triggerPrototypes", "triggerprototype.get"))
 
@@ -182,6 +206,12 @@ def rewrite_nested(result: Any, call: Callable[[str, dict], Any]) -> list[str]:
             # discoveryrule.get selectTriggers lists prototypes under "triggers"
             missing = rewrite([t for t in nested if str(t.get("triggerid")) in set(missing)], "triggerprototype.get", call)
         failed.extend(missing)
+    # event.get selectRelatedObject: one object per event, the trigger for a trigger event
+    # (an item or a discovery rule for the others, an empty list when it is gone)
+    related = [row["relatedObject"] for row in rows
+               if isinstance(row.get("relatedObject"), dict) and row["relatedObject"].get("triggerid")]
+    if related:
+        failed.extend(rewrite(related, "trigger.get", call))
     return failed
 
 

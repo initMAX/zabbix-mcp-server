@@ -47,6 +47,22 @@ _ADMIN_USERNAME = "admin"
 _PASSWORD_LENGTH = 16
 
 
+def admin_enabled(admin_section) -> bool:
+    """Whether ``[admin].enabled`` turns the portal on.
+
+    ``"false"`` in quotes is false (a plain truthiness test started the
+    portal and created its first user); anything that is no spelling of a
+    boolean leaves the portal off.
+    """
+    from zabbix_mcp.config import parse_bool
+    raw = (admin_section or {}).get("enabled")
+    value = parse_bool(raw, False)
+    if value is None:
+        logger.warning("[admin].enabled = %r is not true or false; the admin portal stays off", raw)
+        return False
+    return value
+
+
 def bootstrap_admin_if_needed(config_path: Path | str | None) -> None:
     """Create a first-run admin user if the admin portal is enabled but no
     users exist yet.
@@ -104,7 +120,7 @@ def _bootstrap(config_path: Path | str | None) -> None:
         logger.debug("Admin bootstrap: no [admin] section, skipping")
         return
 
-    if not admin_section.get("enabled", False):
+    if not admin_enabled(admin_section):
         logger.debug("Admin bootstrap: admin.enabled = false, skipping")
         return
 

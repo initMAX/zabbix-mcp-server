@@ -139,8 +139,10 @@ def _render_servers_list(request: Request, admin_app, extra: dict | None = None)
 
         # Use config URL (latest saved), fall back to live
         url = cfg.get("url", live_config.url if live_config else "")
-        read_only = cfg.get("read_only", live_config.read_only if live_config else True)
-        verify_ssl = cfg.get("verify_ssl", live_config.verify_ssl if live_config else True)
+        # as the loader reads them: a quoted "false" is false
+        from zabbix_mcp.config import parse_bool
+        read_only = parse_bool(cfg.get("read_only"), live_config.read_only if live_config else True) is not False
+        verify_ssl = parse_bool(cfg.get("verify_ssl"), live_config.verify_ssl if live_config else True)
 
         # Don't check live status here — it blocks page load.
         # Status will be loaded async via HTMX /servers/{name}/test
@@ -743,6 +745,23 @@ async def server_restart(request: Request) -> Response:
 
     import os
     import threading
+
+    # The portal lives in the process that is about to exit: if config.toml
+    # does not load, nothing comes back up and the repair needs a shell.
+    try:
+        from pathlib import Path
+        from zabbix_mcp.admin.config_writer import config_problem
+        problem = config_problem(Path(admin_app.config_path).read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - a check that cannot run must not block a restart
+        logger.exception("Could not check config.toml before the restart")
+        problem = None
+    if problem:
+        logger.warning("Restart refused, config.toml does not load: %s", problem)
+        return admin_app.flash_redirect(
+            "/servers",
+            f"Not restarted: the server would not start from the current config.toml. {problem}",
+            "danger",
+        )
 
     admin_app.restart_needed = False
     client_ip = request.client.host if request.client else ""

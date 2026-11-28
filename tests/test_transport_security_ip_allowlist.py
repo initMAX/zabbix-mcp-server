@@ -7,10 +7,6 @@
 # Software Foundation, version 3.
 #
 
-"""Unit tests for the admin portal — auth, token store, config writer, audit."""
-
-import hashlib
-
 """``[server].allowed_hosts`` is a client IP allowlist, not a Host header list.
 
 Issue #112: with an IP allowlist set, every request was answered with
@@ -71,7 +67,7 @@ class TestIpAllowlistIsNotAHostAllowlist(unittest.TestCase):
         self.assertNotIn("192.168.1.100", ts.allowed_hosts)
         self.assertEqual(
             ts.allowed_hosts,
-            ["mcp.example.com", "127.0.0.1:8080", "localhost:8080", "[::1]:8080"],
+            ["mcp.example.com", "127.0.0.1:*", "localhost:*", "[::1]:*"],
         )
 
     def test_public_url_still_enables_the_checks(self):
@@ -82,14 +78,23 @@ class TestIpAllowlistIsNotAHostAllowlist(unittest.TestCase):
         self.assertEqual(_status(ts, "attacker.example"), 421)
         self.assertEqual(_status(ts, "mcp.example.com", "https://attacker.example"), 403)
 
-    def test_allowed_origins_still_enable_the_checks(self):
+    def test_allowed_origins_alone_check_the_origin_and_not_the_host(self):
+        # v1.44: on a server other machines reach, with no public_url, the
+        # addresses clients use are not known. The Host check used to run
+        # against localhost alone and refused them all (421).
         cfg = _config(allowed_origins=["https://app.example.com"])
         ts = _build_transport_security(cfg, "0.0.0.0", 8080)
         self.assertIsNotNone(ts)
-        self.assertTrue(ts.enable_dns_rebinding_protection)
+        self.assertFalse(ts.enable_dns_rebinding_protection)
         self.assertEqual(ts.allowed_origins, ["https://app.example.com"])
+
+    def test_allowed_origins_on_a_local_bind_keep_the_host_check(self):
+        cfg = _config(allowed_origins=["https://app.example.com"])
+        ts = _build_transport_security(cfg, "127.0.0.1", 8080)
+        self.assertTrue(ts.enable_dns_rebinding_protection)
         self.assertEqual(_status(ts, "localhost:8080", "https://app.example.com"), None)
         self.assertEqual(_status(ts, "localhost:8080", "https://evil.example"), 403)
+        self.assertEqual(_status(ts, "attacker.example", "https://app.example.com"), 421)
 
 
 if __name__ == "__main__":

@@ -28,12 +28,18 @@ from unittest.mock import patch
 sys.path.insert(0, "src")
 
 from zabbix_utils.exceptions import APINotSupported  # noqa: E402
+from zabbix_utils.version import __max_supported__  # noqa: E402
 
 from zabbix_mcp.client import ClientManager, _newer_than_library  # noqa: E402
 from zabbix_mcp.config import AppConfig, ServerConfig, ZabbixServerConfig  # noqa: E402
 
-NEWER = ("Version of Zabbix API [8.0.0] was not tested with the library. The latest tested "
-         "version is 7.4.0. If you're sure zabbix_utils will work properly with your current "
+# One release above whatever the installed zabbix-utils was tested with
+# (2.0.4 stops at 7.4, 2.0.5 at 8.0), so the test follows the library
+# inside the pyproject range instead of hard-coding 8.0 as "newer".
+_MAX_MAJOR, _MAX_MINOR = (int(x) for x in str(__max_supported__).split(".")[:2])
+ABOVE = f"{_MAX_MAJOR}.{_MAX_MINOR + 2}.0"
+NEWER = (f"Version of Zabbix API [{ABOVE}] was not tested with the library. The latest tested "
+         f"version is {__max_supported__}.0. If you're sure zabbix_utils will work properly with your current "
          "Zabbix version you can skip this check by specifying skip_version_check=True")
 OLDER = ("Version of Zabbix API [5.0.47] is not supported by the library. The oldest supported "
          "version is 6.0.0. If you're sure zabbix_utils will work properly with your current "
@@ -43,7 +49,7 @@ OLDER = ("Version of Zabbix API [5.0.47] is not supported by the library. The ol
 class TestNewerThanLibrary(unittest.TestCase):
     def test_newer_release_is_recognised(self):
         self.assertTrue(_newer_than_library(APINotSupported(NEWER)))
-        self.assertTrue(_newer_than_library(APINotSupported(NEWER.replace("8.0.0", "9.2.1"))))
+        self.assertTrue(_newer_than_library(APINotSupported(NEWER.replace(ABOVE, f"{_MAX_MAJOR + 1}.2.1"))))
 
     def test_older_release_is_not(self):
         self.assertFalse(_newer_than_library(APINotSupported(OLDER)))
@@ -63,7 +69,7 @@ class _FakeApi:
         pass
 
     def api_version(self):
-        return "8.0.0"
+        return ABOVE
 
 
 class TestConnectRetries(unittest.TestCase):

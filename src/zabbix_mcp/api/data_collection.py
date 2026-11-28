@@ -1481,8 +1481,10 @@ _CONFIGURATION_METHODS: list[MethodDef] = [
             "Zabbix finds an object of the source by its uuid, which every template, item, trigger and "
             "discovery rule must carry: to import a COPY of an exported template, give it a new template "
             "and name and a new uuid (32 hex digits, UUIDv4) on the template and on each of its items, "
-            "triggers and discovery rules; with the old uuids the import answers \"already exists\" or "
-            "updates the original. A copy is often simpler with template_create, item_create and trigger_create."
+            "triggers and discovery rules. With the old uuids the import changes the original "
+            "(updateExisting) or answers true and creates nothing (createMissing alone); new uuids under "
+            "the old name answer \"already exists\". After importing a copy, confirm it with template_get. "
+            "A copy is often simpler with template_create, item_create and trigger_create."
         ),
         read_only=False,
         params=[

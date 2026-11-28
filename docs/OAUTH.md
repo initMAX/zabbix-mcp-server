@@ -502,9 +502,10 @@ clean slate.
 - `dynamic_registration_enabled = false` if you do not want random
   callers registering clients against your server. With the flag off,
   the operator must add `[oauth_clients.<id>]` entries by hand.
-- Restrict `allowed_hosts` and `allowed_origins` to the legitimate
-  client networks. The MCP server already does this for the `/mcp`
-  endpoint; the OAuth endpoints inherit the same allowlist.
+- Restrict `allowed_hosts` to the legitimate client networks (it is the
+  client IP allowlist) and keep `allowed_origins` to the web origins that
+  should reach the server. The OAuth endpoints sit behind the same IP
+  allowlist as `/mcp`.
 - Audit `[oauth_clients.*]` periodically and remove stale entries.
   Each entry is a third-party client that can prompt operators for
   a login.

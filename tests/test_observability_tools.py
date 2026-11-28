@@ -55,9 +55,9 @@ class TestCatalog(unittest.TestCase):
         self.assertNotIn("apiinfo.version", METHOD_SINCE)
         self.assertNotIn("service.get", METHOD_SINCE)
         self.assertEqual(METHOD_SINCE["hostdashboard.get"], "7.0")
-        # module.* answers on 6.0.48 and 6.2.9 although the reference lists it from 6.4
+        # module.* answers on every release from 5.0 although the reference lists it from 6.4
         for m in ("module.get", "module.create", "module.update", "module.delete"):
-            self.assertEqual(METHOD_SINCE[m], "6.0")
+            self.assertNotIn(m, METHOD_SINCE)
 
     def test_get_contracts_cover_the_new_objects(self):
         service = contract_for("service.get")

@@ -108,6 +108,53 @@
 </div>
 {% endif %}
 
+<!-- Client access: what the HTTP layer enforces and what it refused -->
+{% if access_panel %}
+{% set _st = access_panel.state %}
+<div class="card" style="margin-top:1.5em;{% if access_panel.total %} border-color:var(--color-warning);{% endif %}">
+    <div class="card-header">
+        <h2 class="card-title">Client access <span class="tooltip-icon" tabindex="0" data-tooltip="Requests the server refused before they reached a tool, since it started: the address the client used is not an accepted one (Host header, HTTP 421), the web origin is not allowed (Origin header, HTTP 403), or the client is outside the IP allowlist (HTTP 403). A client only sees the error code, so this is where you find out why somebody cannot connect.">&#x1F6C8;</span></h2>
+        {% if access_panel.total %}
+        <span class="badge badge-warning">{{ access_panel.total }} refused since {{ access_panel.since }}</span>
+        {% else %}
+        <span class="text-sm text-muted">Nothing refused since {{ access_panel.since }}</span>
+        {% endif %}
+    </div>
+    <div class="card-body">
+        {% for item in access_panel.advice %}
+        <div style="padding:10px 14px; margin-bottom:12px; border-radius:var(--radius-md); {% if item.level == 'warning' %}background:rgba(245,158,11,0.1); border:1px solid var(--color-warning);{% else %}border:1px solid var(--border-color, rgba(128,128,128,0.3));{% endif %}">
+            {{ item.text }} {% if item.level == 'warning' %}<a href="/settings">Open Settings</a>{% endif %}
+        </div>
+        {% endfor %}
+        <div class="text-sm text-muted">
+            Listening on {{ _st.bind_host }}:{{ _st.port }} ({{ _st.transport }}).
+            {% if _st.mode == 'off' %}
+            Any address that reaches the server is accepted (Host and Origin are not checked; set Public URL to check them).
+            {% elif _st.mode == 'origin_only' %}
+            Any address that reaches the server is accepted (no Public URL, so Host is not checked). Accepted web origins: {{ _st.allowed_origins | join(', ') if _st.allowed_origins else 'none' }}.
+            {% elif _st.mode == 'localhost' %}
+            Accepted addresses: localhost only (the listen address is local).
+            {% else %}
+            Accepted addresses (Host): {{ _st.allowed_hosts | join(', ') }}. Accepted web origins: {{ _st.allowed_origins | join(', ') if _st.allowed_origins else 'none' }}.
+            {% endif %}
+            IP allowlist: {{ _st.ip_allowlist | join(', ') if _st.ip_allowlist else 'any client address' }}.
+        </div>
+        {% if access_panel.rows %}
+        <div class="table-container" style="border:none; margin-top:12px;">
+            <table>
+                <thead><tr><th>Refused because of</th><th>Value sent</th><th>Requests</th><th>Last seen</th></tr></thead>
+                <tbody>
+                    {% for row in access_panel.rows %}
+                    <tr><td>{{ row.kind }}</td><td><code>{{ row.value }}</code></td><td>{{ row.count }}</td><td>{{ row.last }}</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+    </div>
+</div>
+{% endif %}
+
 <!-- Recent Audit Activity -->
 <div class="card" style="margin-top:1.5em;">
     <div class="card-header">

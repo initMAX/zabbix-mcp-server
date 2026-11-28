@@ -542,6 +542,25 @@ class TestHandRules(_Harness):
         _sanitize_create_params(p, "script.update")
         self.assertEqual(p, returned)
 
+    def test_usergroup_update_can_take_an_ldap_group_off_its_directory(self):
+        # the 0 is the change here: dropping it answered success and the
+        # group stayed on the LDAP directory (seen live on 6.2 and 6.4)
+        p = {"usrgrpid": "7", "userdirectoryid": "0"}
+        _sanitize_create_params(p, "usergroup.update")
+        self.assertEqual(p, {"usrgrpid": "7", "userdirectoryid": "0"})
+        p = {"usrgrpid": "7", "userdirectoryid": "0", "gui_access": "2"}
+        _sanitize_create_params(p, "usergroup.update")
+        self.assertEqual(p["userdirectoryid"], "0")
+        # a create never needs it (0 is the default), whatever the access
+        for access in ({}, {"gui_access": "0"}, {"gui_access": "2"}):
+            p = {"name": "g", "userdirectoryid": "0", **access}
+            _sanitize_create_params(p, "usergroup.create")
+            self.assertNotIn("userdirectoryid", p)
+        # the write-back of a non-LDAP group still loses it
+        p = {"usrgrpid": "7", "userdirectoryid": 0, "gui_access": 0}
+        _sanitize_create_params(p, "usergroup.update")
+        self.assertNotIn("userdirectoryid", p)
+
     def test_usergroup_userdirectoryid_zero_and_authentication_blanks(self):
         p = {"usrgrpid": "7", "userdirectoryid": "0", "gui_access": "1"}
         _sanitize_create_params(p, "usergroup.update")

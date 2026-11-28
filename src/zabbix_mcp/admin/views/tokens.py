@@ -366,7 +366,13 @@ async def token_create(request: Request) -> Response:
         # Reject past dates - creating a token that is already
         # expired makes no sense and the list view used to mark it
         # as Active anyway. Reported 2026-04-27.
-        if parsed_dt < _dt.now():
+        # Against UTC, the way the token store reads the value: a date is
+        # 00:00 UTC of that day. Compared with the local clock, "tomorrow"
+        # typed west of UTC in the evening made a token that was refused
+        # on its first use.
+        from datetime import timezone as _tz
+        from zabbix_mcp.token_store import parse_expiry as _parse_expiry
+        if _parse_expiry(expires_at) <= _dt.now(_tz.utc):
             return _err(f"Expiry date '{expires_at}' is in the past. Pick a future date or leave the field empty for no expiry.")
 
     # Parse allowed_servers and validate each entry refers to a real
@@ -580,7 +586,9 @@ async def token_detail(request: Request) -> Response:
                     f"Expiry date '{expires_at}' is not a recognized format. Use YYYY-MM-DD or YYYY-MM-DD HH:MM:SS.",
                     "danger",
                 )
-            if parsed_dt < datetime.now():
+            from datetime import timezone as _tz
+            from zabbix_mcp.token_store import parse_expiry as _parse_expiry
+            if _parse_expiry(expires_at) <= datetime.now(_tz.utc):
                 return admin_app.flash_redirect(
                     f"/tokens/{token_id}",
                     f"Expiry date '{expires_at}' is in the past. Pick a future date or leave the field empty for no expiry.",
@@ -609,6 +617,11 @@ async def token_detail(request: Request) -> Response:
         if timezone_err:
             return admin_app.flash_redirect(f"/tokens/{token_id}", timezone_err, "danger")
         removals: list[str] = []
+        if not expires_at and str(form.get("no_expiry", "")) == "1":
+            # "Never expires" ticked: the date input is disabled then and
+            # is not posted, so the stored date has to be removed here.
+            # Before, the form said "Token updated" and the old date stayed.
+            removals.append("expires_at")
         if timezone_name:
             updates["timezone"] = timezone_name
         else:
@@ -677,7 +690,10 @@ async def token_revoke(request: Request) -> Response:
         doc = load_config_document(admin_app.config_path)
         tokens_section = doc.get("tokens", {})
         if token_id in tokens_section:
-            current = tokens_section[token_id].get("is_active", True)
+            # the token store's reading: a quoted "false" is revoked, and so
+            # is anything that is no spelling of a boolean
+            from zabbix_mcp.config import parse_bool
+            current = parse_bool(tokens_section[token_id].get("is_active"), True) or False
             tokens_section[token_id]["is_active"] = not current
             from zabbix_mcp.admin.config_writer import save_config_document
             save_config_document(admin_app.config_path, doc)
@@ -762,6 +778,19 @@ async def token_delete(request: Request) -> Response:
         client_ip = request.client.host if request.client else ""
         write_audit("token_delete", user=session.user, target_type="token", target_id=token_id, ip=client_ip)
         admin_app.restart_needed = True
+        try:
+            nothing_left = (admin_app.token_store.token_count == 0
+                            and not getattr(getattr(admin_app.config, "oauth", None), "enabled", False))
+        except Exception:
+            nothing_left = False
+        if nothing_left:
+            # No token, no OAuth: the next start wires no authentication at all
+            return admin_app.flash_redirect(
+                "/tokens",
+                f"Token '{token_id}' deleted. That was the last token: after the next restart the MCP "
+                "endpoint accepts requests WITHOUT authentication. Create a token before restarting.",
+                "warning",
+            )
         return admin_app.flash_redirect("/tokens", f"Token '{token_id}' deleted. Restart required.")
     except Exception as e:
         logger.error("Failed to delete token: %s", e)

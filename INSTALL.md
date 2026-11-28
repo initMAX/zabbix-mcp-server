@@ -192,7 +192,7 @@ Available environment variables:
 ```bash
 MCP_HOST=127.0.0.1    # Host interface to bind (default: 127.0.0.1, use 0.0.0.0 for all)
 MCP_PORT=8080          # Port inside container and on host (default: 8080)
-ADMIN_PORT=9090        # Admin portal port (default: 9090)
+ADMIN_PORT=9090        # Admin portal port published by Docker (default: 9090); must equal [admin].port in config.toml
 MCP_AUTH_TOKEN=...     # Bearer token for authentication (optional but recommended)
 ```
 
@@ -305,6 +305,8 @@ Two production paths:
 ```
 Client → Caddy/nginx (HTTPS, Let's Encrypt) → MCP Server (HTTP, localhost:8080)
 ```
+
+Set `public_url = "https://mcp.example.com"` (the address clients use) under `[server]`: a server on a local address accepts only requests addressed to `localhost` until `public_url` names the public one, and a proxy that passes the public name on in `Host` (Caddy by default, nginx with `proxy_set_header Host $host`) is otherwise answered `421 Invalid Host header`.
 
 List the proxy in `config.toml`, also when it runs on the same host: `trusted_proxies = ["127.0.0.1"]` under `[server]`. Only a listed proxy is believed when it reports the client's address and the scheme (`X-Forwarded-For`, `X-Forwarded-Proto`); without the line the server does not know who the clients are, and `allowed_hosts` and tokens with `allowed_ips` refuse what the proxy forwards. The proxy has to set or append `X-Forwarded-For` (see [docs/OAUTH.md](docs/OAUTH.md) for nginx, Caddy and Apache).
 

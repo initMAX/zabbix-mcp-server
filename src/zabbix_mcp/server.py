@@ -511,8 +511,35 @@ def _normalize_timestamp_value(raw: Any, tz: tzinfo | None = None, key: str | No
         ts = _try_parse_relative_time(text, tz, range_end=key in _RANGE_END_FIELDS)
         if ts is None:
             ts = _try_parse_timestamp(text, tz)
+        if ts is not None and key in _UTC_DAY_FIELDS:
+            ts = _utc_midnight_of_day(text, ts, tz)
         return raw if ts is None else ts
     return raw
+
+
+# Fields Zabbix reads as a calendar day, stored as that day's midnight in UTC
+# ("date timestamp in UTC" in the reference; the frontend prints the UTC date).
+# A date read in the caller's zone is an instant on another UTC day east of
+# Greenwich: "2026-11-28" in Europe/Prague became 2026-11-27T23:00Z and the
+# SLA started on the 27th.
+_UTC_DAY_FIELDS: frozenset[str] = frozenset({"effective_date"})
+_LEADING_DATE_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})(?!\d)")
+
+
+def _utc_midnight_of_day(text: str, ts: int, tz: tzinfo | None) -> int:
+    """Midnight UTC of the day *text* names: the date as written when it starts
+    with one, else (a relative form such as ``now``) the day the instant falls
+    on in the caller's zone."""
+    match = _LEADING_DATE_RE.match(text)
+    if match:
+        year, month, day = (int(g) for g in match.groups())
+    else:
+        local = datetime.fromtimestamp(ts, tz or timezone.utc)
+        year, month, day = local.year, local.month, local.day
+    try:
+        return calendar.timegm((year, month, day, 0, 0, 0))
+    except (ValueError, OverflowError):
+        return ts
 
 
 def _normalize_timestamps(params: Any, tz: tzinfo | None = None) -> Any:
@@ -947,9 +974,16 @@ def _sanitize_create_params(params: dict[str, Any], api_method: str) -> None:
         _strip_script_fields(params)
 
     # user group: userdirectoryid 0 means "none"; 6.2 / 6.4 refuse it unless
-    # the group's frontend access is LDAP.
+    # the group's frontend access is LDAP. It is dropped where it cannot be
+    # meant: on a create (0 is the default there) and on an update that says
+    # itself that the group is not LDAP (the write-back of a get). An update
+    # without gui_access, or with gui_access 2, may be taking an LDAP group
+    # off its directory: there the 0 is the change, and dropping it answered
+    # success while the group stayed on the directory.
     if api_method in ("usergroup.create", "usergroup.update") and str(params.get("userdirectoryid", "")) == "0":
-        del params["userdirectoryid"]
+        gui_access = str(params.get("gui_access", ""))
+        if api_method == "usergroup.create" or gui_access not in ("", "2"):
+            del params["userdirectoryid"]
 
     # authentication (6.0 / 6.2): the LDAP and SAML settings are validated
     # whenever they are present, even with the method disabled, so the empty
@@ -1220,10 +1254,19 @@ def _resolve_source_file(
     import errno
     import os
     import stat
+    # Windows has neither flag (nor errno.ELOOP on every build): without
+    # the getattr the open raised AttributeError there, which the handler
+    # below does not catch. The symlink is then refused by an explicit
+    # check instead of by the kernel.
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if not nofollow and os.path.islink(str(path)):
+        raise ValueError(
+            "source_file must not be a symbolic link (security restriction)."
+        )
     try:
-        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(str(path), os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0))
     except OSError as exc:
-        if exc.errno == errno.ELOOP:
+        if exc.errno == getattr(errno, "ELOOP", None):
             raise ValueError(
                 "source_file must not be a symbolic link (security restriction)."
             ) from None
@@ -1737,6 +1780,20 @@ def _build_zabbix_params(
         sev_min = params.pop("severity_min")
         if isinstance(sev_min, int) and 0 <= sev_min <= 5:
             params["severities"] = list(range(sev_min, 6))
+        else:
+            # dropped without a word, the call returned every severity and
+            # the caller believed it had filtered
+            raise ValueError(
+                f"severity_min must be a number from 0 (not classified) to 5 (disaster), got {sev_min!r}. "
+                f"Nothing was sent to Zabbix."
+            )
+
+    # user.login names the account ``user`` before 5.4 and ``username`` from
+    # then on (5.0 / 5.2 refuse it: 'unexpected parameter "username"').
+    if method_def.api_method == "user.login" and "username" in params:
+        current = parse_version(zabbix_version)
+        if current is not None and current < (5, 4):
+            params["user"] = params.pop("username")
 
     # Merge extra_params (selectXxx, etc.) — typed params take precedence.
     # Keys must be alphanumeric (reject injection attempts like __proto__).
@@ -2223,6 +2280,11 @@ def _load_server_icons() -> list[Icon] | None:
     return [Icon(src=f"data:image/svg+xml;base64,{encoded}", mimeType="image/svg+xml", sizes=["any"])]
 
 
+#: bind addresses the SDK treats as local: with no settings given it then
+#: checks Host and Origin against localhost
+_LOOPBACK_BIND_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
 def _build_transport_security(config: AppConfig, host: str, port: int) -> TransportSecuritySettings | None:
     """Compose ``TransportSecuritySettings`` for MCPServer from project config.
 
@@ -2253,36 +2315,97 @@ def _build_transport_security(config: AppConfig, host: str, port: int) -> Transp
     """
     explicit_origins = list(config.server.allowed_origins or [])
     public_url = (config.server.public_url or "").rstrip("/")
+    additional_hosts = list(getattr(config.server, "additional_hosts", None) or [])
 
-    if not explicit_origins and not public_url:
+    if not explicit_origins and not public_url and not additional_hosts:
         return None
 
-    derived_host = ""
-    derived_origin = ""
+    if not public_url and not additional_hosts and host not in _LOOPBACK_BIND_HOSTS:
+        # Only an Origin allowlist, on a server other machines reach: which
+        # addresses they use is not known, so there is no Host list to check
+        # against. The check used to run anyway, against localhost alone,
+        # and answered 421 to every client on another machine. The Origin
+        # is what the operator listed and what a page in a browser cannot
+        # forge: it is checked by _OriginCheckMiddleware, Host is not.
+        origins = explicit_origins.copy()
+        for o in (config.server.cors_origins or []):
+            if o and o != "*" and o.rstrip("/") not in origins:
+                origins.append(o.rstrip("/"))
+        return TransportSecuritySettings(
+            enable_dns_rebinding_protection=False,
+            allowed_hosts=[],
+            allowed_origins=origins,
+        )
+
+    allowed_hosts: list[str] = []
+    allowed_origins = explicit_origins.copy()
+
+    def _add(target: list[str], value: str) -> None:
+        if value and value not in target:
+            target.append(value)
+
     if public_url:
         from urllib.parse import urlparse
         parsed = urlparse(public_url)
         if parsed.hostname:
-            derived_host = parsed.hostname if not parsed.port else f"{parsed.hostname}:{parsed.port}"
-            derived_origin = f"{parsed.scheme}://{derived_host}"
+            # An IPv6 literal keeps its brackets, as in a Host header
+            # (urlparse hands the hostname over without them).
+            name = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+            default_port = {"http": 80, "https": 443}.get(parsed.scheme)
+            # A client leaves the scheme's default port out of Host and
+            # Origin, whether public_url spells it out or not: both forms
+            # are the same address ("https://mcp.example.com:443" used to
+            # accept only "mcp.example.com:443", which no client sends).
+            names = [name]
+            # The SDK compares exactly and urlparse lower-cases the name: a
+            # client that sends "MCP.Example.com" as the operator wrote it
+            # (non-browser clients do) gets the spelling as typed as well.
+            typed = parsed.netloc.rsplit("@", 1)[-1]
+            if parsed.port and typed.endswith(f":{parsed.port}"):
+                typed = typed[: -len(f":{parsed.port}")]
+            if typed and typed != name:
+                names.append(typed)
+            for one in names:
+                forms = [one] if parsed.port in (None, default_port) else []
+                if parsed.port:
+                    forms.append(f"{one}:{parsed.port}")
+                for form in forms:
+                    _add(allowed_hosts, form)
+                    _add(allowed_origins, f"{parsed.scheme}://{form}")
 
-    allowed_hosts: list[str] = []
-    if derived_host and derived_host not in allowed_hosts:
-        allowed_hosts.append(derived_host)
-    # Keep localhost reachable for /health probes from the same box.
-    for h in (f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"):
-        if h not in allowed_hosts:
-            allowed_hosts.append(h)
+    # What the operator listed next to public_url: the address by IP for
+    # clients inside the network, a container's service name. A name
+    # without a port is taken on any port.
+    for entry in additional_hosts:
+        _add(allowed_hosts, entry)
+        if ":" not in entry.rsplit("]", 1)[-1]:
+            _add(allowed_hosts, f"{entry}:*")
 
-    allowed_origins = explicit_origins.copy()
-    if derived_origin and derived_origin not in allowed_origins:
-        allowed_origins.append(derived_origin)
+    # This machine itself, on any port: /health probes and a published
+    # Docker port that differs from the listen port (-p 9000:8080). A
+    # request addressed to localhost can only come from this machine.
+    for h in ("127.0.0.1:*", "localhost:*", "[::1]:*"):
+        _add(allowed_hosts, h)
+
+    # A browser origin the operator let in with cors_origins is one they
+    # want served: CORS answered its preflight and the Origin check then
+    # refused the request itself. "*" is not an origin and is left out.
+    for o in (config.server.cors_origins or []):
+        if o and o != "*":
+            _add(allowed_origins, o.rstrip("/"))
 
     return TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=allowed_hosts,
         allowed_origins=allowed_origins,
     )
+
+
+# [server].stdio_allow_raw_json, set by run_server only when it serves stdio
+# (HTTP goes by the token's allow_raw_json; a request without a token there
+# stays refused). Until v1.44 the check imported a config.get_config that
+# never existed, so the opt-in was refused like no opt-in at all.
+_STDIO_ALLOW_RAW_JSON = False
 
 
 def _check_raw_json_allowed(raw_json: bool) -> str | None:
@@ -2310,14 +2433,8 @@ def _check_raw_json_allowed(raw_json: bool) -> str | None:
         # explicitly opted in via the dedicated config flag - otherwise
         # default to deny so a stdio LLM client cannot strip its own
         # prompt-injection mitigation.
-        try:
-            from zabbix_mcp.config import get_config
-            cfg = get_config()
-            if getattr(cfg.server, "stdio_allow_raw_json", False):
-                return None
-        except Exception:
-            # If config is not yet loaded, fail closed.
-            pass
+        if _STDIO_ALLOW_RAW_JSON:
+            return None
         return (
             "raw_json=true is not allowed in stdio mode. "
             "Set 'stdio_allow_raw_json = true' under [server] in config.toml "
@@ -3111,7 +3228,9 @@ def _register_tools(
     async def zabbix_raw_api_call(
         *,
         method: Annotated[str, Field(description="Full Zabbix API method name, e.g. 'host.get', 'trigger.create'")],
-        params: Annotated[Optional[dict], Field(description="API method parameters as a JSON object")] = None,
+        params: Annotated[Optional[dict | list], Field(description=(
+            "API method parameters as a JSON object; a JSON array for the methods that take one "
+            "(host.delete: [\"10084\"])"))] = None,
         server: Annotated[Optional[str], Field(description=server_desc)] = None,
         raw_json: Annotated[bool, Field(description=_RAW_JSON_PARAM_DESC)] = False,
     ) -> str:
@@ -3148,9 +3267,21 @@ def _register_tools(
                 method, await asyncio.to_thread(client_manager.get_version, server_name),
             )
             tz = await asyncio.to_thread(resolve_zone, client_manager, server_name)
-            result = await asyncio.to_thread(
-                client_manager.call, server_name, method, _normalize_timestamps(params or {}, tz),
-            )
+            sent = _normalize_timestamps(params if params is not None else {}, tz)
+            if method_lower.startswith("report."):
+                # report.* take active_since / active_till as "YYYY-MM-DD" strings,
+                # not as Unix time (the same exception as in _build_zabbix_params),
+                # in one object or in each object of an array
+                def _keep_dates(orig: Any, out: Any) -> Any:
+                    if isinstance(orig, dict) and isinstance(out, dict):
+                        dates = {k: orig[k] for k in ("active_since", "active_till") if k in orig}
+                        return dict(out, **dates) if dates else out
+                    return out
+                if isinstance(params, list) and isinstance(sent, list):
+                    sent = [_keep_dates(o, n) for o, n in zip(params, sent)]
+                else:
+                    sent = _keep_dates(params, sent)
+            result = await asyncio.to_thread(client_manager.call, server_name, method, sent)
             result = add_local_times(result, tz)
             return _format_result(_truncate_result(result, max_chars=response_max_chars), raw_json, tz=tz)
         except ToolError:
@@ -3716,7 +3847,7 @@ def _register_tools(
                 *, report_type: str, hostgroupid: str,
                 period: str | None, company: str | None, server: str | None,
                 save_to_file: bool = False, email_to: list[str] | str | None = None,
-                as_link: bool = True,
+                as_link: bool = True, template: str | None = None,
             ) -> str | CallToolResult:
                 """Synchronous PDF generation - shared between sync and task-augmented paths."""
                 from zabbix_mcp.reporting import data_fetcher
@@ -3735,9 +3866,14 @@ def _register_tools(
                                  "reason": _report_err[:200]})
                     raise ToolError(_report_err)
 
-                valid_types = tuple(_REPORT_TEMPLATES.keys())
+                # a type is one with a data fetcher (showcase is a template only)
+                valid_types = tuple(t for t in _REPORT_TEMPLATES if hasattr(data_fetcher, f"fetch_{t}_data"))
                 if report_type not in valid_types:
                     raise ToolError(f"Invalid report_type. Must be one of: {', '.join(valid_types)}")
+                if template and template not in report_engine.custom_templates:
+                    raise ToolError(
+                        f"Unknown template '{template}'. Custom templates: "
+                        f"{', '.join(sorted(report_engine.custom_templates)) or '(none configured)'}")
 
                 try:
                     import re as _re
@@ -3761,7 +3897,7 @@ def _register_tools(
                         tz=tz,
                     )
                     pdf_bytes = await asyncio.to_thread(
-                        report_engine.generate_report, report_type, context, tz=tz,
+                        report_engine.generate_report, report_type, context, template=template or None, tz=tz,
                     )
                     # Out-of-band delivery (issue #68): a full PDF inline
                     # can exceed the client's context window or a proxy
@@ -3917,6 +4053,13 @@ def _register_tools(
                     # message + exc_info already in the log.
                     raise ToolError("Report generation failed - see server logs.")
 
+            _custom_tmpl_desc = (
+                "Custom template to render the data of report_type with (an operator-made "
+                "[report_templates.<name>] entry). Configured: "
+                + (", ".join(sorted(report_engine.custom_templates)) or "none")
+                + ". Leave empty for the report type's own template."
+            )
+
             async def _report_generate(
                 *,
                 report_type: Annotated[str, Field(description="Report type: 'availability', 'capacity_host', 'capacity_network', 'backup'")],
@@ -3927,6 +4070,7 @@ def _register_tools(
                 save_to_file: Annotated[bool, Field(description="Write the PDF to the server's configured report directory instead of returning it inline. Requires [reporting].output_dir. Returns the path.")] = False,
                 email_to: Annotated[Optional[str], Field(description="Comma-separated recipients to email the PDF to as an attachment instead of returning it inline. Requires [reporting.email] and each address must match the operator's allowed_recipients.")] = None,
                 as_link: Annotated[bool, Field(description="Default true: return a link (an https download_url the user can click, plus the zabbix://reports/<id> MCP resource) instead of the PDF itself, so the document stays out of the conversation context. Set false to force the inline base64 data URI, which is only practical for small reports.")] = True,
+                template: Annotated[Optional[str], Field(description=_custom_tmpl_desc)] = None,
             ):
                 """Generate a PDF report from Zabbix monitoring data. Supported report
                 types: availability (SLA/uptime), capacity_host (CPU/memory/disk),
@@ -3960,7 +4104,7 @@ def _register_tools(
                 return await _report_generate_work(
                     save_to_file=save_to_file, email_to=email_to, as_link=as_link,
                     report_type=report_type, hostgroupid=hostgroupid,
-                    period=period, company=company, server=server,
+                    period=period, company=company, server=server, template=template,
                 )
 
             if _ext_allowed("report_generate"):
@@ -4292,7 +4436,69 @@ def _serve(asgi_app: Any, uvicorn_kwargs: dict[str, Any], streams: "_StopNotific
         sys.exit(3)      # as uvicorn.run does when the server did not start (the port is taken)
 
 
-def _wrap_http_app(asgi_app: Any, server_config: Any) -> Any:
+#: What an MCP client in a browser sends on top of the CORS-safelisted
+#: headers, and what it has to read from the answer. With only
+#: Authorization and Content-Type allowed, the preflight of every MCP
+#: request after initialize was refused ("Disallowed CORS headers"), and
+#: the session id of initialize could not be read by the page.
+_CORS_REQUEST_HEADERS = [
+    "Authorization", "Content-Type", "Accept",
+    "Mcp-Session-Id", "Mcp-Protocol-Version", "Last-Event-ID", "Mcp-Method", "Mcp-Name",
+]
+_CORS_EXPOSED_HEADERS = ["Mcp-Session-Id", "Mcp-Protocol-Version", "WWW-Authenticate"]
+
+
+def _url_host(host: str) -> str:
+    """*host* as it is written in a URL: an IPv6 literal in brackets."""
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+
+class _OriginCheckMiddleware:
+    """Refuse an MCP request whose Origin is not listed (HTTP 403).
+
+    For the one setup where the SDK's own check cannot be used: an Origin
+    allowlist without a known public address (see _build_transport_security).
+    Same rule as the SDK: no Origin header passes (a non-browser client
+    sends none), a listed origin passes, ``scheme://host:*`` takes any port.
+    Only the MCP endpoints are checked, as in the SDK; /health and the OAuth
+    pages are not MCP requests.
+    """
+
+    _PATHS = ("/mcp", "/sse")
+    _PREFIXES = ("/messages",)
+
+    def __init__(self, app: Any, allowed_origins: list[str]) -> None:
+        self._app = app
+        self._exact = set(allowed_origins)
+        self._any_port = [o[:-2] for o in allowed_origins if o.endswith(":*")]
+
+    def _allowed(self, origin: str) -> bool:
+        return origin in self._exact or any(origin.startswith(base + ":") for base in self._any_port)
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope["type"] == "http":
+            path = scope.get("path", "")
+            if path in self._PATHS or path.startswith(self._PREFIXES):
+                origin = None
+                for name, value in scope.get("headers", []):
+                    if name == b"origin":
+                        origin = value.decode("latin-1")
+                        break
+                if origin and not self._allowed(origin):
+                    from zabbix_mcp import access_diagnostics
+                    access_diagnostics.diagnostics.record(access_diagnostics.ORIGIN, origin)
+                    logger.warning("Invalid Origin header: %s", origin[:200])
+                    body = b"Invalid Origin header"
+                    await send({"type": "http.response.start", "status": 403, "headers": [
+                        [b"content-type", b"text/plain; charset=utf-8"],
+                        [b"content-length", str(len(body)).encode()],
+                    ]})
+                    await send({"type": "http.response.body", "body": body})
+                    return
+        await self._app(scope, receive, send)
+
+
+def _wrap_http_app(asgi_app: Any, server_config: Any, origin_only: list[str] | None = None) -> Any:
     """The layers around the MCP app, innermost first.
 
     The IP allowlist, CORS, and outermost who the client is: behind a reverse
@@ -4303,6 +4509,8 @@ def _wrap_http_app(asgi_app: Any, server_config: Any) -> Any:
     an arbitrary IP. Being outermost, it gives the IP allowlist the same
     address the token allowlist goes by.
     """
+    if origin_only is not None:
+        asgi_app = _OriginCheckMiddleware(asgi_app, origin_only)
     if server_config.allowed_hosts:
         asgi_app = _IPAllowlistMiddleware(asgi_app, server_config.allowed_hosts)
         logger.info("IP allowlist enabled: %s", ", ".join(server_config.allowed_hosts))
@@ -4312,7 +4520,8 @@ def _wrap_http_app(asgi_app: Any, server_config: Any) -> Any:
             app=asgi_app,
             allow_origins=server_config.cors_origins,
             allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-            allow_headers=["Authorization", "Content-Type"],
+            allow_headers=_CORS_REQUEST_HEADERS,
+            expose_headers=_CORS_EXPOSED_HEADERS,
             allow_credentials=True,
         )
         logger.info("CORS enabled for origins: %s", ", ".join(server_config.cors_origins))
@@ -4368,11 +4577,24 @@ class _IPAllowlistMiddleware:
                     # not list: the client is not 127.0.0.1, and who it is, is unknown
                     client_ip = None
                 allowed = client_ip is not None and any(client_ip in net for net in self._networks)
+                if (not allowed and scope["type"] == "http" and scope.get("path") == "/health"
+                        and client_ip is not None and client_ip.is_loopback
+                        and not scope.get(_FORWARDED_BY)):
+                    # The health probe of this machine itself (the container
+                    # healthcheck, the portal's status dot): a list of client
+                    # networks that leaves 127.0.0.1 out made the container
+                    # unhealthy. /health says "ok" and the version, nothing else.
+                    allowed = True
                 if not allowed and self._listed_remote_proxy(scope.get(_FORWARDED_BY)):
                     # as before v1.42: a proxy on another host that is in the list
                     # itself lets its clients through (the list could not name them)
                     allowed = True
                 if not allowed:
+                    from zabbix_mcp import access_diagnostics
+                    access_diagnostics.diagnostics.record(
+                        access_diagnostics.CLIENT_IP,
+                        "a client behind an unlisted local proxy" if scope.get(_UNVOUCHED) else client[0],
+                    )
                     # Reject with 403 Forbidden
                     if scope["type"] == "http":
                         await send({
@@ -4468,6 +4690,11 @@ def run_server(
     """Create and run the MCP server."""
     # Store runtime port for admin portal MCP health check
     object.__setattr__(config, '_runtime_port', port)
+    # ... and the effective address and transport: --host / --transport on
+    # the command line (the shipped compose file passes --host 0.0.0.0)
+    # override config.toml, and the portal showed the config values.
+    object.__setattr__(config, '_runtime_host', host)
+    object.__setattr__(config, '_runtime_transport', transport)
 
     # Migrate custom report templates from the legacy v1.16 location to the
     # current v1.17+ location. For host installs deploy/install.sh handles
@@ -4549,8 +4776,21 @@ def run_server(
         # (e.g. "https://0.0.0.0:8080/") which remote clients cannot
         # reach - reported in discussion #19.
         public_url = (getattr(config.server, "public_url", "") or "").rstrip("/")
-        server_url = public_url or f"{scheme}://{host}:{port}"
+        server_url = public_url or f"{scheme}://{_url_host(host)}:{port}"
 
+        import sys
+        if (config.oauth.enabled and not server_url.startswith("https://")
+                and host not in _LOOPBACK_BIND_HOSTS):
+            # The SDK refuses such an issuer while it builds the app
+            # ("Issuer URL must be HTTPS"), after we had logged that OAuth
+            # is enabled, and the traceback went to stderr only.
+            logger.error(
+                "[oauth].enabled is true, but the address OAuth would advertise is %s. "
+                "OAuth needs https: set [server].public_url to the https address clients use "
+                "(a TLS-terminating reverse proxy), or configure tls_cert_file / tls_key_file. "
+                "The server does not start.", server_url,
+            )
+            sys.exit(2)
         if config.oauth.enabled:
             from zabbix_mcp.oauth_provider import ZmcpOAuthProvider
             from mcp.server.auth.settings import ClientRegistrationOptions, RevocationOptions
@@ -4695,7 +4935,7 @@ def run_server(
                         host, server_url,
                     )
     elif transport in ("http", "sse") and not config.server.auth_token:
-        if host == "127.0.0.1":
+        if host in _LOOPBACK_BIND_HOSTS:
             logger.info(
                 "No MCP auth_token configured — server accepts unauthenticated "
                 "connections (safe: listening on localhost only)"
@@ -4726,7 +4966,9 @@ def run_server(
             logger.warning("  MCP auth:           ENABLED (%d token(s) from [tokens.*])", token_store.token_count)
         elif config.server.auth_token:
             logger.warning("  MCP auth:           ENABLED (legacy auth_token)")
-        elif host == "127.0.0.1":
+        elif getattr(getattr(config, "oauth", None), "enabled", False):
+            logger.warning("  MCP auth:           ENABLED (OAuth 2.1)")
+        elif host in _LOOPBACK_BIND_HOSTS:
             logger.warning("  MCP auth:           not set (localhost only - OK)")
         else:
             logger.warning("  MCP auth:           DISABLED - server is unauthenticated!")
@@ -4735,7 +4977,7 @@ def run_server(
         if config.server.tls_cert_file:
             logger.warning("  TLS:                ENABLED (cert: %s)", config.server.tls_cert_file)
         else:
-            if host != "127.0.0.1":
+            if host not in _LOOPBACK_BIND_HOSTS:
                 logger.warning("  TLS:                DISABLED — traffic is unencrypted on %s!", host)
             else:
                 logger.warning("  TLS:                disabled (localhost only)")
@@ -4803,9 +5045,10 @@ def run_server(
 
         # Count warnings and show hint
         warnings = []
-        if not config.server.auth_token:
+        if (not config.server.auth_token and token_store.token_count == 0
+                and not getattr(getattr(config, "oauth", None), "enabled", False)):
             warnings.append("auth_token")
-        if not config.server.tls_cert_file and host != "127.0.0.1":
+        if not config.server.tls_cert_file and host not in _LOOPBACK_BIND_HOSTS:
             warnings.append("tls_cert_file/tls_key_file")
         if not config.server.allowed_hosts:
             warnings.append("allowed_hosts")
@@ -4825,18 +5068,40 @@ def run_server(
         logger.warning("-----------------------")
 
         # Log endpoint URLs for easy access
-        base_url = f"{scheme}://{host}:{port}"
-        logger.info("MCP endpoint: %s/mcp", base_url)
+        base_url = f"{scheme}://{_url_host(host)}:{port}"
+        logger.info("MCP endpoint: %s%s", base_url, "/sse" if transport == "sse" else "/mcp")
         logger.info("Health check: %s/health", base_url)
 
     transport_security = _build_transport_security(config, host, port)
-    if transport_security is not None:
+    if transport != "stdio":
+        from zabbix_mcp import access_diagnostics
+        access_diagnostics.diagnostics.configure(
+            transport=transport, bind_host=host, port=port,
+            transport_security=transport_security,
+            ip_allowlist=config.server.allowed_hosts,
+            public_url=config.server.public_url,
+        )
+        access_diagnostics.watch_sdk_refusals()
+    if transport_security is not None and not transport_security.enable_dns_rebinding_protection:
+        logger.info(
+            "Origin check ENABLED. Allowed Origin headers: %s. The Host header is not checked: "
+            "[server].public_url is not set, so the addresses clients use are not known. "
+            "Set public_url (and additional_hosts) to check it as well.",
+            transport_security.allowed_origins or "(none)",
+        )
+    elif transport_security is not None:
         logger.info(
             "DNS rebinding protection ENABLED. Allowed Host headers: %s. Allowed Origin headers: %s.",
             transport_security.allowed_hosts or "(none)",
             transport_security.allowed_origins or "(none)",
         )
-    elif host not in ("127.0.0.1", "localhost", "::1") and transport != "stdio":
+    elif transport != "stdio" and host in _LOOPBACK_BIND_HOSTS:
+        logger.info(
+            "DNS rebinding protection ENABLED (host='%s' is local): only localhost Host and Origin "
+            "headers are accepted. Behind a reverse proxy set [server].public_url to the address clients use.",
+            host,
+        )
+    elif transport != "stdio":
         logger.warning(
             "DNS rebinding protection is OFF (host='%s', no public_url / allowed_origins set). "
             "MCP 2025-11-25 spec recommends Origin/Host validation. Set [server].public_url or "
@@ -5078,9 +5343,13 @@ def run_server(
         if transport in ("http", "sse"):
             # Build the ASGI app from MCPServer for full control over TLS and CORS
             if transport == "http":
-                asgi_app = mcp.streamable_http_app(transport_security=transport_security)
+                # host= is the SDK's cue: left at its default ("127.0.0.1") the
+                # SDK takes every server for a local one and, given no settings,
+                # accepts only localhost Host headers. On 0.0.0.0 that answered
+                # 421 to every client on another machine (v1.34 to v1.43).
+                asgi_app = mcp.streamable_http_app(transport_security=transport_security, host=host)
             else:
-                asgi_app = mcp.sse_app()
+                asgi_app = mcp.sse_app(transport_security=transport_security, host=host)
 
             # Spawn the periodic task-store cleanup as a background task
             # tied to Starlette lifespan. Ensures expired tasks (and their
@@ -5108,7 +5377,12 @@ def run_server(
 
                 asgi_app.router.lifespan_context = _lifespan_with_cleanup
 
-            asgi_app = _wrap_http_app(asgi_app, config.server)
+            asgi_app = _wrap_http_app(
+                asgi_app, config.server,
+                origin_only=(list(transport_security.allowed_origins)
+                             if transport_security is not None
+                             and not transport_security.enable_dns_rebinding_protection else None),
+            )
             # outermost: what a restart must not wait for (see the class)
             notification_streams = _StopNotificationStreams(asgi_app)
             asgi_app = notification_streams
@@ -5139,7 +5413,8 @@ def run_server(
                     if TOMLKIT_AVAILABLE:
                         doc = load_config_document(config_path)
                         admin_section = doc.get("admin", {})
-                        admin_enabled = admin_section.get("enabled", False)
+                        from zabbix_mcp.admin_bootstrap import admin_enabled as _admin_on
+                        admin_enabled = _admin_on(admin_section)
                 except Exception:
                     pass
 
@@ -5184,6 +5459,8 @@ def run_server(
             logger.info("#### Zabbix MCP Server started successfully ####")
             _serve(asgi_app, uvicorn_kwargs, notification_streams)
         else:
+            global _STDIO_ALLOW_RAW_JSON
+            _STDIO_ALLOW_RAW_JSON = config.server.stdio_allow_raw_json is True
             logger.info("#### Zabbix MCP Server started successfully (stdio) ####")
             mcp.run(transport="stdio")
     finally:

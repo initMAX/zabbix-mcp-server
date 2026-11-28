@@ -105,5 +105,64 @@ class TestCallAfterALostAnswer(unittest.TestCase):
             self.assertEqual(api.host.create.call_count, 2)
 
 
+def _api_error(message, data, method="host.get"):
+    # the shape zabbix_utils raises for an error answer (api.py: err['body'] = request)
+    from zabbix_utils.exceptions import APIRequestError
+    return APIRequestError({"code": -32602, "message": message, "data": data,
+                            "body": {"jsonrpc": "2.0", "method": method, "params": {}, "id": 1}})
+
+
+class TestExpiredSession(unittest.TestCase):
+    """A Zabbix session that expired or was killed server-side (user
+    autologout, a logout, a password change) is answered as an API error,
+    APIRequestError("Invalid params. Session terminated, re-login, please."),
+    not as ProcessingError. legacy_auth servers (5.0-5.2) stayed dead until
+    the MCP server was restarted."""
+
+    def test_an_api_error_re_login_reconnects_and_sends_again(self):
+        mgr = _manager()
+        with patch("zabbix_mcp.client.ZabbixAPI") as cls:
+            api = cls.return_value
+            api.api_version.return_value = "5.0.47"
+            api.host.create.side_effect = [
+                _api_error("Invalid params.", "Session terminated, re-login, please.", "host.create"),
+                {"hostids": ["5"]},
+            ]
+            self.assertEqual(mgr.call("t", "host.create", {"host": "a"}), {"hostids": ["5"]})
+            self.assertEqual(api.host.create.call_count, 2)
+            self.assertEqual(cls.call_count, 2)   # a fresh client = a fresh login
+
+    def test_other_api_errors_are_not_sent_again(self):
+        mgr = _manager()
+        with patch("zabbix_mcp.client.ZabbixAPI") as cls:
+            api = cls.return_value
+            api.api_version.return_value = "7.0.0"
+            for message, data in (("Invalid params.", 'Host with the same name "a" already exists.'),
+                                  ("No permissions to referred object or it does not exist!", ""),
+                                  ("Not authorized.", "")):
+                api.host.create.reset_mock()
+                api.host.create.side_effect = _api_error(message, data, "host.create")
+                from zabbix_utils.exceptions import APIRequestError
+                with self.assertRaises(APIRequestError):
+                    mgr.call("t", "host.create", {"host": "a"})
+                self.assertEqual(api.host.create.call_count, 1, message)
+            self.assertEqual(cls.call_count, 1)
+
+    def test_re_login_inside_other_text_is_not_sent_again(self):
+        """Only Zabbix's own text counts: a script whose output says 're-login' did run,
+        and running it again would run it twice."""
+        mgr = _manager()
+        with patch("zabbix_mcp.client.ZabbixAPI") as cls:
+            api = cls.return_value
+            api.api_version.return_value = "5.0.47"
+            api.script.execute.side_effect = _api_error(
+                "Application error.", "Cannot execute script: please re-login on the box", "script.execute")
+            from zabbix_utils.exceptions import APIRequestError
+            with self.assertRaises(APIRequestError):
+                mgr.call("t", "script.execute", {"scriptid": "1", "hostid": "2"})
+            self.assertEqual(api.script.execute.call_count, 1)
+            self.assertEqual(cls.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

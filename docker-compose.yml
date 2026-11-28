@@ -22,6 +22,8 @@ services:
     # MCP_HOST  - host interface to bind on the Docker host (default: 127.0.0.1)
     # MCP_PORT  - port used inside the container and exposed on the Docker host (default: 8080)
     # Set these in .env to override without editing this file.
+    # ADMIN_PORT - port published for the admin portal (default: 9090). The portal listens
+    # on [admin].port from config.toml; ADMIN_PORT must be the same number.
     command: ["--config", "/etc/zabbix-mcp/config.toml", "--host", "0.0.0.0", "--port", "${MCP_PORT:-8080}"]
     ports:
       - "${MCP_HOST:-127.0.0.1}:${MCP_PORT:-8080}:${MCP_PORT:-8080}"
@@ -39,7 +41,7 @@ services:
       - templates:/etc/zabbix-mcp/templates
       - logs:/var/log/zabbix-mcp
     healthcheck:
-      test: ["CMD", "/opt/zabbix-mcp/venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${MCP_PORT:-8080}/health')"]
+      test: ["CMD", "/opt/zabbix-mcp/venv/bin/python", "-m", "zabbix_mcp.healthcheck", "${MCP_PORT:-8080}"]
       interval: 30s
       timeout: 5s
       retries: 3

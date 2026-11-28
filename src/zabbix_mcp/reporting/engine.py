@@ -180,10 +180,17 @@ class ReportEngine:
         # (e.g. `{{ ''.__class__.__mro__[1].__subclasses__() }}`). The
         # loader still covers both the built-in templates dir and the
         # operator's CUSTOM_TEMPLATE_DIR so custom entries resolve.
-        loader = jinja2.FileSystemLoader([
-            str(TEMPLATE_DIR),
-            str(CUSTOM_TEMPLATE_DIR),
+        # A custom template is loaded as "custom/<file>": by its bare name a
+        # custom availability.html (or base.html) was found in TEMPLATE_DIR
+        # first, so the built-in one rendered instead.
+        loader = jinja2.ChoiceLoader([
+            jinja2.PrefixLoader({"custom": jinja2.FileSystemLoader(str(CUSTOM_TEMPLATE_DIR))}),
+            jinja2.FileSystemLoader([
+                str(TEMPLATE_DIR),
+                str(CUSTOM_TEMPLATE_DIR),
+            ]),
         ])
+        self.custom_templates: list[str] = []
         self._env = jinja2.sandbox.SandboxedEnvironment(
             loader=loader,
             autoescape=True,
@@ -291,11 +298,14 @@ class ReportEngine:
                 )
                 continue
 
-            # Store only the basename; FileSystemLoader will resolve it
+            # Store only the basename; the "custom/" loader resolves it
             # against CUSTOM_TEMPLATE_DIR, never via absolute path.
-            self._templates[key] = resolved.name
+            self._templates[key] = f"custom/{resolved.name}"
+            if key not in self.custom_templates:
+                self.custom_templates.append(key)
 
-    def generate_report(self, report_type: str, data: dict, **options: object) -> bytes:
+    def generate_report(self, report_type: str, data: dict, template: str | None = None,
+                        **options: object) -> bytes:
         """Generate a specific report type.
 
         Parameters
@@ -306,12 +316,23 @@ class ReportEngine:
         data:
             Context dictionary produced by the corresponding
             ``fetch_*`` function in :mod:`zabbix_mcp.reporting.data_fetcher`.
+        template:
+            A custom template (``[report_templates.<name>]``) that renders
+            *data* instead of the report type's own template.
         **options:
             Extra key/value pairs merged into the template context
             (e.g. ``company_name``). ``tz`` (a ``tzinfo``) selects the
             zone of the ``generated_at`` stamp; see :meth:`build_context`.
         """
-        template_file = self._templates.get(report_type)
+        if template:
+            if template not in self.custom_templates:
+                raise ValueError(
+                    f"Unknown custom template '{template}'. Available: "
+                    f"{', '.join(sorted(self.custom_templates)) or '(none)'}"
+                )
+            template_file = self._templates[template]
+        else:
+            template_file = self._templates.get(report_type)
         if template_file is None:
             available = ", ".join(sorted(self._templates))
             raise ValueError(

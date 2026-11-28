@@ -92,6 +92,82 @@ class _ForwardedMiddleware:
         await self.app(resolved, receive, send)
 
 
+class _BodyLimitMiddleware:
+    """Refuse a request body larger than its route can use (HTTP 413).
+
+    Nothing limited the body: Starlette caps one form field at 1 MB but takes
+    a thousand of them, and the login form is parsed before the credentials
+    are looked at, so one unauthenticated POST of a few hundred megabytes was
+    held in memory by the process that also serves MCP. The body is read up
+    to the limit before the app sees the request, so an oversized one is
+    never parsed, with or without a Content-Length.
+    """
+
+    LOGIN = 64 * 1024
+    FORM = 1024 * 1024
+    UPLOAD = 8 * 1024 * 1024          # logo (5 MB) and report templates
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+        self.state = app.state     # the layers hand the Starlette state outwards
+
+    def _limit(self, path: str) -> int:
+        if path in ("/login", "/oauth/login"):
+            return self.LOGIN
+        if path.startswith(("/settings/upload/", "/templates")):
+            return self.UPLOAD
+        return self.FORM
+
+    @staticmethod
+    async def _refuse(send: Any) -> None:
+        body = b"Request body too large"
+        await send({"type": "http.response.start", "status": 413, "headers": [
+            (b"content-type", b"text/plain; charset=utf-8"),
+            (b"content-length", str(len(body)).encode()),
+            (b"connection", b"close"),
+        ]})
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http" or scope.get("method") not in ("POST", "PUT", "PATCH"):
+            await self.app(scope, receive, send)
+            return
+        limit = self._limit(scope.get("path", ""))
+        for name, value in scope.get("headers", []):
+            if name == b"content-length":
+                try:
+                    if int(value) > limit:
+                        await self._refuse(send)
+                        return
+                except ValueError:
+                    pass
+        chunks: list[Any] = []
+        size = 0
+        trailing = None
+        while True:
+            message = await receive()
+            if message["type"] != "http.request":
+                trailing = message
+                break
+            chunks.append(message)
+            size += len(message.get("body", b""))
+            if size > limit:
+                await self._refuse(send)
+                return
+            if not message.get("more_body", False):
+                break
+        if trailing is not None:
+            chunks.append(trailing)
+        pending = list(chunks)
+
+        async def replay() -> Any:
+            if pending:
+                return pending.pop(0)
+            return await receive()
+
+        await self.app(scope, replay, send)
+
+
 class _PostRateLimitMiddleware:
     """ASGI middleware: rate-limit POST requests per client IP.
 
@@ -578,15 +654,21 @@ class AdminApp:
         tls_on = bool(getattr(self.config.server, "tls_cert_file", None))
         csrf_app = _CsrfMiddleware(app)
         rate_app = _PostRateLimitMiddleware(csrf_app)
-        headers_app = _SecurityHeadersMiddleware(rate_app, tls_enabled=tls_on)
-        #   4. outermost: the client and the scheme a trusted proxy reports
+        #   4. Body size: nothing reads more of a request than its form may hold
+        limited_app = _BodyLimitMiddleware(rate_app)
+        headers_app = _SecurityHeadersMiddleware(limited_app, tls_enabled=tls_on)
+        #   5. outermost: the client and the scheme a trusted proxy reports
         return _ForwardedMiddleware(headers_app, self.is_trusted_proxy)
 
     def render(self, template_name: str, request: Request, context: dict | None = None, status_code: int = 200) -> HTMLResponse:
         """Render a Jinja2 template with common context."""
         ctx: dict[str, Any] = {
             "version": __version__,
-            "server_name": f"MCP: {self.config.server.host}:{self.config.server.port}/mcp",
+            "server_name": "MCP: {}:{}/{}".format(
+                getattr(self.config, "_runtime_host", None) or self.config.server.host,
+                getattr(self.config, "_runtime_port", None) or self.config.server.port,
+                "sse" if (getattr(self.config, "_runtime_transport", None) or self.config.server.transport) == "sse" else "mcp",
+            ),
             "current_user": "",
             "active": "",
             "flash_message": None,
@@ -691,10 +773,20 @@ class AdminApp:
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         import urllib.request
         mcp_port = getattr(self.config, '_runtime_port', None) or self.config.server.port or 8080
-        url = f"http://127.0.0.1:{mcp_port}/health"
+        # The MCP server speaks TLS when a certificate is configured: a plain
+        # http probe then showed "offline" for a server that was up. The
+        # certificate is for the public name, not for 127.0.0.1, and this is
+        # a probe of our own process, so it is not verified.
+        open_kwargs: dict[str, Any] = {"timeout": 3}
+        if self.config.server.tls_cert_file:
+            import ssl
+            url = f"https://127.0.0.1:{mcp_port}/health"
+            open_kwargs["context"] = ssl._create_unverified_context()
+        else:
+            url = f"http://127.0.0.1:{mcp_port}/health"
         try:
             req = urllib.request.Request(url, method="GET")
-            with urllib.request.urlopen(req, timeout=3) as resp:
+            with urllib.request.urlopen(req, **open_kwargs) as resp:
                 import json
                 data = json.loads(resp.read())
                 # Calculate uptime
@@ -776,11 +868,19 @@ class AdminApp:
         username = str(form.get("username", ""))
         password = str(form.get("password", ""))
         client_ip = request.client.host if request.client else "unknown"
+        if len(username) > 64 or len(password) > 1024:
+            # No account has such a name. Refused before it is logged: the
+            # name of a failed login goes to the audit log and the server
+            # log, and a megabyte of it per attempt pushed real entries out.
+            self.rate_limiter.check(client_ip)
+            return self.render("login.html", request, {
+                "error": "Invalid username or password.",
+            }, status_code=401)
 
         # Rate limit check
         if not self.rate_limiter.check(client_ip):
             return self.render("login.html", request, {
-                "error": "Too many login attempts. Please wait 30 seconds.",
+                "error": "Too many login attempts. Please wait 5 minutes.",
             }, status_code=429)
 
         # Validate credentials against config

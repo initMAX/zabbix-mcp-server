@@ -87,6 +87,10 @@ EPOCH_FIELDS: frozenset[str] = frozenset({
 })
 
 
+# Epoch fields that hold a calendar day as its midnight in UTC, not an instant.
+UTC_DAY_FIELDS: frozenset[str] = frozenset({"effective_date"})
+
+
 def validate_timezone(name: str) -> str:
     """Return the normalised zone name, or raise ``ValueError``.
 
@@ -192,7 +196,9 @@ def add_local_times(data: Any, tz: tzinfo, fields: frozenset[str] = EPOCH_FIELDS
             if new_value is not value:
                 changed = True
             if key in fields and not isinstance(value, (dict, list)) and f"{key}_local" not in data:
-                rendered = format_local(value, tz)
+                # a calendar day kept as midnight UTC is shown in UTC: in the caller's
+                # zone it would read as the evening before west of Greenwich
+                rendered = format_local(value, timezone.utc if key in UTC_DAY_FIELDS else tz)
                 if rendered is not None:
                     out[f"{key}_local"] = rendered
                     changed = True

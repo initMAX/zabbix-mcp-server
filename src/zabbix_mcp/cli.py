@@ -135,7 +135,10 @@ def main() -> None:
 
     server_names = ", ".join(config.zabbix_servers.keys())
     logger.info("Zabbix MCP Server v%s — developed by initMAX s.r.o.", __version__)
-    logger.info("Transport: %s | Listening on: %s:%d", transport, host, port)
+    if transport == "stdio":
+        logger.info("Transport: stdio (no network listener)")
+    else:
+        logger.info("Transport: %s | Listening on: %s:%d", transport, host, port)
     logger.info("Zabbix servers: %s", server_names)
 
     run_server(config, transport=transport, host=host, port=port)

@@ -52,6 +52,79 @@ def _validate_config_path(config_path: Path) -> Path:
     return resolved
 
 
+def config_problem(text: str) -> str | None:
+    """Why the server would not start from this config.toml text, or None.
+
+    The portal wrote whatever a form held, and "Restart now" then ended the
+    process that serves the portal too: a typo could only be repaired with
+    shell access. The text goes through the server's own loader (in this
+    process, so ``${VAR}`` references see the service's environment), plus
+    what the loader does not look at and the start then dies of: TLS files
+    that are missing or are not a certificate and its key, and a portal
+    port equal to the MCP port.
+    """
+    import os
+    import tempfile
+    from zabbix_mcp.config import ConfigError, load_config
+
+    fd, tmp_name = tempfile.mkstemp(prefix="zmcp-check-", suffix=".toml")   # 0600: holds secrets
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        try:
+            cfg = load_config(tmp_name)
+        except ConfigError as exc:
+            return str(exc).replace(tmp_name, "config.toml")
+        except Exception as exc:  # noqa: BLE001 - a value of the wrong type raises anything
+            return f"{type(exc).__name__}: {exc}".replace(tmp_name, "config.toml")
+    finally:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+
+    server = cfg.server
+    for key in ("host", "log_file", "tls_cert_file", "tls_key_file", "public_url"):
+        value = getattr(server, key, None)
+        if value is not None and not isinstance(value, str):
+            return f"[server].{key} must be text, got {value!r}."
+    host = server.host or ""
+    try:
+        import ipaddress
+        ipaddress.ip_address(host)
+    except ValueError:
+        import re
+        # a name: labels of letters, digits and hyphens, and not all digits
+        if not re.fullmatch(r"(?=.*[A-Za-z])[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?", host):
+            return (f"[server].host must be an IP address to listen on (\"127.0.0.1\", \"0.0.0.0\") "
+                    f"or a host name, got {host!r}.")
+    for key in ("port", "rate_limit"):
+        value = getattr(server, key, None)
+        if isinstance(value, bool) or not isinstance(value, int):
+            return f"[server].{key} must be a whole number, got {value!r}."
+    cert, key_file = server.tls_cert_file, server.tls_key_file
+    if cert and key_file:
+        for label, path in (("tls_cert_file", cert), ("tls_key_file", key_file)):
+            if not os.path.isfile(path):
+                return f"[server].{label}: the file {path} does not exist."
+        try:
+            import ssl
+            ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key_file)
+        except Exception as exc:  # noqa: BLE001
+            return f"The TLS certificate and key cannot be used together ({exc})."
+    try:
+        raw_admin = tomlkit.parse(text).get("admin", {}) if TOMLKIT_AVAILABLE else {}
+    except Exception:  # noqa: BLE001
+        raw_admin = {}
+    if raw_admin.get("enabled", False):
+        admin_port = raw_admin.get("port", 9090)
+        if isinstance(admin_port, bool) or not isinstance(admin_port, int) or not 1 <= admin_port <= 65535:
+            return f"[admin].port must be a port number, got {admin_port!r}."
+        if admin_port == server.port:
+            return f"[admin].port and [server].port are both {admin_port}: the portal needs a port of its own."
+    return None
+
+
 def config_mtime(path: str | Path) -> str:
     """Return the config.toml mtime in nanoseconds as a string.
 

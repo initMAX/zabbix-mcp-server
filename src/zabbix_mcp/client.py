@@ -27,7 +27,7 @@ import time
 from typing import Any
 
 from zabbix_utils import ZabbixAPI
-from zabbix_utils.exceptions import APINotSupported, ProcessingError
+from zabbix_utils.exceptions import APINotSupported, APIRequestError, ProcessingError
 
 # OpenSSL 3.0 (RHEL 9, Ubuntu 22.04+) disables unsafe legacy
 # renegotiation by default. Some older Zabbix HTTPS frontends still
@@ -499,10 +499,11 @@ class ClientManager:
         import urllib.request as _urllib_request
         srv = self.get_server_config(server)
         url = srv.url.rstrip("/") + "/api_jsonrpc.php"
-        # Zabbix 6.4+ moved auth out of the body and onto the
-        # ``Authorization: Bearer`` header. Older Zabbix versions
-        # accept either; the header path works on every supported
-        # version so use it unconditionally.
+        # Zabbix 6.4 moved auth out of the body and onto the
+        # ``Authorization: Bearer`` header (the body ``auth`` is gone in
+        # 7.2). Releases before 6.4 do not read the header at all: a
+        # session sent only there is answered "Not authorized", so they
+        # get it in the body. An unknown version takes the header.
         # ``user.checkAuthentication`` validates a session id passed in
         # the body as ``sessionid``. The MCP wrapper exposes this via
         # the ``auth_sessionid`` arg for ergonomic reasons (one place
@@ -515,12 +516,18 @@ class ClientManager:
                 # an API token is checked instead of a session; Zabbix takes
                 # one of the two ("Session ID or token is expected")
                 params.setdefault("sessionid", sessionid)
-        body = _json.dumps({
+        from zabbix_mcp.api.versions import parse_version
+        release = parse_version(self._versions.get(server))
+        auth_in_body = release is not None and release < (6, 4)
+        request: dict[str, Any] = {
             "jsonrpc": "2.0",
             "method": method,
             "params": params,
             "id": 1,
-        }).encode("utf-8")
+        }
+        if auth_in_body and method != "user.checkAuthentication":
+            request["auth"] = sessionid
+        body = _json.dumps(request).encode("utf-8")
         ctx = _build_ssl_context(srv.verify_ssl)
         # ``user.checkAuthentication`` is the one method Zabbix REJECTS
         # when called WITH an Authorization header ("must be called
@@ -528,10 +535,13 @@ class ClientManager:
         # into the body params for that method; for everything else
         # we still forward it as a Bearer header.
         headers = {"Content-Type": "application/json-rpc"}
-        if method != "user.checkAuthentication":
+        if method != "user.checkAuthentication" and not auth_in_body:
             headers["Authorization"] = f"Bearer {sessionid}"
         req = _urllib_request.Request(url, data=body, headers=headers)
-        with _urllib_request.urlopen(req, timeout=srv.request_timeout, context=ctx) as resp:
+        # the same rule as _connect: 0 (or nothing) is the 300 s default. urllib reads
+        # timeout=0 as "do not wait at all" and fails before the request is sent.
+        timeout = getattr(srv, "request_timeout", 300) or 300
+        with _urllib_request.urlopen(req, timeout=timeout, context=ctx) as resp:
             data = _json.loads(resp.read().decode("utf-8"))
         if "error" in data:
             err = data["error"]
@@ -568,6 +578,18 @@ class ClientManager:
           "validation flaky / sometimes OK sometimes fails".
         """
         import ssl
+        if str(method).lower() == "user.logout":
+            # This path signs every call with the server's own credentials, so
+            # user.logout here ends the one Zabbix session all other calls use
+            # (legacy_auth; an API token Zabbix refuses to log out). A caller's
+            # own session goes through call_with_session (user_logout with a
+            # non-empty auth_sessionid); zabbix_raw_api_call and an empty
+            # auth_sessionid used to end up here.
+            raise ValueError(
+                "user.logout was not sent: without a session id it would log out the MCP "
+                "server's own Zabbix connection and break every later call. Use the user_logout "
+                "tool with auth_sessionid set to the session id that user_login returned."
+            )
         self._rate_limiter.check(_calling_client())
         client = self._get_client(server)
         try:
@@ -578,6 +600,21 @@ class ClientManager:
                 client = self._reconnect(server)
                 return self._do_call(client, method, params)
             raise
+        except APIRequestError as e:
+            # An expired or killed Zabbix session (user autologout, a
+            # logout, a password change) comes back as an API error,
+            # "Session terminated, re-login, please.", not as
+            # ProcessingError. Zabbix refused the call, so after a fresh
+            # login it is sent again whatever the method; any other API
+            # error is the caller's. Only the exact text of Zabbix counts:
+            # a script's output or an echoed parameter may say "re-login"
+            # too, and that call did run.
+            data = getattr(e, "data", None)
+            text = data if isinstance(data, str) else str(e)
+            if not text.strip().endswith("Session terminated, re-login, please."):
+                raise
+            client = self._reconnect(server)
+            return self._do_call(client, method, params)
         except (ConnectionError, TimeoutError, ssl.SSLError, OSError) as e:
             if not resend_is_safe(method):
                 try:

@@ -31,6 +31,9 @@ transport = "http"
 # IP address to bind the HTTP server to.
 #   "127.0.0.1" - Listen on localhost only (default, recommended for security).
 #   "0.0.0.0"   - Listen on all interfaces (use when clients connect from other hosts).
+# On a local address only requests addressed to localhost are accepted (HTTP 421
+# otherwise): behind a reverse proxy on this host set `public_url` below to the
+# address clients use.
 host = "127.0.0.1"
 
 # TCP port for the HTTP server (1–65535).
@@ -96,7 +99,8 @@ log_file = "/var/log/zabbix-mcp/server.log"
 # auth_token = "${MCP_AUTH_TOKEN}"
 
 # Maximum number of Zabbix API calls per minute per client (sliding window).
-# Each MCP client session gets its own independent counter.
+# The counter is per token: every client using the same token shares it, and
+# without authentication all clients share one counter.
 # Protects the Zabbix server from being overwhelmed by rapid AI requests.
 # Set to 0 to disable rate limiting.
 # Default: 300.
@@ -150,7 +154,10 @@ compact_output = true
 # inside nested arrays (operations[].operationid), and sub-objects a
 # selectXxx produced (hosts, triggers). Measured per Zabbix release on real
 # servers (api/write_contracts.json), so "read it, change one thing, write
-# it back" works. Set to false to send every payload as-is.
+# it back" works. Set to false to send the measured keys as they are; the
+# hand-written rules (an action's operation IDs and escalation fields, a
+# script's or a maintenance period's fields by type, a host's select
+# echoes, a filter's formula / formulaid) apply either way.
 # zabbix_raw_api_call is never touched.
 # strip_write_params = true
 
@@ -196,26 +203,6 @@ compact_output = true
 
 # Subtitle shown in the report header (default: "IT Monitoring Service").
 # report_subtitle = "IT Monitoring Service"
-
-# ---------------------------------------------------------------------------
-# Custom Report Templates (BETA)
-# ---------------------------------------------------------------------------
-# In addition to the 4 built-in templates (availability, capacity_host,
-# capacity_network, backup), you can register your own HTML/Jinja2 templates.
-# Custom HTML files live in /etc/zabbix-mcp/templates/ (created by the
-# installer). The admin portal includes a visual editor that writes both the
-# file and the [report_templates.*] section automatically.
-#
-# This is currently a beta / first concept - feedback welcome at
-# https://github.com/initMAX/zabbix-mcp-server/issues
-#
-# See docs/REPORTING.md for an authoring guide and the list of Jinja2
-# context variables exposed by each report type.
-#
-# [report_templates.my_custom_report]
-# display_name = "My Custom Report"
-# description  = "Short description shown in the admin portal"
-# template_file = "/etc/zabbix-mcp/templates/my_custom_report.html"
 
 # ---------------------------------------------------------------------------
 # TLS / HTTPS
@@ -293,7 +280,21 @@ compact_output = true
 # Use this list to add ADDITIONAL origins beyond what `public_url` derives.
 # Wildcard ports work as "https://example.com:*".
 #
+# With `allowed_origins` alone (no `public_url`, no `additional_hosts`) on a
+# server other machines reach, only the Origin is checked: the addresses
+# clients use are not known, so there is no Host list to check against.
+#
 # allowed_origins = ["https://app.example.com", "https://office.example.com:*"]
+
+# Further addresses clients use to reach this server, next to `public_url`:
+# host or host:port as it stands in their URL. Typical: `public_url` is the
+# name behind the reverse proxy, and clients inside the network (or another
+# container) connect directly. Without it such a request is answered
+# "421 Invalid Host header" once `public_url` is set; the admin portal lists
+# those refusals on the Dashboard under "Client access". A name without a
+# port is accepted on any port; ":*" does the same explicitly.
+#
+# additional_hosts = ["10.1.2.3:8080", "zabbix-mcp"]
 
 # ---------------------------------------------------------------------------
 # File import directories
@@ -453,6 +454,29 @@ compact_output = true
 # Examples:
 #   disabled_tools = ["users", "administration"]
 #   disabled_tools = ["script", "configuration"]
+
+# ---------------------------------------------------------------------------
+# Custom Report Templates (BETA)
+# ---------------------------------------------------------------------------
+# In addition to the 4 built-in templates (availability, capacity_host,
+# capacity_network, backup), you can register your own HTML/Jinja2 templates.
+# Custom HTML files live in /etc/zabbix-mcp/templates/ (created by the
+# installer). The admin portal includes a visual editor that writes both the
+# file and the [report_templates.*] section automatically.
+#
+# This is currently a beta / first concept - feedback welcome at
+# https://github.com/initMAX/zabbix-mcp-server/issues
+#
+# See docs/REPORTING.md for an authoring guide and the list of Jinja2
+# context variables exposed by each report type.
+#
+# Keep this block (like every other [section]) below the last [server]
+# option: in TOML a key belongs to the nearest section header above it.
+#
+# [report_templates.my_custom_report]
+# display_name = "My Custom Report"
+# description  = "Short description shown in the admin portal"
+# template_file = "/etc/zabbix-mcp/templates/my_custom_report.html"
 
 # ---------------------------------------------------------------------------
 # OAuth 2.1 Authorization Server (since v1.28)

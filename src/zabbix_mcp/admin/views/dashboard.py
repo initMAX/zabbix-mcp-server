@@ -165,8 +165,45 @@ async def dashboard(request: Request) -> Response:
         except Exception:
             logger.exception("Failed to compute tasks panel stats")
 
+    # What the HTTP layer enforces and what it has refused since the start
+    # (a wrong Host header, a wrong Origin, a client outside the IP
+    # allowlist): the operator otherwise learns about those from a user
+    # who "cannot connect".
+    access_panel: dict | None = None
+    try:
+        from datetime import datetime
+        from zabbix_mcp import access_diagnostics
+        snap = access_diagnostics.diagnostics.snapshot()
+        if snap["state"]:
+            labels = {
+                access_diagnostics.HOST: "Address used (Host header)",
+                access_diagnostics.ORIGIN: "Web origin (Origin header)",
+                access_diagnostics.CLIENT_IP: "Client address (IP allowlist)",
+            }
+            rows = []
+            for kind, entries in snap["refused"].items():
+                for e in entries:
+                    rows.append({
+                        "kind": labels[kind],
+                        "value": e["value"],
+                        "count": e["count"],
+                        "last_ts": e["last"],
+                        "last": datetime.fromtimestamp(e["last"]).strftime("%Y-%m-%d %H:%M:%S"),
+                    })
+            rows.sort(key=lambda r: r["last_ts"], reverse=True)
+            access_panel = {
+                "state": snap["state"],
+                "total": snap["total"],
+                "rows": rows[:15],
+                "advice": access_diagnostics.advice(snap),
+                "since": datetime.fromtimestamp(snap["since"]).strftime("%Y-%m-%d %H:%M"),
+            }
+    except Exception:
+        logger.exception("Failed to compute the client access panel")
+
     return admin_app.render("dashboard.html", request, {
         "active": "dashboard",
+        "access_panel": access_panel,
         "stats": {
             "active_tokens": active_tokens,
             "total_tokens": len(tokens),

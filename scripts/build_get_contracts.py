@@ -45,6 +45,11 @@ import sys
 from pathlib import Path
 
 RELEASES = ("5.0", "5.2", "5.4", "6.0", "6.2", "6.4", "7.0", "7.2", "7.4", "8.0")
+# The observed files start at 6.0, so a no_filter / no_search flag says nothing about
+# 5.x. Where a 5.x server was measured to honour the key, the flag holds from the
+# release named here: user.get filter / search by alias select on 5.0.47 and 5.2.7
+# and are ignored on 5.4.12 (every user comes back).
+FLAGS_SINCE = {("user", "alias"): "5.4"}
 OUT = Path(__file__).resolve().parent.parent / "src" / "zabbix_mcp" / "api" / "get_contracts.json"
 
 
@@ -168,6 +173,8 @@ def main(argv: list[str]) -> None:
         if prop in objects.get(obj, {}).get("props", {}):
             for flag in sorted(flagset):
                 objects[obj]["props"][prop][flag] = True
+            if (obj, prop) in FLAGS_SINCE:
+                objects[obj]["props"][prop]["flags_since"] = _version(FLAGS_SINCE[(obj, prop)], f"{obj}.{prop}")
 
     for name, m in methods.items():
         if m["object"] not in objects:

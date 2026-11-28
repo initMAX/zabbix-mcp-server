@@ -301,6 +301,11 @@ class ServerConfig:
     # Wildcard ports work as ``http://example.com:*``. ``allowed_hosts`` is
     # unrelated: it is the client IP allowlist, not a Host header list.
     allowed_origins: list[str] | None = None
+    # Further addresses clients may use to reach this server, next to the
+    # one in ``public_url``: "host" or "host:port" as it stands in their URL
+    # (``"10.1.2.3:8080"``, ``"zabbix-mcp"``). A name without a port is
+    # accepted on any port. Only read when the Host check is on.
+    additional_hosts: list[str] | None = None
     # IPs of reverse proxies whose X-Forwarded-For / Forwarded headers
     # we trust for client-IP attribution. Empty (default) means we only
     # ever use the raw TCP peer. Populate with e.g. ["127.0.0.1"] when
@@ -487,6 +492,45 @@ class AppConfig:
         return servers[0] if servers else None
 
 
+_TRUE_WORDS = frozenset({"true", "yes", "on", "1"})
+_FALSE_WORDS = frozenset({"false", "no", "off", "0"})
+
+
+def parse_bool(value: object, default: bool) -> bool | None:
+    """A config.toml switch as True / False; None when it is no spelling of one.
+
+    ``bool("false")`` is True: a quoted ``"false"`` (or ``0``) cast that way
+    turned on what the operator turned off. A missing key is *default*; the
+    words true/false, yes/no, on/off and 1/0 (quoted or not) mean what they
+    say, so nothing that worked as meant changes.
+    """
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        word = value.strip().lower()
+        if word in _TRUE_WORDS:
+            return True
+        if word in _FALSE_WORDS:
+            return False
+    return None
+
+
+def _bool_setting(section: dict, key: str, default: bool, where: str) -> bool:
+    """``parse_bool`` for the loader: anything else is a ConfigError."""
+    raw = section.get(key)
+    value = parse_bool(raw, default)
+    if value is None:
+        raise ConfigError(f"'{where}.{key}' must be true or false (got {raw!r})")
+    if raw is not None and not isinstance(raw, bool):
+        logger.warning("%s.%s = %r read as %s; write plain true / false", where, key, raw,
+                       str(value).lower())
+    return value
+
+
 _ENV_VAR_RE = re.compile(r"\$\{([^}]+)}")
 
 
@@ -658,9 +702,9 @@ def _parse_zabbix_server(name: str, srv: object) -> "ZabbixServerConfig":
         legacy_auth=legacy_auth,
         username=username,
         password=password,
-        read_only=srv.get("read_only", True),
-        verify_ssl=srv.get("verify_ssl", True),
-        skip_version_check=srv.get("skip_version_check", False),
+        read_only=_bool_setting(srv, "read_only", True, f"[zabbix.{name}]"),
+        verify_ssl=_bool_setting(srv, "verify_ssl", True, f"[zabbix.{name}]"),
+        skip_version_check=_bool_setting(srv, "skip_version_check", False, f"[zabbix.{name}]"),
         timezone=_validate_timezone_setting(srv.get("timezone", ""), f"[zabbix.{name}].timezone"),
         frontend_username=str(srv.get("frontend_username", "")),
         frontend_password=_resolve_env_vars(str(srv.get("frontend_password", ""))),
@@ -681,6 +725,41 @@ def _validate_timezone_setting(value: object, where: str) -> str:
         return validate_timezone(value)
     except ValueError as e:
         raise ConfigError(f"{where}: {e}") from e
+
+
+def validate_additional_host(entry: str) -> str | None:
+    """Why *entry* is not a usable ``additional_hosts`` value, or None.
+
+    The value is compared with the ``Host`` header: a host name or an IP
+    address, optionally with a port (``:8080``, or ``:*`` for any). No
+    scheme and no path - that is ``public_url`` / ``allowed_origins``.
+    """
+    import re
+    if not entry:
+        return "'additional_hosts' has an empty entry."
+    if "://" in entry or "/" in entry:
+        return (f"'additional_hosts' entry '{entry}' must be a host or host:port as in the address clients use "
+                "(e.g. \"10.1.2.3:8080\"), without http:// and without a path.")
+    ipv6_hint = f"'additional_hosts' entry '{entry}': an IPv6 address has to be written in brackets, [::1]:8080."
+    not_a_host = f"'additional_hosts' entry '{entry}' is not a host or host:port."
+    if entry.startswith("["):                       # [2001:db8::1]:8080
+        end = entry.find("]")
+        if end < 0:
+            return ipv6_hint
+        host, rest = entry[: end + 1], entry[end + 1:]
+        if not re.fullmatch(r"\[[0-9A-Fa-f:.]+\]", host) or (rest and not rest.startswith(":")):
+            return not_a_host
+        port = rest[1:] if rest else None
+    else:
+        if entry.count(":") > 1:
+            return ipv6_hint
+        host, _, tail = entry.partition(":")
+        port = tail if ":" in entry else None
+        if not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9._-]{0,251}[A-Za-z0-9])?", host):
+            return not_a_host
+    if port is not None and not (port == "*" or (port.isdigit() and 1 <= int(port) <= 65535)):
+        return f"'additional_hosts' entry '{entry}': the port must be a number or * for any port."
+    return None
 
 
 def _validate_public_url(value: str, tls_cert_file: object) -> str:
@@ -744,6 +823,34 @@ class ConfigError(Exception):
     """Raised when configuration is invalid."""
 
 
+def _warn_misplaced_server_options(raw: dict) -> None:
+    """Warn about [server] options that ended up in a [report_templates.X] table.
+
+    Up to v1.43 config.example.toml carried the commented
+    ``# [report_templates.my_custom_report]`` example in the middle of the
+    [server] options. With that header uncommented, every server option
+    uncommented below it (allowed_hosts, tls_cert_file, tools, ...) belongs
+    to the template table in TOML and is never read. Installed configs keep
+    that layout, so say it instead of ignoring the option silently.
+    """
+    templates = raw.get("report_templates")
+    if not isinstance(templates, dict):
+        return
+    own = {"display_name", "description", "template_file"}
+    server_fields = set(ServerConfig.__dataclass_fields__) - own
+    for name, table in templates.items():
+        if not isinstance(table, dict):
+            continue
+        stray = sorted(k for k in table if k in server_fields)
+        if stray:
+            logger.warning(
+                "config: %s under [report_templates.%s] is ignored - a [server] option "
+                "has to stand above every other [section] header. Move the "
+                "[report_templates.%s] block below the last [server] option.",
+                ", ".join(stray), name, name,
+            )
+
+
 def load_config(path: str | Path) -> AppConfig:
     """Load and validate configuration from a TOML file."""
     path = Path(path)
@@ -755,6 +862,8 @@ def load_config(path: str | Path) -> AppConfig:
             raw = tomllib.load(f)
     except Exception as e:
         raise ConfigError(f"Failed to parse {path}: {e}") from e
+
+    _warn_misplaced_server_options(raw)
 
     server_raw = raw.get("server", {})
     transport = server_raw.get("transport", "stdio")
@@ -824,6 +933,33 @@ def load_config(path: str | Path) -> AppConfig:
         if not isinstance(allowed_hosts_raw, list):
             raise ConfigError("'allowed_hosts' must be a list of IP addresses or CIDR ranges")
         allowed_hosts = [str(h) for h in allowed_hosts_raw]
+        import ipaddress
+        for entry in allowed_hosts:
+            # Checked here, not first when the server builds the allowlist:
+            # --check-config said "valid" and the start then died with a
+            # traceback. A name is the usual mistake (this is not a Host list).
+            try:
+                ipaddress.ip_network(entry, strict=False)
+            except ValueError:
+                raise ConfigError(
+                    f"'allowed_hosts' entry '{entry}' is not an IP address or CIDR range. "
+                    "allowed_hosts is the list of client addresses that may connect "
+                    "(e.g. \"10.0.0.0/24\"), not the names the server is reached by; "
+                    "for those see public_url."
+                ) from None
+
+    additional_hosts_raw = server_raw.get("additional_hosts")
+    additional_hosts: list[str] | None = None
+    if additional_hosts_raw is not None:
+        if not isinstance(additional_hosts_raw, list):
+            raise ConfigError("'additional_hosts' must be a list of addresses (e.g. \"10.1.2.3:8080\")")
+        additional_hosts = []
+        for raw_host in additional_hosts_raw:
+            problem = validate_additional_host(str(raw_host).strip())
+            if problem:
+                raise ConfigError(problem)
+            additional_hosts.append(str(raw_host).strip())
+        additional_hosts = additional_hosts or None
 
     allowed_origins_raw = server_raw.get("allowed_origins")
     allowed_origins: list[str] | None = None
@@ -926,6 +1062,7 @@ def load_config(path: str | Path) -> AppConfig:
         allowed_import_dirs=allowed_import_dirs,
         allowed_hosts=allowed_hosts,
         allowed_origins=allowed_origins,
+        additional_hosts=additional_hosts,
         trusted_proxies=trusted_proxies,
         compact_output=compact_output_raw,
         validate_get_params=validate_get_raw,
@@ -938,7 +1075,7 @@ def load_config(path: str | Path) -> AppConfig:
         report_logo=server_raw.get("report_logo"),
         report_company=server_raw.get("report_company", ""),
         report_subtitle=server_raw.get("report_subtitle", "IT Monitoring Service"),
-        stdio_allow_raw_json=bool(server_raw.get("stdio_allow_raw_json", False)),
+        stdio_allow_raw_json=_bool_setting(server_raw, "stdio_allow_raw_json", False, "[server]"),
         timezone=_validate_timezone_setting(server_raw.get("timezone", ""), "[server].timezone"),
     )
 
@@ -983,7 +1120,7 @@ def load_config(path: str | Path) -> AppConfig:
     admin_raw = raw.get("admin", {}) or {}
     ai_raw = admin_raw.get("ai", {}) or {}
     admin_ai = AdminAIConfig(
-        enabled=bool(ai_raw.get("enabled", True)),
+        enabled=_bool_setting(ai_raw, "enabled", True, "[admin.ai]"),
         provider=str(ai_raw.get("provider", "") or "").strip().lower(),
         api_key=str(ai_raw.get("api_key", "") or "").strip(),
         model=str(ai_raw.get("model", "") or "").strip(),
@@ -1002,9 +1139,9 @@ def load_config(path: str | Path) -> AppConfig:
     if not isinstance(default_scopes_raw, list):
         default_scopes_raw = ["*"]
     oauth_cfg = OAuthConfig(
-        enabled=bool(oauth_raw.get("enabled", False)),
+        enabled=_bool_setting(oauth_raw, "enabled", False, "[oauth]"),
         login_path=str(oauth_raw.get("login_path", "/oauth/login") or "/oauth/login"),
-        dynamic_registration_enabled=bool(oauth_raw.get("dynamic_registration_enabled", True)),
+        dynamic_registration_enabled=_bool_setting(oauth_raw, "dynamic_registration_enabled", True, "[oauth]"),
         default_scopes=[str(s) for s in default_scopes_raw],
         auth_code_ttl_seconds=int(oauth_raw.get("auth_code_ttl_seconds", 600) or 600),
         access_token_ttl_seconds=int(oauth_raw.get("access_token_ttl_seconds", 3600) or 3600),
@@ -1032,7 +1169,7 @@ def load_config(path: str | Path) -> AppConfig:
     ):
         raise ConfigError("'[reporting.email].allowed_recipients' must be a list of strings")
 
-    email_enabled = bool(email_raw.get("enabled", False))
+    email_enabled = _bool_setting(email_raw, "enabled", False, "[reporting.email]")
     email_cfg = ReportEmailConfig(
         enabled=email_enabled,
         smtp_host=str(email_raw.get("smtp_host", "") or ""),
@@ -1040,9 +1177,9 @@ def load_config(path: str | Path) -> AppConfig:
         smtp_user=str(email_raw.get("smtp_user", "") or ""),
         smtp_password=_resolve_env_vars(str(email_raw.get("smtp_password", "") or "")),
         from_address=str(email_raw.get("from_address", "") or ""),
-        use_starttls=bool(email_raw.get("use_starttls", True)),
-        use_ssl=bool(email_raw.get("use_ssl", False)),
-        verify_tls=bool(email_raw.get("verify_tls", True)),
+        use_starttls=_bool_setting(email_raw, "use_starttls", True, "[reporting.email]"),
+        use_ssl=_bool_setting(email_raw, "use_ssl", False, "[reporting.email]"),
+        verify_tls=_bool_setting(email_raw, "verify_tls", True, "[reporting.email]"),
         timeout=int(email_raw.get("timeout", 30) or 30),
         allowed_recipients=list(allowed_recipients_raw),
     )
@@ -1078,6 +1215,20 @@ def load_config(path: str | Path) -> AppConfig:
         download_urls=download_urls_raw,
         email=email_cfg,
     )
+
+    if transport != "stdio" and "auth_token" in server_raw and server_raw.get("auth_token") is not None \
+            and not _resolve_env_vars(str(server_raw["auth_token"])).strip():
+        # auth_token = "${MCP_AUTH_TOKEN}" with the variable set but empty
+        # (the shipped compose file always defines it): the loader took
+        # that for "no token" without a word, and the endpoint was open.
+        import sys as _sys
+        _message = (
+            "[server].auth_token is set but empty (an empty environment variable?). "
+            "No token is required by it: unless [tokens.*] or OAuth is configured, "
+            "the MCP endpoint accepts requests WITHOUT authentication."
+        )
+        logger.warning(_message)
+        print(f"WARNING: {_message}", file=_sys.stderr)
 
     return AppConfig(
         server=server_config, zabbix_servers=zabbix_servers,

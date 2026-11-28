@@ -32,7 +32,7 @@ LABEL org.opencontainers.image.url="https://github.com/initMAX/zabbix-mcp-server
 LABEL org.opencontainers.image.documentation="https://github.com/initMAX/zabbix-mcp-server/blob/main/README.md"
 LABEL org.opencontainers.image.vendor="initMAX s.r.o."
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
-LABEL org.opencontainers.image.version="1.43"
+LABEL org.opencontainers.image.version="1.44"
 
 # System libs for weasyprint PDF rendering
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -56,7 +56,7 @@ EXPOSE 8080
 EXPOSE 9090
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+    CMD ["python", "-m", "zabbix_mcp.healthcheck"]
 
 ENTRYPOINT ["/opt/zabbix-mcp/venv/bin/zabbix-mcp-server"]
 CMD ["--config", "/etc/zabbix-mcp/config.toml"]

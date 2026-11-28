@@ -130,7 +130,8 @@ class TestFetchersCarryTheZone(unittest.TestCase):
             {"hostids": ["10"], "period_from": PRAGUE_MIDNIGHT,
              "period_to": PRAGUE_MIDNIGHT + 3 * 86400, "period_label": "October"},
         )
-        self.assertEqual(ctx["days"], [1, 2, 3, 30])
+        # oldest first: 30 September comes before 1 October
+        self.assertEqual(ctx["days"], [30, 1, 2, 3])
         (row,) = ctx["backup_matrix"]
         self.assertEqual(row["statuses"], {1: True, 2: False})
         self.assertEqual(ctx["timezone"], "UTC")

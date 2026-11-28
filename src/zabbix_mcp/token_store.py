@@ -261,6 +261,24 @@ class TokenStore:
             allow_report_val = _strict_bool("allow_report", True)
             allow_report_email_val = _strict_bool("allow_report_email", False)
 
+            # read_only / is_active / is_legacy: a quoted "false" means false
+            # (``not "false"`` kept a token the operator revoked by hand
+            # working). Anything that is no spelling of a boolean takes the
+            # closed side: read-only, revoked.
+            from zabbix_mcp.config import parse_bool
+
+            def _switch(key: str, default: bool, closed: bool) -> bool:
+                raw = cfg.get(key)
+                value = parse_bool(raw, default)
+                if value is None:
+                    logger.warning("Token '%s' has %s=%r in config, which is not true or false; "
+                                   "treating as %s", token_id, key, raw, closed)
+                    return closed
+                return value
+            read_only_val = _switch("read_only", True, True)
+            is_active_val = _switch("is_active", True, False)
+            is_legacy_val = _switch("is_legacy", False, False)
+
             # timezone: an unknown zone is ignored with a warning rather
             # than refusing the token - a typo here must not lock a
             # client out, it only falls back to the next level.
@@ -281,12 +299,12 @@ class TokenStore:
                 token_hash=token_hash,
                 token_prefix=token_prefix,
                 scopes=cfg.get("scopes", ["*"]),
-                read_only=cfg.get("read_only", True),
+                read_only=read_only_val,
                 allowed_ips=allowed_ips,
                 allowed_servers=cfg.get("allowed_servers", ["*"]),
                 expires_at=cfg.get("expires_at"),
-                is_legacy=cfg.get("is_legacy", False),
-                revoked=not cfg.get("is_active", True),
+                is_legacy=is_legacy_val,
+                revoked=not is_active_val,
                 allow_raw_json=allow_raw_json_val,
                 allow_report=allow_report_val,
                 allow_report_email=allow_report_email_val,

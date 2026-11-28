@@ -83,9 +83,18 @@ def _valid(tool: str, args: dict, tools=TOOLS) -> bool:
         return False
 
 
+def _global_macro_props(method):
+    """usermacro.get with globalmacro returns global macros: output also takes their
+    properties (globalmacroid), listed in the globalmacro parameter's description."""
+    if method.api_method == "usermacro.get" and "globalmacro" in OBJECTS:
+        return set(OBJECTS["globalmacro"].props)
+    return set()
+
+
 def _hidden(method, names):
     """Names an enum may carry beyond the description: what left in 6.0 or
     earlier, which a 5.x server still takes and the description no longer lists."""
+    names = [n for n in names if n not in _global_macro_props(method)]
     contract = contract_for(method.api_method)
     obj = OBJECTS.get(contract.object)
     specs = dict(contract.params)
@@ -187,8 +196,12 @@ class TestSchemaIsWhatTheDescriptionSays(unittest.TestCase):
                 validate_get_params(
                     m.api_method, {"sortfield": _value_schema(m.tool_name, "sortfield")[0]["enum"]}, None, typed=typed)
             if "output" in props and len(_value_schema(m.tool_name, "output")) == 2:
-                validate_get_params(
-                    m.api_method, {"output": _value_schema(m.tool_name, "output")[1]["items"]["enum"]}, None, typed=typed)
+                offered = _value_schema(m.tool_name, "output")[1]["items"]["enum"]
+                glob = _global_macro_props(m)
+                hostside = [n for n in offered if n not in glob or n in OBJECTS[contract_for(m.api_method).object].props]
+                validate_get_params(m.api_method, {"output": hostside}, None, typed=typed)
+                if glob:
+                    validate_get_params(m.api_method, {"output": sorted(glob), "globalmacro": True}, None, typed=typed)
             if "extra_params" in props and "propertyNames" in _value_schema(m.tool_name, "extra_params")[0]:
                 for key in _value_schema(m.tool_name, "extra_params")[0]["propertyNames"]["enum"]:
                     # groupCount is offered for a count and refused without one
@@ -207,7 +220,7 @@ class TestSchemaIsWhatTheDescriptionSays(unittest.TestCase):
             if "sortfield" in props and contract.sortfield:
                 self.assertEqual(set(_value_schema(m.tool_name, "sortfield")[0]["enum"]), set(contract.sortfield), where)
             if "output" in props and obj is not None and len(_value_schema(m.tool_name, "output")) == 2:
-                takes = {p.name for p in obj.props.values() if not p.no_output}
+                takes = {p.name for p in obj.props.values() if not p.no_output} | _global_macro_props(m)
                 self.assertEqual(set(_value_schema(m.tool_name, "output")[1]["items"]["enum"]), takes, where)
             for param, pick in (("filter", filter_props), ("search", search_props)):
                 if param in props and "propertyNames" in _value_schema(m.tool_name, param)[0]:

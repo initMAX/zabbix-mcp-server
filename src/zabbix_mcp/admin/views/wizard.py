@@ -70,6 +70,7 @@ from jinja2 import Template
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
+from zabbix_mcp.config import parse_bool as _parse_bool
 from zabbix_mcp.admin.config_writer import (
     load_config_document,
     TOMLKIT_AVAILABLE,
@@ -146,7 +147,7 @@ def _get_servers(admin_app) -> list[dict]:
             servers.append({
                 "name": name,
                 "url": cfg.get("url", ""),
-                "read_only": cfg.get("read_only", True),
+                "read_only": _parse_bool(cfg.get("read_only"), True) is not False,
             })
     except Exception as exc:
         logger.warning("wizard: failed to load servers from config: %s", exc)
@@ -236,14 +237,14 @@ def _resolve_url_context(
         parsed = urlparse(public_url)
         scheme = parsed.scheme or ("https" if config.server.tls_cert_file else "http")
         port = parsed.port or (443 if scheme == "https" else 80)
-        host = parsed.hostname or config.server.host
+        host = parsed.hostname or (getattr(config, "_runtime_host", None) or config.server.host)
         path = "/sse" if transport == "sse" else "/mcp"
         # Reuse public_url verbatim (preserves any non-default port the
         # operator wrote) instead of re-composing from parts.
         url = f"{public_url}{path}"
         return {
             "scheme": scheme,
-            "raw_host": config.server.host,
+            "raw_host": (getattr(config, "_runtime_host", None) or config.server.host),
             "host": host,
             "port": port,
             "needs_override": False,
@@ -253,7 +254,7 @@ def _resolve_url_context(
         }
 
     scheme = "https" if config.server.tls_cert_file else "http"
-    raw_host = config.server.host
+    raw_host = (getattr(config, "_runtime_host", None) or config.server.host)
     port = getattr(config, "_runtime_port", None) or config.server.port
 
     # Pick effective host
@@ -405,7 +406,8 @@ async def wizard_view(request: Request) -> Response:
     # only" badges in the transport picker - clients connecting to this
     # server will need to use the detected transport unless the operator
     # restarts with a different one.
-    server_transport = (admin_app.config.server.transport or "http").lower()
+    server_transport = (getattr(admin_app.config, "_runtime_transport", None)
+                        or admin_app.config.server.transport or "http").lower()
 
     # Resolve the auth mode for the picked client. A client lists which
     # modes it actually supports (default ["bearer"]); the wizard surfaces

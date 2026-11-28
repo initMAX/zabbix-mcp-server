@@ -479,7 +479,8 @@ class TestProtocol202511(unittest.TestCase):
         self.assertIn("mcp.example.com", ts.allowed_hosts)
         self.assertIn("https://mcp.example.com", ts.allowed_origins)
         # Local probes must keep working for the same-box health check.
-        self.assertIn("127.0.0.1:8080", ts.allowed_hosts)
+        # (any local port since v1.44: a published Docker port differs)
+        self.assertIn("127.0.0.1:*", ts.allowed_hosts)
 
     def test_raise_if_extension_error_converts_error_json(self):
         """Bridge for legacy {'error': '...'} extension returns -> ToolError.

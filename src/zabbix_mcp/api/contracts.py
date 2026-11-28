@@ -84,9 +84,27 @@ class Spec:
     no_output: bool = False       # a catalogued property ``output`` cannot name (sub-object; use selectXxx)
     no_filter: bool = False       # a real server ignores ``filter`` on it (text column behind a "string" type)
     no_search: bool = False       # a real server ignores ``search`` on it
+    flags_since: str | None = None  # no_filter / no_search hold from this release on; None = on every release
     observed: str | None = None   # returned by a real server of this version, absent from the reference page
     deprecated: str | None = None   # first release whose reference calls it deprecated (it still works)
     replaced_by: str | None = None  # what the reference says to use instead
+
+    def filter_ignored(self, version: str | None) -> bool:
+        """True when a server running *version* ignores ``filter`` on this property."""
+        return self.no_filter and self._flags_hold(version)
+
+    def search_ignored(self, version: str | None) -> bool:
+        """True when a server running *version* ignores ``search`` on this property."""
+        return self.no_search and self._flags_hold(version)
+
+    def _flags_hold(self, version: str | None) -> bool:
+        # user.alias: filtered and searched by 5.0 and 5.2, ignored from 5.4 (where
+        # the column became username). Without a known version the flag holds, so
+        # the schema and the descriptions (built without one) stay as they were.
+        if not self.flags_since:
+            return True
+        current = parse_version(version)
+        return current is None or current >= parse_version(self.flags_since)
 
     def available(self, version: str | None) -> bool:
         """True unless *version* is known and lies outside [since, removed)."""
@@ -156,6 +174,7 @@ def _spec(name: str, raw: dict[str, Any]) -> Spec:
         no_output=bool(raw.get("no_output", False)),
         no_filter=bool(raw.get("no_filter", False)),
         no_search=bool(raw.get("no_search", False)),
+        flags_since=raw.get("flags_since") or None,
         observed=raw.get("observed") or None,
         deprecated=raw.get("deprecated") or None,
         replaced_by=raw.get("replaced_by") or None,
@@ -242,7 +261,7 @@ def _filter_props(contract: GetContract, version: str | None = None) -> list[Spe
     if obj is None:
         return []
     return [p for p in obj.available(version)
-            if p.type.lower() not in _TEXT_TYPES and not p.no_filter and not p.no_output]
+            if p.type.lower() not in _TEXT_TYPES and not p.filter_ignored(version) and not p.no_output]
 
 
 def search_props(contract: GetContract, version: str | None = None) -> list[Spec]:
@@ -256,7 +275,7 @@ def search_props(contract: GetContract, version: str | None = None) -> list[Spec
     if obj is None:
         return []
     return [p for p in obj.available(version)
-            if p.type.lower() in _SEARCHABLE_TYPES and not p.no_search and not p.no_output]
+            if p.type.lower() in _SEARCHABLE_TYPES and not p.search_ignored(version) and not p.no_output]
 
 
 # Descriptions leave out what disappeared in 6.0 or earlier (5.x is long out

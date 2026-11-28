@@ -350,6 +350,34 @@ class TestThroughRegisteredTools(unittest.TestCase):
             "time_from": "2026-04-01T08:00:00.000Z", "filter": {"clock": ["2026-04-01T08:00:00Z", "1"]}}})
         self.assertEqual(sent, {"time_from": T0, "filter": {"clock": [T0, "1"]}})
 
+    def test_raw_api_call_keeps_report_dates(self):
+        """report.* take active_since / active_till as "YYYY-MM-DD": the raw tool turned them
+        into Unix time and Zabbix answered 'a character string is expected' (8.0.0)."""
+        dates = {"active_since": "2026-12-01", "active_till": "2026-12-31"}
+        for method in ("report.create", "report.update", "REPORT.Create"):
+            sent = self._call("zabbix_raw_api_call", {"method": method, "params": {"name": "r", **dates}})
+            self.assertEqual(sent, {"name": "r", **dates}, method)
+        # the report tool does the same; anything else is still converted
+        sent = self._call("report_create", {"params": {"name": "r", **dates}})
+        self.assertEqual({k: sent[k] for k in dates}, dates)
+        sent = self._call("zabbix_raw_api_call", {"method": "maintenance.create", "params": {"active_since": "2026-04-01T08:00:00Z"}})
+        self.assertEqual(sent, {"active_since": T0})
+        # an array of reports keeps the dates of each
+        sent = self._call("zabbix_raw_api_call", {"method": "report.create", "params": [
+            {"name": "r1", **dates}, {"name": "r2", "active_since": "2027-01-01"}]})
+        self.assertEqual(sent, [{"name": "r1", **dates}, {"name": "r2", "active_since": "2027-01-01"}])
+
+    def test_raw_api_call_takes_an_array(self):
+        """host.delete, history.clear, user.unblock ... take a JSON array: the raw tool refused
+        anything but an object, so those methods could not be called through it at all."""
+        sent = self._call("zabbix_raw_api_call", {"method": "host.delete", "params": ["10084", "10085"]})
+        self.assertEqual(sent, ["10084", "10085"])
+        sent = self._call("zabbix_raw_api_call", {"method": "history.push", "params": [
+            {"itemid": "1", "clock": "2026-04-01T08:00:00Z", "value": "1"}]})
+        self.assertEqual(sent, [{"itemid": "1", "clock": T0, "value": "1"}])
+        sent = self._call("zabbix_raw_api_call", {"method": "host.get"})
+        self.assertEqual(sent, {})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -103,14 +103,18 @@ def fetch_availability_data(
     for host in hosts:
         hostid = host["hostid"]
 
-        # Get events (problems) within the time range for this host
+        # Every problem that was open at some moment of the period. The
+        # problem_time_* pair also returns one that began before the period
+        # and was still open in it; time_from / time_till go by the moment a
+        # problem began, so a host that went down the day before the period
+        # and stayed down came out as 100 % available.
         events = client_manager.call(
             server_name,
             "event.get",
             {
                 "hostids": [hostid],
-                "time_from": period_from,
-                "time_till": period_to,
+                "problem_time_from": period_from,
+                "problem_time_till": period_to,
                 "source": 0,  # triggers
                 "object": 0,  # triggers
                 "value": 1,  # PROBLEM
@@ -121,14 +125,12 @@ def fetch_availability_data(
             },
         )
 
-        event_count = len(events)
-        total_events += event_count
-
-        # Calculate problem duration from events
-        problem_seconds = 0
+        # The part of the period each problem covers
+        intervals: list[tuple[int, int]] = []
         for event in events:
             event_time = int(event["clock"])
-            # Try to find the recovery event
+            start = max(event_time, period_from)
+            end = period_to  # unresolved: open until the end of the period
             if event.get("r_eventid") and event["r_eventid"] != "0":
                 recovery_events = client_manager.call(
                     server_name,
@@ -138,17 +140,24 @@ def fetch_availability_data(
                         "output": ["clock"],
                     },
                 )
-                if recovery_events:
-                    recovery_time = int(recovery_events[0]["clock"])
-                    # Clamp to the report period
-                    start = max(event_time, period_from)
-                    end = min(recovery_time, period_to)
-                    if end > start:
-                        problem_seconds += end - start
-            else:
-                # Unresolved problem — count until period_to
-                start = max(event_time, period_from)
-                problem_seconds += period_to - start
+                if not recovery_events:
+                    continue
+                end = min(int(recovery_events[0]["clock"]), period_to)
+            if end > start:
+                intervals.append((start, end))
+
+        event_count = len(intervals)
+        total_events += event_count
+
+        # Two problems open at the same time are one outage, not two: merge
+        # the intervals before adding them up.
+        problem_seconds = 0
+        covered_till = period_from
+        for start, end in sorted(intervals):
+            start = max(start, covered_till)
+            if end > start:
+                problem_seconds += end - start
+                covered_till = end
 
         if total_seconds > 0:
             availability_pct = ((total_seconds - problem_seconds) / total_seconds) * 100.0
@@ -497,17 +506,21 @@ def fetch_backup_data(
     from_dt = datetime.fromtimestamp(period_from, tz=zone)
     to_dt = datetime.fromtimestamp(period_to, tz=zone)
 
-    # Build list of days (1-based day numbers)
-    days: list[int] = []
+    # The days of the period, oldest first. A column is labelled with the
+    # day number while that is unambiguous; a period that reaches the same
+    # day number twice (more than a month) gets "day.month." labels, or
+    # 5 October and 5 November would share one column.
+    dates: list[tuple[int, int]] = []
     current = from_dt
     while current < to_dt:
-        days.append(current.day)
-        # Advance by one day
-        next_day = current.replace(hour=0, minute=0, second=0) + timedelta(days=1)
-        current = next_day
-
-    # Remove duplicates and sort
-    days = sorted(set(days))
+        if (current.month, current.day) not in dates:
+            dates.append((current.month, current.day))
+        current = current.replace(hour=0, minute=0, second=0) + timedelta(days=1)
+    by_number = len({day for _, day in dates}) == len(dates)
+    day_label: dict[tuple[int, int], int | str] = {
+        (month, day): day if by_number else f"{day}.{month}." for month, day in dates
+    }
+    days: list[int | str] = [day_label[d] for d in dates]
 
     backup_matrix: list[dict[str, Any]] = []
 
@@ -542,7 +555,7 @@ def fetch_backup_data(
                 backup_items.extend(items)
                 break  # Use the first matching key pattern
 
-        statuses: dict[int, bool] = {}
+        statuses: dict[int | str, bool] = {}
 
         if backup_items:
             # Use the first matching item
@@ -569,17 +582,22 @@ def fetch_backup_data(
             for record in history:
                 ts = int(record["clock"])
                 dt = datetime.fromtimestamp(ts, tz=zone)
-                day_num = dt.day
+                day_num = day_label.get((dt.month, dt.day))
+                if day_num is None:
+                    continue
 
                 value = record.get("value", "")
-                # Determine success: numeric 1/0, or string-based
+                # Determine success: numeric 1/0, or string-based. A bare
+                # "1" is covered by the numeric branch; as a keyword it made
+                # every text with the digit in it a success ("exit code 1",
+                # a date, "failed 10 jobs").
                 try:
                     numeric_val = float(value)
                     success = numeric_val >= 1.0
                 except (ValueError, TypeError):
                     value_lower = str(value).lower()
                     success = any(
-                        kw in value_lower for kw in ("success", "ok", "completed", "1")
+                        kw in value_lower for kw in ("success", "ok", "completed")
                     )
 
                 # Keep the latest status for each day
@@ -615,12 +633,12 @@ def fetch_backup_data(
                 )
 
                 # Track problem days
-                problem_days: set[int] = set()
+                problem_days: set[int | str | None] = set()
                 for event in events:
                     ts = int(event["clock"])
                     dt = datetime.fromtimestamp(ts, tz=zone)
                     if event.get("value") == "1":  # PROBLEM
-                        problem_days.add(dt.day)
+                        problem_days.add(day_label.get((dt.month, dt.day)))
 
                 for day in days:
                     statuses[day] = day not in problem_days

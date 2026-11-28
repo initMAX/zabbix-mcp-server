@@ -589,6 +589,7 @@ check_health() {
     error "Health check failed after $max_attempts attempts!"
     error "Test manually: curl ${curl_opts[*]} $url"
     error "Check logs:    tail -f $LOG_DIR/server.log"
+    return 1
 }
 
 # --------------------------------------------------------------------------- #
@@ -699,8 +700,11 @@ install_logrotate() {
     if remove_legacy_logrotate; then
         ok "Logrotate config moved from /etc/logrotate.d/${SERVICE_NAME} to $LOGROTATE_FILE"
     fi
+    # server.log only. The glob *.log took audit.log with it: copytruncate
+    # emptied it every night, and it is the only source of the portal's
+    # audit page (the audit writer rotates its own file by size).
     cat > "$LOGROTATE_FILE" <<'LOGROTATE'
-/var/log/zabbix-mcp/*.log {
+/var/log/zabbix-mcp/server.log {
     daily
     rotate 30
     compress
@@ -1358,7 +1362,14 @@ do_update() {
             git config --global --add safe.directory "$SCRIPT_DIR" 2>/dev/null || true
             local need_reexec=false
             local pull_output
-            if pull_output=$(git -C "$SCRIPT_DIR" pull --ff-only 2>&1); then
+            if ! git -C "$SCRIPT_DIR" symbolic-ref -q HEAD >/dev/null 2>&1; then
+                # A tag or commit was checked out on purpose (git checkout v1.43):
+                # install exactly that. The pull below failed on it and the
+                # fallback then reset the tree to the newest origin code, so
+                # there was no way to go back to a release after a bad update.
+                info "Source is at $(git -C "$SCRIPT_DIR" describe --tags --always 2>/dev/null || echo 'a fixed commit') (not on a branch): installing this version, no git pull."
+                info "To follow new releases again: cd $SCRIPT_DIR && git checkout main"
+            elif pull_output=$(git -C "$SCRIPT_DIR" pull --ff-only 2>&1); then
                 if [[ "$pull_output" != *"Already up to date"* ]]; then
                     need_reexec=true
                 fi
@@ -1449,12 +1460,24 @@ do_update() {
             fi
             spin "Restarting $SERVICE_NAME" systemctl restart "$SERVICE_NAME"
             # Health check after restart
-            check_health "$(get_configured_port)" "$(get_configured_host)"
+            check_health "$(get_configured_port)" "$(get_configured_host)" || health_failed=1
         else
             warn "Service is not running. Start with: sudo systemctl start $SERVICE_NAME"
         fi
     else
         warn "systemctl not found - restart the server manually."
+    fi
+
+    if [[ "${health_failed:-0}" == 1 ]]; then
+        # It used to say "Update complete" and exit 0 with the service down.
+        echo
+        error "=== Update installed, but the server does not answer ==="
+        error "The new version is in place and the service was restarted; it did not come up."
+        error "Logs:  journalctl -u $SERVICE_NAME -n 50   and   tail -n 50 $LOG_DIR/server.log"
+        error "Your config.toml is unchanged apart from the backup made above."
+        error "To go back to the release that ran before (${old_version:-see CHANGELOG.md}):"
+        error "  cd $SCRIPT_DIR && git checkout v<that version> && sudo ./deploy/install.sh update"
+        exit 1
     fi
 
     echo
@@ -1763,6 +1786,7 @@ validate_config() {
         return
     fi
     local result
+    local exit_code=0
     result=$("$INSTALL_DIR/venv/bin/python" -c "
 import sys
 config_path = sys.argv[1]
@@ -1783,6 +1807,12 @@ except ImportError as e:
 except Exception as e:
     msg = str(e)
     err_type = type(e).__name__
+    if 'Environment variable' in msg and 'is not set' in msg:
+        # \${VAR} in config.toml is resolved in the environment of the
+        # service, which this (root, sudo) shell does not have. Stopping
+        # here left an update half done: new files, old process.
+        print('Warning: ' + msg + ' - not checked here: the variable belongs to the environment of the service')
+        sys.exit(0)
     if 'TOML' in err_type or 'Toml' in err_type or 'toml' in msg.lower():
         print(f'TOML syntax error: {msg}')
     else:
@@ -1822,8 +1852,10 @@ if raw is not None:
                 print(f'Warning: admin user \"{username}\" has no password_hash')
 
 print('OK')
-" "$config_file" 2>&1)
-    local exit_code=$?
+" "$config_file" 2>&1) || exit_code=$?
+    # (|| exit_code: under set -e a failing assignment ended the script right
+    # here when the function was called on its own, so "test-config" on an
+    # invalid file exited 1 without printing why)
     if [[ $exit_code -eq 0 && "$result" == "OK" ]]; then
         ok "Config validation passed"
     elif [[ $exit_code -eq 0 ]]; then
@@ -1860,7 +1892,19 @@ migrate_legacy_token() {
     # Check if auth_token exists and no [tokens.*] sections
     if grep -qE '^\s*auth_token\s*=' "$config_file" && ! grep -q '^\[tokens\.' "$config_file"; then
         local auth_token
-        auth_token=$(grep -E '^\s*auth_token\s*=' "$config_file" | head -1 | sed 's/.*=\s*//' | tr -d ' "'\''')
+        # Read with a TOML parser: cutting the line with sed took a
+        # trailing comment into the token and cut a token with "=" in it,
+        # so the hash written below was of another string.
+        auth_token=$("$INSTALL_DIR/venv/bin/python" -c "
+import sys
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
+with open(sys.argv[1], 'rb') as f:
+    value = tomllib.load(f).get('server', {}).get('auth_token', '')
+sys.stdout.write(value if isinstance(value, str) else '')
+" "$config_file" 2>/dev/null || true)
         if [[ -n "$auth_token" && "$auth_token" != '${'* ]]; then
             info "Migrating legacy auth_token to [tokens.legacy]..."
             # Use tomlkit for safe, idempotent write
@@ -2403,10 +2447,21 @@ do_request_tls() {
     if [[ ! -f "$CONFIG_DIR/config.toml" ]]; then
         warn "$CONFIG_DIR/config.toml does not exist - skipping config update."
     else
-        python3 - "$CONFIG_DIR/config.toml" "$CONFIG_DIR/tls/fullchain.pem" "$CONFIG_DIR/tls/privkey.pem" <<'PY'
+        # The venv's Python (a RHEL 8 box may have no "python3" at all), and
+        # a copy to go back to: with TLS on, the loader refuses an http://
+        # public_url, and the restart below then left the service down.
+        local tls_python="python3"
+        [[ -x "$INSTALL_DIR/venv/bin/python" ]] && tls_python="$INSTALL_DIR/venv/bin/python"
+        cp -p "$CONFIG_DIR/config.toml" "$CONFIG_DIR/config.toml.pre-tls"
+        "$tls_python" - "$CONFIG_DIR/config.toml" "$CONFIG_DIR/tls/fullchain.pem" "$CONFIG_DIR/tls/privkey.pem" "$hostname" <<'PY'
 import re, sys
-path, cert, key = sys.argv[1], sys.argv[2], sys.argv[3]
+path, cert, key, hostname = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 c = open(path).read()
+# public_url = "http://<this hostname>..." becomes https: the same address, now served with TLS
+m = re.search(r'^([ \t]*public_url[ \t]*=[ \t]*")http://(' + re.escape(hostname) + r')((?::\d+)?/?")', c, re.MULTILINE | re.IGNORECASE)
+if m:
+    c = c[:m.start()] + m.group(1) + "https://" + m.group(2) + m.group(3) + c[m.end():]
+    print("config.toml: public_url switched to https://")
 def upsert(c, key_name, value):
     pattern = re.compile(r'^[ \t]*' + re.escape(key_name) + r'[ \t]*=.*$', re.MULTILINE)
     new_line = f'{key_name} = "{value}"'
@@ -2419,7 +2474,17 @@ c = upsert(c, "tls_key_file", key)
 open(path, "w").write(c)
 print("config.toml: tls_cert_file + tls_key_file written")
 PY
-        ok "Updated $CONFIG_DIR/config.toml ([server].tls_cert_file / tls_key_file)"
+        if validate_config; then
+            ok "Updated $CONFIG_DIR/config.toml ([server].tls_cert_file / tls_key_file)"
+            rm -f "$CONFIG_DIR/config.toml.pre-tls"
+        else
+            cp -p "$CONFIG_DIR/config.toml.pre-tls" "$CONFIG_DIR/config.toml"
+            rm -f "$CONFIG_DIR/config.toml.pre-tls"
+            error "config.toml was put back as it was: with the TLS settings the server would not start (see above)."
+            error "The certificate is in $CONFIG_DIR/tls/. Fix the setting named above (usually [server].public_url"
+            error "has to be the https:// address), then run request-tls again."
+            exit 1
+        fi
     fi
 
     # Install a certbot deploy-hook so a renewed cert auto-restarts the
@@ -2520,7 +2585,10 @@ for arg in "$@"; do
             # --webroot / --webroot=X options that the loop above does not
             # recognise on its own. Defer unknown args to the action handler
             # rather than rejecting them here so request-tls can parse them.
-            if [[ "$COMMAND" == "request-tls" ]]; then
+            # generate-token takes the token name the same way
+            # ("generate-token claude" was refused here as an unknown
+            # argument, in every release that documented it).
+            if [[ "$COMMAND" == "request-tls" || "$COMMAND" == "generate-token" ]]; then
                 continue
             fi
             error "Unknown argument: $arg"

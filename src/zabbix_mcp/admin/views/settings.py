@@ -24,6 +24,7 @@ import logging
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
+from zabbix_mcp.config import parse_bool as _parse_bool
 from zabbix_mcp.admin.config_writer import (
     load_config_document,
     save_config_document,
@@ -38,7 +39,7 @@ RESTART_REQUIRED = {"host", "port", "transport", "tls_cert_file", "tls_key_file"
                     "schema_constraints", "reject_unknown_arguments", "require_auth"}
 
 # List fields — split comma-separated into TOML arrays
-LIST_KEYS = {"cors_origins", "allowed_hosts", "allowed_origins", "allowed_import_dirs", "tools", "disabled_tools", "allowed_recipients"}
+LIST_KEYS = {"cors_origins", "allowed_hosts", "allowed_origins", "additional_hosts", "allowed_import_dirs", "tools", "disabled_tools", "allowed_recipients"}
 
 # Boolean fields — checkbox present = True, absent = False
 BOOL_KEYS = {"compact_output", "enabled", "update_check_enabled", "use_starttls",
@@ -54,7 +55,7 @@ SECTION_CONFIG = {
     },
     "tls_access": {
         "toml_section": "server",
-        "allowed_keys": {"tls_cert_file", "tls_key_file", "cors_origins", "allowed_hosts", "allowed_origins", "allowed_import_dirs", "rate_limit", "require_auth"},
+        "allowed_keys": {"tls_cert_file", "tls_key_file", "cors_origins", "allowed_hosts", "allowed_origins", "additional_hosts", "allowed_import_dirs", "rate_limit", "require_auth"},
         "min_role": "admin",
     },
     "tools": {
@@ -169,6 +170,9 @@ def _validate_list_entry(key: str, entry: str) -> str | None:
         if parts.query or parts.fragment:
             return f"CORS origin '{entry}' must not include query / fragment - just scheme://host[:port]."
         return None
+    if key == "additional_hosts":
+        from zabbix_mcp.config import validate_additional_host
+        return validate_additional_host(entry)
     if key == "allowed_origins":
         # MCP 2025-11-25 DNS-rebinding allowlist. Same shape as cors_origins
         # except MCPServer's TransportSecurityMiddleware ALSO accepts the
@@ -219,10 +223,19 @@ def _validate_list_entry(key: str, entry: str) -> str | None:
 INT_BOUNDS = {
     "port":             (1, 65535),
     "rate_limit":       (0, 100000),
-    "response_max_chars": (1024, 1_000_000),
+    "response_max_chars": (5000, 1_000_000),   # the loader refuses less than 5000
     "timeout":          (5, 600),
     "max_tokens":       (256, 200_000),
+    "smtp_port":        (1, 65535),
 }
+
+# Text settings: "0" or "2026" typed here stays text. Everything all-digit
+# was turned into a number, and `host = 0` or `log_file = 2026` ended the
+# next start with a TypeError.
+TEXT_KEYS = {"host", "log_file", "log_level", "transport", "public_url", "timezone",
+             "tls_cert_file", "tls_key_file", "report_company", "report_subtitle", "output_dir",
+             "smtp_host", "smtp_user", "smtp_password", "from_address",
+             "provider", "api_key", "model", "api_base"}
 
 
 from zabbix_mcp.admin.config_writer import config_mtime as _config_mtime  # re-export under old name
@@ -257,7 +270,7 @@ async def settings_view(request: Request) -> Response:
             settings.update(server_cfg)
 
             # Admin fields — prefix to avoid collision (both have "port")
-            settings["admin_enabled"] = admin_cfg.get("enabled", False)
+            settings["admin_enabled"] = _parse_bool(admin_cfg.get("enabled"), False) is True
             settings["admin_port"] = admin_cfg.get("port", 9090)
             settings["update_check_enabled"] = admin_cfg.get("update_check_enabled", True)
 
@@ -269,7 +282,7 @@ async def settings_view(request: Request) -> Response:
             # Default True matches AdminAIConfig.enabled so legacy
             # configs without the flag continue to show the feature as
             # enabled in the UI.
-            settings["ai_enabled"] = bool(ai_cfg.get("enabled", True))
+            settings["ai_enabled"] = _parse_bool(ai_cfg.get("enabled"), True) is True
             settings["ai_provider"] = ai_cfg.get("provider", "")
             settings["ai_model"] = ai_cfg.get("model", "")
             settings["ai_api_base"] = ai_cfg.get("api_base", "")
@@ -287,15 +300,15 @@ async def settings_view(request: Request) -> Response:
             settings["report_link_ttl"] = int(rep_cfg.get("link_ttl") or 3600)
             settings["report_link_max"] = int(rep_cfg.get("link_max_reports") or 20)
             settings["report_download_urls"] = bool(rep_cfg.get("download_urls", True))
-            settings["mail_enabled"] = bool(mail_cfg.get("enabled", False))
+            settings["mail_enabled"] = _parse_bool(mail_cfg.get("enabled"), False) is True
             settings["mail_smtp_host"] = mail_cfg.get("smtp_host", "")
             settings["mail_smtp_port"] = int(mail_cfg.get("smtp_port") or 587)
             settings["mail_smtp_user"] = mail_cfg.get("smtp_user", "")
             settings["mail_password_configured"] = bool(mail_cfg.get("smtp_password"))
             settings["mail_from_address"] = mail_cfg.get("from_address", "")
-            settings["mail_use_starttls"] = bool(mail_cfg.get("use_starttls", True))
-            settings["mail_use_ssl"] = bool(mail_cfg.get("use_ssl", False))
-            settings["mail_verify_tls"] = bool(mail_cfg.get("verify_tls", True))
+            settings["mail_use_starttls"] = _parse_bool(mail_cfg.get("use_starttls"), True) is True
+            settings["mail_use_ssl"] = _parse_bool(mail_cfg.get("use_ssl"), False) is True
+            settings["mail_verify_tls"] = _parse_bool(mail_cfg.get("verify_tls"), True) is True
             settings["mail_timeout"] = int(mail_cfg.get("timeout") or 30)
             _recips = mail_cfg.get("allowed_recipients", []) or []
             settings["mail_allowed_recipients"] = ", ".join(_recips) if isinstance(_recips, list) else str(_recips)
@@ -518,7 +531,12 @@ async def settings_update(request: Request) -> Response:
                     if key in config_section:
                         del config_section[key]
                     continue
-                if value.isdigit():
+                if key in INT_BOUNDS and not value.isdigit():
+                    # "8e3", "8080.0", "-1": written as text before, and the
+                    # server did not start with it
+                    return admin_app.flash_redirect(
+                        "/settings", f"Value for '{key}' must be a whole number, got '{value}'.", "danger")
+                if value.isdigit() and key not in TEXT_KEYS:
                     value = int(value)
                     bounds = INT_BOUNDS.get(key)
                     if bounds is not None:
@@ -542,6 +560,19 @@ async def settings_update(request: Request) -> Response:
         except Exception:
             new_dump = None
         needs_restart = (old_dump is None or new_dump is None or old_dump != new_dump)
+
+        # Would the server start from this? Refused only when this save is
+        # what breaks it: a file that did not load before can still be edited
+        # (that is how it gets repaired from here).
+        if new_dump is not None and new_dump != old_dump:
+            from zabbix_mcp.admin.config_writer import config_problem
+            problem = config_problem(new_dump)
+            if problem and not (old_dump is not None and config_problem(old_dump)):
+                return admin_app.flash_redirect(
+                    "/settings",
+                    f"Not saved: the server would not start with these settings. {problem}",
+                    "danger",
+                )
 
         save_config_document(admin_app.config_path, doc)
         logger.info("Settings [%s] updated by %s", section, session.user)

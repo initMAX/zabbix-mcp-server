@@ -312,3 +312,80 @@ class TestTriggersInsideAnotherObject(unittest.TestCase):
         self.assertFalse(te.nested_wanted("trigger.get", "8.0.0"))     # rewrite() handles it
         self.assertFalse(te.nested_wanted("template.create", "8.0.0"))
         self.assertFalse(te.nested_wanted("template.get", "5.0.40"))
+
+
+class TestTriggersUnderAnotherName(unittest.TestCase):
+    """The triggers a trigger depends on (selectDependencies) and the trigger of an event
+    (event_get with selectRelatedObject) carry "expression" too (api/select_fields.json);
+    they came back as "{33791}>{$MAX}" next to a parent that was written out."""
+
+    @classmethod
+    def setUpClass(cls):
+        cfg = AppConfig(server=ServerConfig(timezone="UTC"), zabbix_servers={"t": ZabbixServerConfig(
+            name="t", url="http://localhost", api_token="x", read_only=False)})
+        cls.mgr = ClientManager(cfg)
+        cls.mcp = ZabbixMCPServer(name="test")
+        _register_tools(cls.mcp, cls.mgr)
+
+    EDITABLE = "avg(/Zabbix server health/zabbix[process,poller,avg,busy],10m)>{$MAX}"
+
+    def _call(self, tool, args, stored, prototypes=()):
+        sent = []
+
+        def fake_call(server, method, params, *a, **k):
+            sent.append((method, copy.deepcopy(params)))
+            if "selectFunctions" in params and params.get("output") == ["triggerid"]:
+                wanted = method == "triggerprototype.get"
+                return [_pieces(i) for i in params["triggerids"] if (i in prototypes) == wanted]
+            return copy.deepcopy(stored)
+
+        with patch.object(self.mgr, "call", side_effect=fake_call), patch.object(self.mgr, "get_version", return_value="8.0.0"):
+            result = asyncio.run(self.mcp.call_tool(tool, args))
+        return sent, json.loads(result.content[0].text.split("\n", 1)[1])
+
+    def test_the_triggers_a_trigger_depends_on(self):
+        stored = [{"triggerid": "1", "expression": "{33791}>{$MAX}", "description": "child",
+                   "dependencies": [{"triggerid": "2", "expression": "{33791}>{$MAX}", "description": "parent"}]}]
+        sent, rows = self._call("trigger_get", {"triggerids": ["1"], "output": "extend",
+                                                "extra_params": {"selectDependencies": "extend"}}, stored)
+        self.assertEqual(rows[0]["expression"], self.EDITABLE)
+        self.assertEqual(rows[0]["dependencies"][0]["expression"], self.EDITABLE)
+        self.assertEqual([m for m, _ in sent], ["trigger.get"] * 3)
+
+    def test_a_prototype_depends_on_triggers_and_on_prototypes(self):
+        stored = [{"triggerid": "1", "expression": "{33791}>{$MAX}",
+                   "dependencies": [{"triggerid": "2", "expression": "{33791}>{$MAX}"},
+                                    {"triggerid": "3", "expression": "{33792}=0"}]}]
+        _, rows = self._call("triggerprototype_get", {"triggerids": ["1"], "output": "extend",
+                                                      "extra_params": {"selectDependencies": "extend"}},
+                             stored, prototypes=("1", "3"))
+        self.assertEqual(rows[0]["dependencies"][0]["expression"], self.EDITABLE)
+        self.assertEqual(rows[0]["dependencies"][1]["expression"], 'last(/Zabbix server/web.page.get["{$SCHEME}://{$HOST}"])=0')
+
+    def test_dependencies_without_an_expression_cost_nothing_more(self):
+        stored = [{"triggerid": "1", "expression": "{33791}>{$MAX}",
+                   "dependencies": [{"triggerid": "2", "description": "parent"}]}]
+        sent, rows = self._call("trigger_get", {"triggerids": ["1"], "output": "extend",
+                                                "extra_params": {"selectDependencies": ["triggerid", "description"]}}, stored)
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(rows[0]["dependencies"], [{"triggerid": "2", "description": "parent"}])
+
+    def test_the_stored_form_when_asked_for_stays_stored_in_the_dependencies(self):
+        stored = [{"triggerid": "1", "expression": "{33791}>{$MAX}",
+                   "dependencies": [{"triggerid": "2", "expression": "{33791}>{$MAX}"}]}]
+        sent, rows = self._call("trigger_get", {"triggerids": ["1"], "output": "extend",
+                                                "extra_params": {"selectDependencies": "extend", "expandExpression": False}}, stored)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(rows[0]["dependencies"][0]["expression"], "{33791}>{$MAX}")
+
+    def test_the_trigger_of_an_event(self):
+        stored = [{"eventid": "9", "objectid": "1", "relatedObject": {"triggerid": "1", "expression": "{33791}>{$MAX}"}},
+                  {"eventid": "10", "objectid": "1", "relatedObject": {"triggerid": "1", "expression": "{33791}>{$MAX}"}},
+                  {"eventid": "11", "objectid": "7", "relatedObject": {"itemid": "7", "key_": "x"}},
+                  {"eventid": "12", "objectid": "8", "relatedObject": []}]
+        sent, rows = self._call("event_get", {"extra_params": {"selectRelatedObject": "extend"}}, stored)
+        self.assertEqual(rows[0]["relatedObject"]["expression"], self.EDITABLE)
+        self.assertEqual(rows[1]["relatedObject"]["expression"], self.EDITABLE)
+        self.assertEqual(rows[2]["relatedObject"], {"itemid": "7", "key_": "x"})
+        self.assertEqual(rows[3]["relatedObject"], [])
+        self.assertEqual([(m, p.get("triggerids")) for m, p in sent[1:]], [("trigger.get", ["1"])])

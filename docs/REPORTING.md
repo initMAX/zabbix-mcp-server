@@ -88,6 +88,7 @@ report_generate(
     period: str = "30d",        # "<int><d|h|m>" - days, hours, or minutes
     company: str | None = None, # overrides report_company from config
     server: str | None = None,  # multi-server: target Zabbix instance
+    template: str | None = None, # a [report_templates.<name>] to render the data with
 )
 ```
 
@@ -165,7 +166,7 @@ If you prefer to work outside the portal:
 
    The startup log should show `Loaded N custom report templates`.
 
-> **Important:** custom templates registered via `[report_templates.*]` reuse the existing built-in **data fetchers**. The fetcher is selected by the `report_type` you pass to `report_generate`. There is currently no way to register a custom fetcher from the config - if your template needs different data, you will need to base it on the same context that one of the built-in fetchers produces. Custom data fetchers are tracked in the [roadmap](#limitations-and-roadmap).
+> **Important:** custom templates registered via `[report_templates.*]` reuse the existing built-in **data fetchers**. The fetcher is selected by the `report_type` you pass to `report_generate`, the custom template by `template` (e.g. `report_type=availability, template=my_custom`). A custom template named like a built-in one (`[report_templates.availability]`) replaces it for that report type. There is currently no way to register a custom fetcher from the config - if your template needs different data, you will need to base it on the same context that one of the built-in fetchers produces. Custom data fetchers are tracked in the [roadmap](#limitations-and-roadmap).
 
 ### Available context variables
 
@@ -211,8 +212,8 @@ Every template (built-in and custom) receives a common context plus the per-repo
 `backup`:
 | Variable | Type | Description |
 |---|---|---|
-| `backup_matrix` | list of `{host, statuses}` | `statuses` is a `{day_number: bool}` map (True = success) |
-| `days` | list of int | Sorted day numbers covered by the period |
+| `backup_matrix` | list of `{host, statuses}` | `statuses` is a `{day: bool}` map (True = success), keyed like the entries of `days`: the day number, or `"5.11."` when the period is longer than a month |
+| `days` | list of int (or str) | The days of the period, oldest first: day numbers, or `"5.11."` labels when the period is longer than a month |
 | `period_label` | str | From `params.period_label`, e.g. `"March 2026"` |
 
 ### CSS classes provided by `base.html`

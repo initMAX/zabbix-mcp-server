@@ -59,7 +59,7 @@ import copy
 from typing import Any, Callable, Iterable
 
 from zabbix_mcp.api.contracts import (
-    GetContract, Spec, _for_description, filter_props, output_props, search_props,
+    OBJECTS, GetContract, Spec, _for_description, filter_props, output_props, search_props,
 )
 
 def _listed(specs: Iterable[Spec]) -> list[str]:
@@ -96,6 +96,10 @@ def output_schema(contract: GetContract, count: bool | None = None) -> dict[str,
     props = _listed(output_props(contract))
     if not props:
         return None
+    if contract.method == "usermacro.get" and "globalmacro" in OBJECTS:
+        # with globalmacro the answer is global macros, and output is checked against
+        # that object (validate_get_params): globalmacroid must be offered as well
+        props += [p for p in OBJECTS["globalmacro"].props if p not in props]
     counts = ("countOutput" in contract.common) if count is None else count
     words = ["extend", "count"] if counts else ["extend"]
     return {"anyOf": [

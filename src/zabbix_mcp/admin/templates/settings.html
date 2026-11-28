@@ -205,6 +205,13 @@
             </div>
         </div>
         <div class="settings-row">
+            <div class="settings-label">Additional addresses <span class="tooltip-icon" tabindex="0" data-tooltip="Further addresses clients may use to reach this server, next to the Public URL: host or host:port as it stands in their URL, for example 10.1.2.3:8080 for clients inside the network or zabbix-mcp for another container. A name without a port is accepted on any port. With a Public URL set, a request addressed to anything else is refused (HTTP 421); the Dashboard shows such refusals under Client access.">&#x1F6C8;</span></div>
+            <div>
+                <textarea name="additional_hosts" class="form-input" rows="2" placeholder="10.1.2.3:8080, zabbix-mcp">{{ settings.additional_hosts | join(', ') if settings.additional_hosts else '' }}</textarea>
+                <div class="form-hint">Addresses besides the Public URL that clients connect to (host or host:port). Empty = only the Public URL and localhost.</div>
+            </div>
+        </div>
+        <div class="settings-row">
             <div class="settings-label">Import Directories <span class="tooltip-icon" tabindex="0" data-tooltip="Filesystem paths AI tools can read for `source_file` parameter on configuration_import. Empty = file imports disabled. Anything inside is fair game; pick narrow paths.">&#x1F6C8;</span></div>
             <div>
                 <textarea name="allowed_import_dirs" class="form-input" rows="2" placeholder="/opt/zabbix/import, /tmp/imports">{{ settings.allowed_import_dirs | join(', ') if settings.allowed_import_dirs else '' }}</textarea>
@@ -275,7 +282,7 @@
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Strip Write Params <span class="tooltip-icon" tabindex="0" data-tooltip="Before every create / update call, drop the keys the get tool returns but Zabbix refuses on write (read-only properties, nested row ids, selectXxx sub-objects), as measured per Zabbix release. OFF sends every payload as-is. Restart required.">&#x1F6C8;</span></div>
+            <div class="settings-label">Strip Write Params <span class="tooltip-icon" tabindex="0" data-tooltip="Before every create / update call, drop the keys the get tool returns but Zabbix refuses on write (read-only properties, nested row ids, selectXxx sub-objects), as measured per Zabbix release. OFF sends the measured keys as they are; the hand-written rules (action operation ids, script and maintenance period fields by type, host select echoes) apply either way. Restart required.">&#x1F6C8;</span></div>
             <div>
                 <label class="toggle-label">
                     <span class="toggle">

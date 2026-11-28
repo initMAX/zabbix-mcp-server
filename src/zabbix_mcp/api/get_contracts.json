@@ -3355,8 +3355,7 @@
    ],
    "params": {
     "moduleids": {
-     "type": "ID/array",
-     "since": "6.0"
+     "type": "ID/array"
     }
    },
    "selects": {},
@@ -3364,7 +3363,7 @@
    "search_props": null,
    "notes": [
     "module.get does not list editable",
-    "On the reference pages since 6.4; the API exists and answers on 6.0.48 and 6.2.9 (scripts/audit_api_frontend.py), so it is dated 6.0."
+    "On the reference pages since 6.4; the API exists and answers on every release from 5.0 (5.0.47, 5.2.7, 5.4.12, 6.0.48, 6.2.9 checked), so nothing is dated."
    ]
   },
   "problem.get": {
@@ -6167,7 +6166,7 @@
    "props": {
     "auto_start": {
      "type": "integer",
-     "since": "6.0"
+     "since": "5.4"
     },
     "dashboardid": {
      "type": "ID",
@@ -6175,7 +6174,7 @@
     },
     "display_period": {
      "type": "integer",
-     "since": "6.0"
+     "since": "5.4"
     },
     "name": {
      "type": "string"
@@ -6194,7 +6193,9 @@
    },
    "notes": [
     "display_period and auto_start since 6.0 (5.0 page: dashboardid, name, userid, private only).",
-    "uuid: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4, 8.0"
+    "uuid: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4, 8.0",
+    "auto_start: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "display_period: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4"
    ]
   },
   "dcheck": {
@@ -6426,7 +6427,7 @@
     },
     "parameters": {
      "type": "object/array",
-     "since": "6.0",
+     "since": "5.2",
      "no_filter": true
     },
     "params": {
@@ -6521,7 +6522,7 @@
     },
     "uuid": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.4"
     },
     "value_type": {
      "type": "integer",
@@ -6550,7 +6551,9 @@
     "trends: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4, 8.0",
     "units: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4, 8.0",
     "value_type: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4, 8.0",
-    "valuemapid: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4, 8.0"
+    "valuemapid: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4, 8.0",
+    "parameters: returned by Zabbix 5.2.7 and 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "uuid: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4"
    ]
   },
   "discoveryruleprototype": {
@@ -7077,7 +7080,7 @@
     },
     "uuid": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.4"
     },
     "width": {
      "type": "integer"
@@ -7102,7 +7105,8 @@
     }
    },
    "notes": [
-    "graphid/templateid/ymin_itemid/ymax_itemid typed 'string' before 7.0; uuid added 6.0"
+    "graphid/templateid/ymin_itemid/ymax_itemid typed 'string' before 7.0; uuid added 6.0",
+    "uuid: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4"
    ]
   },
   "graphitem": {
@@ -7188,7 +7192,7 @@
     },
     "uuid": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.4"
     },
     "width": {
      "type": "integer"
@@ -7213,7 +7217,8 @@
     }
    },
    "notes": [
-    "show_triggers: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4, 8.0"
+    "show_triggers: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4, 8.0",
+    "uuid: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4"
    ]
   },
   "hanode": {
@@ -7572,18 +7577,19 @@
     },
     "uuid": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.4"
     }
    },
    "notes": [
-    "groupid typed 'string' on 5.0-6.4 pages, 'ID' from 7.0; internal (read-only) gone from the 6.2 page; uuid added 6.0"
+    "groupid typed 'string' on 5.0-6.4 pages, 'ID' from 7.0; internal (read-only) gone from the 6.2 page; uuid added 6.0",
+    "uuid: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4"
    ]
   },
   "hostinterface": {
    "props": {
     "available": {
      "type": "integer",
-     "since": "6.0",
+     "since": "5.4",
      "readonly": true
     },
     "details": {
@@ -7592,7 +7598,7 @@
     },
     "disable_until": {
      "type": "timestamp",
-     "since": "6.0",
+     "since": "5.4",
      "readonly": true
     },
     "dns": {
@@ -7600,12 +7606,12 @@
     },
     "error": {
      "type": "string",
-     "since": "6.0",
+     "since": "5.4",
      "readonly": true
     },
     "errors_from": {
      "type": "timestamp",
-     "since": "6.0",
+     "since": "5.4",
      "readonly": true
     },
     "hostid": {
@@ -7632,14 +7638,18 @@
     }
    },
    "notes": [
-    "interfaceid/hostid typed 'string' before 7.0; availability fields (available, error, errors_from, disable_until) appear on the 6.0 page (moved from host object); details typed 'array' on 5.0/6.2/6.4 pages and 'object' on 6.0/7.x pages; the 'details' sub-object (SNMP) is not expanded here"
+    "interfaceid/hostid typed 'string' before 7.0; availability fields (available, error, errors_from, disable_until) appear on the 6.0 page (moved from host object); details typed 'array' on 5.0/6.2/6.4 pages and 'object' on 6.0/7.x pages; the 'details' sub-object (SNMP) is not expanded here",
+    "available: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "disable_until: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "error: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "errors_from: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4"
    ]
   },
   "hostprototype": {
    "props": {
     "custom_interfaces": {
      "type": "integer",
-     "since": "6.0"
+     "since": "5.2"
     },
     "discover": {
      "type": "integer"
@@ -7671,11 +7681,13 @@
     },
     "uuid": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.4"
     }
    },
    "notes": [
-    "only top-level properties; groupLinks, groupPrototypes, interfaces, macros, tags, templates are nested sub-objects / select results"
+    "only top-level properties; groupLinks, groupPrototypes, interfaces, macros, tags, templates are nested sub-objects / select results",
+    "custom_interfaces: returned by Zabbix 5.2.7 and 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "uuid: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4"
    ]
   },
   "housekeeping": {
@@ -8027,7 +8039,7 @@
     },
     "parameters": {
      "type": "object/array",
-     "since": "6.0",
+     "since": "5.2",
      "no_filter": true
     },
     "params": {
@@ -8124,7 +8136,7 @@
     },
     "uuid": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.4"
     },
     "value_type": {
      "type": "integer"
@@ -8148,7 +8160,9 @@
     "evaltype: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4, 8.0",
     "formula: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4, 8.0",
     "lifetime: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4, 8.0",
-    "lifetime_type: not on the reference page, returned by Zabbix 7.0, 7.2, 7.4, 8.0"
+    "lifetime_type: not on the reference page, returned by Zabbix 7.0, 7.2, 7.4, 8.0",
+    "parameters: returned by Zabbix 5.2.7 and 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "uuid: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4"
    ]
   },
   "itemprototype": {
@@ -8259,7 +8273,7 @@
     },
     "parameters": {
      "type": "object/array",
-     "since": "6.0",
+     "since": "5.2",
      "no_filter": true
     },
     "params": {
@@ -8352,7 +8366,7 @@
     },
     "uuid": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.4"
     },
     "value_type": {
      "type": "integer"
@@ -8376,7 +8390,9 @@
     "formula: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4, 8.0",
     "inventory_link: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4, 8.0",
     "lifetime: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4, 8.0",
-    "lifetime_type: not on the reference page, returned by Zabbix 7.0, 7.2, 7.4, 8.0"
+    "lifetime_type: not on the reference page, returned by Zabbix 7.0, 7.2, 7.4, 8.0",
+    "parameters: returned by Zabbix 5.2.7 and 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "uuid: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4"
    ]
   },
   "maintenance": {
@@ -8713,29 +8729,24 @@
   "module": {
    "props": {
     "config": {
-     "type": "object",
-     "since": "6.0"
+     "type": "object"
     },
     "id": {
-     "type": "string",
-     "since": "6.0"
+     "type": "string"
     },
     "moduleid": {
      "type": "ID",
-     "since": "6.0",
      "readonly": true
     },
     "relative_path": {
-     "type": "string",
-     "since": "6.0"
+     "type": "string"
     },
     "status": {
-     "type": "integer",
-     "since": "6.0"
+     "type": "integer"
     }
    },
    "notes": [
-    "Documented since 6.4, present since 6.0."
+    "Documented since 6.4, present since 5.0."
    ]
   },
   "problem": {
@@ -9245,7 +9256,7 @@
    "props": {
     "authtype": {
      "type": "integer",
-     "since": "6.0"
+     "since": "5.4"
     },
     "command": {
      "type": "string",
@@ -9288,7 +9299,7 @@
     },
     "menu_path": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.4"
     },
     "name": {
      "type": "string"
@@ -9299,27 +9310,27 @@
     },
     "parameters": {
      "type": "array",
-     "since": "6.0"
+     "since": "5.4"
     },
     "password": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.4"
     },
     "port": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.4"
     },
     "privatekey": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.4"
     },
     "publickey": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.4"
     },
     "scope": {
      "type": "integer",
-     "since": "6.0"
+     "since": "5.4"
     },
     "scriptid": {
      "type": "ID",
@@ -9327,7 +9338,7 @@
     },
     "timeout": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.4"
     },
     "type": {
      "type": "integer"
@@ -9338,14 +9349,24 @@
     },
     "username": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.4"
     },
     "usrgrpid": {
      "type": "ID"
     }
    },
    "notes": [
-    "scope, menu_path, authtype, username, password, publickey, privatekey, port, timeout, parameters since 6.0 (5.0 page lists only scriptid, command, name, confirmation, description, execute_on, groupid, host_access, type, usrgrpid); url, new_window since 6.4; manualinput* since 7.0."
+    "scope, menu_path, authtype, username, password, publickey, privatekey, port, timeout, parameters since 6.0 (5.0 page lists only scriptid, command, name, confirmation, description, execute_on, groupid, host_access, type, usrgrpid); url, new_window since 6.4; manualinput* since 7.0.",
+    "authtype: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "menu_path: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "parameters: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "password: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "port: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "privatekey: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "publickey: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "scope: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "timeout: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "username: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4"
    ]
   },
   "serverinfo": {
@@ -9959,7 +9980,7 @@
     },
     "uuid": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.4"
     },
     "vendor_name": {
      "type": "string",
@@ -9999,40 +10020,47 @@
     "tls_issuer: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4, 8.0",
     "tls_psk: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4, 8.0",
     "tls_psk_identity: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4, 8.0",
-    "tls_subject: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4, 8.0"
+    "tls_subject: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4, 8.0",
+    "uuid: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4"
    ]
   },
   "templatedashboard": {
    "props": {
     "auto_start": {
      "type": "integer",
-     "since": "6.0"
+     "since": "5.4"
     },
     "dashboardid": {
      "type": "ID",
-     "since": "6.0",
+     "since": "5.2",
      "readonly": true
     },
     "display_period": {
      "type": "integer",
-     "since": "6.0"
+     "since": "5.4"
     },
     "name": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.2"
     },
     "templateid": {
      "type": "ID",
-     "since": "6.0"
+     "since": "5.2"
     },
     "uuid": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.4"
     }
    },
    "notes": [
     "Object page does not exist on 5.0; first documented release among the checked ones is 6.0.",
-    "Introduced in 5.2; no 5.0 page."
+    "Introduced in 5.2; no 5.0 page.",
+    "auto_start: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "dashboardid: returned by Zabbix 5.2.7 and 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "display_period: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "name: returned by Zabbix 5.2.7 and 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "templateid: returned by Zabbix 5.2.7 and 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "uuid: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4"
    ]
   },
   "templategroup": {
@@ -10150,7 +10178,7 @@
     },
     "event_name": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.2"
     },
     "expression": {
      "type": "string"
@@ -10205,7 +10233,7 @@
     },
     "uuid": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.4"
     },
     "value": {
      "type": "integer",
@@ -10213,7 +10241,9 @@
     }
    },
    "notes": [
-    "triggerid/templateid typed 'string' before 7.0; event_name and uuid added 6.0, url_name added 6.4; trigger tag sub-object not listed"
+    "triggerid/templateid typed 'string' before 7.0; event_name and uuid added 6.0, url_name added 6.4; trigger tag sub-object not listed",
+    "event_name: returned by Zabbix 5.2.7 and 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "uuid: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4"
    ]
   },
   "triggerprototype": {
@@ -10243,7 +10273,7 @@
     },
     "event_name": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.2"
     },
     "expression": {
      "type": "string"
@@ -10303,7 +10333,7 @@
     },
     "uuid": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.4"
     },
     "value": {
      "type": "integer",
@@ -10316,7 +10346,9 @@
     "error: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4",
     "lastchange: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4",
     "state: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4",
-    "value: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4"
+    "value: not on the reference page, returned by Zabbix 6.0, 6.2, 6.4, 7.0, 7.2, 7.4",
+    "event_name: returned by Zabbix 5.2.7 and 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "uuid: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4"
    ]
   },
   "user": {
@@ -10325,7 +10357,8 @@
      "type": "string",
      "removed": "6.4",
      "no_filter": true,
-     "no_search": true
+     "no_search": true,
+     "flags_since": "5.4"
     },
     "attempt_clock": {
      "type": "timestamp",
@@ -10372,7 +10405,7 @@
     },
     "roleid": {
      "type": "ID",
-     "since": "6.0"
+     "since": "5.2"
     },
     "rows_per_page": {
      "type": "integer"
@@ -10385,7 +10418,7 @@
     },
     "timezone": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.2"
     },
     "ts_provisioned": {
      "type": "timestamp",
@@ -10410,7 +10443,7 @@
     },
     "username": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.4"
     }
    },
    "notes": [
@@ -10421,7 +10454,10 @@
     "type property (user type) listed on 5.0 page only; user types moved to roles (roleid) in 5.2, first fetched page without it is 6.0",
     "alias listed on 5.0 page, marked deprecated on 6.0/6.2 pages, no longer listed on 6.4 page; username replaces it from 6.0 page",
     "passwd documented as write-only",
-    "default_maintenance_period: not on the reference page, returned by Zabbix 8.0"
+    "default_maintenance_period: not on the reference page, returned by Zabbix 8.0",
+    "roleid: returned by Zabbix 5.2.7 and 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "timezone: returned by Zabbix 5.2.7 and 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "username: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4"
    ]
   },
   "userdirectory": {
@@ -10706,7 +10742,7 @@
    "props": {
     "hostid": {
      "type": "ID",
-     "since": "6.0"
+     "since": "5.4"
     },
     "mappings": {
      "type": "array",
@@ -10717,7 +10753,7 @@
     },
     "uuid": {
      "type": "string",
-     "since": "6.0"
+     "since": "5.4"
     },
     "valuemapid": {
      "type": "ID",
@@ -10725,7 +10761,9 @@
     }
    },
    "notes": [
-    "valuemapid typed 'string' before 7.0; hostid and uuid appear on the 6.0 page (value maps became host/template-level in 5.2; the 6.0/6.2 pages typed hostid as 'id', 7.0+ as 'ID'); mappings is an array of 'Value mappings' sub-objects (not expanded)"
+    "valuemapid typed 'string' before 7.0; hostid and uuid appear on the 6.0 page (value maps became host/template-level in 5.2; the 6.0/6.2 pages typed hostid as 'id', 7.0+ as 'ID'); mappings is an array of 'Value mappings' sub-objects (not expanded)",
+    "hostid: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4",
+    "uuid: returned by Zabbix 5.4.12 (lab, output=extend); the reference pages fetched skip 5.2/5.4"
    ]
   }
  },

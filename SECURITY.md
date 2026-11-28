@@ -102,7 +102,13 @@ For additional origins (e.g. an internal admin dashboard at a different URL), po
 allowed_origins = ["https://app.example.com", "https://office.example.com:*"]
 ```
 
-When `public_url` and `allowed_origins` are both unset on a non-localhost bind, protection stays off (backwards compat) and the server logs a startup warning pointing here.
+Clients that reach the server by a second address (by IP inside the network, by a container name) are listed in `additional_hosts`:
+
+```toml
+additional_hosts = ["10.1.2.3:8080", "zabbix-mcp"]
+```
+
+With `allowed_origins` alone on a server other machines reach, only the `Origin` header is checked: without `public_url` the addresses clients use are not known. When `public_url`, `allowed_origins` and `additional_hosts` are all unset on a non-localhost bind, protection stays off (backwards compat) and the server logs a startup warning pointing here. On a local address (`127.0.0.1`) only `localhost` is accepted until `public_url` names the public address. The admin portal shows what is enforced and what was refused on the Dashboard under "Client access".
 
 ### Read-Only Mode
 
@@ -149,7 +155,8 @@ The route is served outside the MCP endpoint's `TransportSecuritySettings`, so i
 
 | Version | Supported |
 |---|---|
-| 1.43 (latest) | Yes |
+| 1.44 (latest) | Yes |
+| 1.43 | Yes |
 | 1.42.4 | Yes |
 | 1.42.3 | Yes |
 | 1.42.2 | Yes |
