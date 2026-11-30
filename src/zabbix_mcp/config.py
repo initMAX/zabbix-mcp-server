@@ -70,6 +70,20 @@ def trusted_proxy_matcher(entries, *, warn: bool = True):
     return is_trusted
 
 
+class LiveProxyMatcher:
+    """``trusted_proxy_matcher`` whose list a configuration reload can replace."""
+
+    def __init__(self, entries, *, warn: bool = True) -> None:
+        self._warn = warn
+        self.update(entries)
+
+    def update(self, entries) -> None:
+        self._match = trusted_proxy_matcher(entries, warn=self._warn)
+
+    def __call__(self, addr) -> bool:
+        return self._match(addr)
+
+
 def _bare_address(entry: str) -> str:
     """``203.0.113.9:51234`` and ``[2001:db8::1]:443`` without the port."""
     entry = entry.strip()
@@ -343,6 +357,15 @@ class ServerConfig:
     # opt in here. HTTP transport uses the per-token ``allow_raw_json``
     # flag instead and ignores this setting.
     stdio_allow_raw_json: bool = False
+    # Background check of every configured Zabbix server (issue #117): how
+    # often, in seconds (0 = no background check, a server is checked when
+    # somebody asks), and how long one check may take.
+    health_check_interval: int = 60
+    health_check_timeout: int = 10
+    # Request statistics per MCP token (issue #116): counted per token, tool
+    # and hour, kept this many days next to the audit log.
+    usage_stats: bool = True
+    usage_retention_days: int = 30
     # Default zone for every Zabbix entry that has none of its own
     # (issue #75); see ``ZabbixServerConfig.timezone``. Empty = ask Zabbix.
     timezone: str = ""
@@ -1044,6 +1067,36 @@ def load_config(path: str | Path) -> AppConfig:
     if tools_cache_ttl_raw > 86400:
         raise ConfigError("'tools_list_cache_ttl' must be <= 86400 (24 h)")
 
+    # A number of calls per minute. Whatever was written here was taken as it
+    # was, and text ("300") ended every tool call with a TypeError.
+    rate_limit = server_raw.get("rate_limit", 300)
+    if isinstance(rate_limit, str) and rate_limit.strip().isdigit():
+        logger.warning("config: [server].rate_limit is written as text (\"%s\"); read as the number", rate_limit)
+        rate_limit = int(rate_limit.strip())
+    elif isinstance(rate_limit, float) and rate_limit == int(rate_limit):
+        rate_limit = int(rate_limit)
+    if isinstance(rate_limit, bool) or not isinstance(rate_limit, int):
+        raise ConfigError("'rate_limit' must be a whole number of calls per minute (0 = no limit)")
+    if rate_limit < 0:
+        # v1.44 and before took any number and treated zero and less as "no limit"
+        logger.warning("config: [server].rate_limit = %d is read as 0 (no limit)", rate_limit)
+        rate_limit = 0
+
+    health_interval_raw = server_raw.get("health_check_interval", 60)
+    if (not isinstance(health_interval_raw, int) or isinstance(health_interval_raw, bool)
+            or health_interval_raw < 0 or 0 < health_interval_raw < 10 or health_interval_raw > 86400):
+        raise ConfigError("'health_check_interval' must be 0 (off) or an integer from 10 to 86400 (seconds)")
+    health_timeout_raw = server_raw.get("health_check_timeout", 10)
+    if (not isinstance(health_timeout_raw, int) or isinstance(health_timeout_raw, bool)
+            or not 1 <= health_timeout_raw <= 120):
+        raise ConfigError("'health_check_timeout' must be an integer from 1 to 120 (seconds)")
+
+    usage_stats_raw = _bool_setting(server_raw, "usage_stats", True, "[server]")
+    usage_retention_raw = server_raw.get("usage_retention_days", 30)
+    if (not isinstance(usage_retention_raw, int) or isinstance(usage_retention_raw, bool)
+            or not 1 <= usage_retention_raw <= 3650):
+        raise ConfigError("'usage_retention_days' must be an integer from 1 to 3650 (days)")
+
     server_config = ServerConfig(
         transport=transport,
         host=server_raw.get("host", "127.0.0.1"),
@@ -1051,7 +1104,7 @@ def load_config(path: str | Path) -> AppConfig:
         log_level=log_level,
         log_file=log_file,
         auth_token=_resolve_env_vars(server_raw["auth_token"]) if server_raw.get("auth_token") else None,
-        rate_limit=server_raw.get("rate_limit", 300),
+        rate_limit=rate_limit,
         tools=tools_filter,
         disabled_tools=disabled_tools_filter,
         register_write_tools=register_write_tools_raw,
@@ -1072,6 +1125,10 @@ def load_config(path: str | Path) -> AppConfig:
         strip_write_params=strip_write_raw,
         response_max_chars=response_max_chars_raw,
         tools_list_cache_ttl=tools_cache_ttl_raw,
+        health_check_interval=health_interval_raw,
+        health_check_timeout=health_timeout_raw,
+        usage_stats=usage_stats_raw,
+        usage_retention_days=usage_retention_raw,
         report_logo=server_raw.get("report_logo"),
         report_company=server_raw.get("report_company", ""),
         report_subtitle=server_raw.get("report_subtitle", "IT Monitoring Service"),

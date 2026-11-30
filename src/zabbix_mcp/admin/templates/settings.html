@@ -24,7 +24,7 @@
 <!-- Section 1: MCP Server -->
 <div class="settings-section">
     <h2 class="settings-section-title">&#x1F5A5; MCP Server</h2>
-    <div class="form-hint" style="margin-bottom:12px;">&#x26A0;&#xFE0F; All changes in this section require a <strong>server restart</strong> to take effect.</div>
+    <div class="form-hint apply-hint" style="margin-bottom:12px;"></div>
     <form method="post" action="/settings/server">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="_cfg_mtime" value="{{ config_mtime | default('') }}">
@@ -109,6 +109,57 @@
             </div>
         </div>
         <div class="settings-row">
+            <div class="settings-label">Health Check Interval <span class="tooltip-icon" tabindex="0" data-tooltip="How often the server checks every configured Zabbix server in the background: does the API answer, are the credentials still accepted, how long does it take, when does the API token expire. The result is on the Dashboard, on /health for a caller with an MCP token and on /health/ready. 0 switches the background check off; a server is then checked when somebody asks.">&#x1F6C8;</span></div>
+            <div>
+                <div class="number-input-group">
+                    <button type="button" class="num-btn num-minus">&minus;</button>
+                    <input type="number" name="health_check_interval" min="0" max="86400" step="10"
+                           value="{{ settings.health_check_interval | default(60) }}"
+                           {% if current_user_role == 'viewer' %}disabled{% endif %}>
+                    <button type="button" class="num-btn num-plus">+</button>
+                </div>
+                <div class="form-hint">Seconds between two checks of the Zabbix servers (default: 60, minimum: 10, 0 = off).</div>
+            </div>
+        </div>
+        <div class="settings-row">
+            <div class="settings-label">Health Check Timeout <span class="tooltip-icon" tabindex="0" data-tooltip="How long one health check waits for a Zabbix server before it reports it as unreachable (timeout). The checks use requests of their own, so a Zabbix that hangs does not hold up a tool call.">&#x1F6C8;</span></div>
+            <div>
+                <div class="number-input-group">
+                    <button type="button" class="num-btn num-minus">&minus;</button>
+                    <input type="number" name="health_check_timeout" min="1" max="120" step="1"
+                           value="{{ settings.health_check_timeout | default(10) }}"
+                           {% if current_user_role == 'viewer' %}disabled{% endif %}>
+                    <button type="button" class="num-btn num-plus">+</button>
+                </div>
+                <div class="form-hint">Seconds one check may take (default: 10).</div>
+            </div>
+        </div>
+        <div class="settings-row">
+            <div class="settings-label">Usage Statistics <span class="tooltip-icon" tabindex="0" data-tooltip="Count every tool call per MCP token (or OAuth client) and tool: how many, how many failed, how long they took, per hour. Shown on the Usage page with a trend, filters and a CSV export. Only the token's name or id is stored, never its value, and never the arguments or the answer of a call.">&#x1F6C8;</span></div>
+            <div>
+                <label class="toggle-label">
+                    <span class="toggle">
+                        <input type="checkbox" name="usage_stats" value="true" {% if settings.usage_stats is not defined or settings.usage_stats %}checked{% endif %}>
+                        <span class="toggle-slider"></span>
+                    </span>
+                    Count requests per token and tool (the <a href="/usage">Usage</a> page)
+                </label>
+            </div>
+        </div>
+        <div class="settings-row">
+            <div class="settings-label">Usage Retention <span class="tooltip-icon" tabindex="0" data-tooltip="How many days the hourly request counts are kept. They are written to one small file per day next to the server log (or the audit log), so they survive a restart; older files are deleted.">&#x1F6C8;</span></div>
+            <div>
+                <div class="number-input-group">
+                    <button type="button" class="num-btn num-minus">&minus;</button>
+                    <input type="number" name="usage_retention_days" min="1" max="3650" step="1"
+                           value="{{ settings.usage_retention_days | default(30) }}"
+                           {% if current_user_role == 'viewer' %}disabled{% endif %}>
+                    <button type="button" class="num-btn num-plus">+</button>
+                </div>
+                <div class="form-hint">Days the request statistics are kept (default: 30).</div>
+            </div>
+        </div>
+        <div class="settings-row">
             <div class="settings-label">Time Zone <span class="tooltip-icon" tabindex="0" data-tooltip="Default zone for Zabbix entries without one. Used for *_local timestamps and for dates sent without a zone. IANA name such as Europe/London, or UTC, or system. Empty = the Zabbix user's zone, then the frontend default, then this host.">&#x1F6C8;</span></div>
             <div>
                 <input type="text" name="timezone" class="form-input" value="{{ settings.timezone | default('') }}" placeholder="Europe/London" autocomplete="off" style="max-width:260px;" {% if current_user_role == 'viewer' %}disabled{% endif %}>
@@ -135,7 +186,7 @@
 <!-- Section 2: TLS & Access -->
 <div class="settings-section">
     <h2 class="settings-section-title">&#x1F512; TLS &amp; Network Security</h2>
-    <div class="form-hint" style="margin-bottom:12px;">&#x26A0;&#xFE0F; All changes in this section require a <strong>server restart</strong> to take effect.</div>
+    <div class="form-hint apply-hint" style="margin-bottom:12px;"></div>
     {% set tls_active = settings.tls_cert_file and settings.tls_key_file %}
     <div style="margin-bottom:16px;">
         {% if tls_active %}
@@ -255,7 +306,7 @@
 <!-- Section 3: Tool Exposure -->
 <div class="settings-section">
     <h2 class="settings-section-title">&#x1F527; Tool Exposure</h2>
-    <div class="form-hint" style="margin-bottom:12px;">&#x26A0;&#xFE0F; All changes in this section require a <strong>server restart</strong> to take effect.</div>
+    <div class="form-hint apply-hint" style="margin-bottom:12px;"></div>
     <form method="post" action="/settings/tools">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="_cfg_mtime" value="{{ config_mtime | default('') }}">
@@ -365,7 +416,7 @@
 <!-- Section 4: Reporting -->
 <div class="settings-section">
     <h2 class="settings-section-title">&#x1F4CA; PDF Reports &amp; Branding</h2>
-    <div class="form-hint" style="margin-bottom:12px;">&#x26A0;&#xFE0F; All changes in this section require a <strong>server restart</strong> to take effect.</div>
+    <div class="form-hint apply-hint" style="margin-bottom:12px;"></div>
     <form method="post" action="/settings/reporting">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="_cfg_mtime" value="{{ config_mtime | default('') }}">
@@ -414,9 +465,7 @@
 <!-- Section 4b: Report Delivery (issue #68) -->
 <div class="settings-section">
     <h2 class="settings-section-title">&#x1F4E4; Report Delivery</h2>
-    <div class="form-hint" style="margin-bottom:12px;">
-        &#x26A0;&#xFE0F; All changes in this section require a <strong>server restart</strong> to take effect.
-    </div>
+    <div class="form-hint apply-hint" style="margin-bottom:12px;"></div>
     <div class="form-hint" style="margin-bottom:16px;">
         By default <code>report_generate</code> returns the PDF inline, which can exceed an AI client's
         context window on a large host group. These two channels hand the file over out of band instead -
@@ -605,7 +654,7 @@
 <!-- Section 5: Admin Portal -->
 <div class="settings-section">
     <h2 class="settings-section-title">&#x2699;&#xFE0F; Admin Portal</h2>
-    <div class="form-hint" style="margin-bottom:12px;">&#x26A0;&#xFE0F; All changes in this section require a <strong>server restart</strong> to take effect.</div>
+    <div class="form-hint apply-hint" style="margin-bottom:12px;"></div>
     <form method="post" action="/settings/admin">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="_cfg_mtime" value="{{ config_mtime | default('') }}">
@@ -624,7 +673,7 @@
         </div>
         <div class="settings-row">
             <div class="settings-label">
-                Admin Port <span class="tooltip-icon" tabindex="0" data-tooltip="Separate port for the admin portal you are using right now. Default 9090. Picking the same port as MCP would collide. Restart required to apply.">&#x1F6C8;</span>
+                Admin Port <span class="tooltip-icon" tabindex="0" data-tooltip="Separate port for the admin portal you are using right now. Default 9090. Picking the same port as MCP would collide.">&#x1F6C8;</span>
             </div>
             <div>
                 <div class="number-input-group">
@@ -777,6 +826,53 @@
 {% endblock %}
 
 {% block scripts %}
+<script>
+// Which settings wait for a restart: from zabbix_mcp.reload.SETTINGS, the same
+// table the server goes by. Everything else is applied when it is saved.
+var RESTART_MARKS = {{ restart_marks | tojson }};
+(function() {
+    document.querySelectorAll('form[action^="/settings/"]').forEach(function(form) {
+        var section = form.getAttribute('action').split('/').pop();
+        var marks = RESTART_MARKS[section] || {};
+        var waits = 0, total = 0, seen = {};
+        form.querySelectorAll('[name]').forEach(function(input) {
+            var name = input.getAttribute('name');
+            if (name.charAt(0) === '_' || name === 'csrf_token' || seen[name]) return;
+            seen[name] = true;
+            var row = input.closest('.settings-row');
+            if (!row) return;
+            total++;
+            var mark = marks[name];
+            if (!mark) return;
+            var label = row.querySelector('.settings-label');
+            if (!label || label.querySelector('.restart-mark')) return;
+            var badge = document.createElement('span');
+            badge.className = 'badge badge-warning restart-mark';
+            badge.style.marginLeft = '6px';
+            badge.style.cursor = 'help';
+            if (mark.mode === 'restart') {
+                waits++;
+                badge.textContent = 'restart';
+                badge.title = 'Takes effect after a restart: ' + mark.why + '.';
+            } else {
+                badge.className = 'badge badge-muted restart-mark';
+                badge.textContent = 'restart in part';
+                badge.title = mark.why.charAt(0).toUpperCase() + mark.why.slice(1) + '.';
+            }
+            label.appendChild(badge);
+        });
+        var section_el = form.closest('.settings-section');
+        var hint = section_el ? section_el.querySelector('.apply-hint') : null;
+        if (hint) {
+            hint.textContent = waits === 0
+                ? 'Changes in this section are applied when you save them. No restart needed.'
+                : (waits >= total
+                    ? 'Changes in this section take effect after a restart of the server.'
+                    : 'Changes are applied when you save them, except the settings marked "restart": those take effect after a restart.');
+        }
+    });
+})();
+</script>
 <script>
 // Tool Groups data: TOOL_GROUPS from config.py, so a new tool prefix shows up here without a template edit
 var TOOL_DATA = {{ tool_data | tojson }};

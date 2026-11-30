@@ -17,6 +17,19 @@
 
 """Allow running as python -m zabbix_mcp."""
 
-from zabbix_mcp.cli import main
+# before the server and its libraries are imported: a reload that comes while
+# the process starts must not end it (zabbix_mcp._signals)
+from zabbix_mcp import _signals
 
-main()
+_signals.hold()
+
+from zabbix_mcp.cli import main  # noqa: E402
+
+
+def run() -> None:
+    """The console script: the same as ``python -m zabbix_mcp``."""
+    main()
+
+
+if __name__ == "__main__":
+    main()

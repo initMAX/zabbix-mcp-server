@@ -155,7 +155,8 @@ The route is served outside the MCP endpoint's `TransportSecuritySettings`, so i
 
 | Version | Supported |
 |---|---|
-| 1.44 (latest) | Yes |
+| 1.45 (latest) | Yes |
+| 1.44 | Yes - with OAuth on a local http address (the shipped docker-compose.yml), upgrade: 1.44 does not start there, see the changelog of 1.45 |
 | 1.43 | Yes |
 | 1.42.4 | Yes |
 | 1.42.3 | Yes |

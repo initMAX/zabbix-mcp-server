@@ -50,6 +50,13 @@ class ReportStore:
         # report_id -> (pdf_bytes, filename, expires_at_monotonic)
         self._items: dict[str, tuple[bytes, str, float]] = {}
 
+    def set_limits(self, ttl_s: int, max_reports: int) -> None:
+        """New limits after a configuration reload. Reports already stored keep
+        the lifetime they were given; a smaller ceiling applies at the next one."""
+        with self._lock:
+            self._ttl_s = ttl_s
+            self._max = max_reports
+
     def _sweep_locked(self) -> None:
         now = time.monotonic()
         for rid in [r for r, (_, _, exp) in self._items.items() if exp <= now]:

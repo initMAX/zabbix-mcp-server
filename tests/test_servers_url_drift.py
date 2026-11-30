@@ -85,7 +85,7 @@ class TestDriftOnRender(unittest.TestCase):
         # the running client holds 'https://host'.
         app = _render(_cfg("https://zabbix.example.com/"),
                       {"Dev": "https://zabbix.example.com/"})
-        self.assertFalse(app.restart_needed)
+        self.assertFalse(app.rendered[1]["config_drift"])
         self.assertFalse(app.rendered[1]["servers"][0]["config_changed"])
 
     def test_rendering_twice_does_not_arm_it_either(self):
@@ -93,46 +93,46 @@ class TestDriftOnRender(unittest.TestCase):
         for _ in range(3):
             app = _render(_cfg("https://zabbix.example.com/"),
                           {"Dev": "https://zabbix.example.com/"})
-            self.assertFalse(app.restart_needed)
+            self.assertFalse(app.rendered[1]["config_drift"])
 
     def test_identical_urls_do_not_raise_the_banner(self):
         app = _render(_cfg("https://zabbix.example.com"),
                       {"Dev": "https://zabbix.example.com"})
-        self.assertFalse(app.restart_needed)
+        self.assertFalse(app.rendered[1]["config_drift"])
 
     def test_a_real_url_change_still_raises_the_banner(self):
         # The check must keep doing its job.
         app = _render(_cfg("https://new.example.com"),
                       {"Dev": "https://old.example.com"})
-        self.assertTrue(app.restart_needed)
+        self.assertTrue(app.rendered[1]["config_drift"])
         self.assertTrue(app.rendered[1]["servers"][0]["config_changed"])
 
     def test_scheme_change_still_raises_the_banner(self):
         app = _render(_cfg("https://zabbix.example.com"),
                       {"Dev": "http://zabbix.example.com"})
-        self.assertTrue(app.restart_needed)
+        self.assertTrue(app.rendered[1]["config_drift"])
 
     def test_path_change_still_raises_the_banner(self):
         app = _render(_cfg("https://host/zabbix"), {"Dev": "https://host"})
-        self.assertTrue(app.restart_needed)
+        self.assertTrue(app.rendered[1]["config_drift"])
 
     def test_a_server_added_to_config_but_not_live_still_raises_it(self):
         # The other drift path must be untouched by the fix.
         app = _render(_cfg("https://zabbix.example.com") + _cfg("https://new.example.com", "Prod"),
                       {"Dev": "https://zabbix.example.com"})
-        self.assertTrue(app.restart_needed)
+        self.assertTrue(app.rendered[1]["config_drift"])
 
     def test_a_live_server_removed_from_config_still_raises_it(self):
         app = _render(_cfg("https://zabbix.example.com"),
                       {"Dev": "https://zabbix.example.com",
                        "Gone": "https://gone.example.com"})
-        self.assertTrue(app.restart_needed)
+        self.assertTrue(app.rendered[1]["config_drift"])
 
     def test_two_servers_both_with_trailing_slashes(self):
         # G0nz0uk's shape: Dev and Prod, both online.
         app = _render(_cfg("https://dev.example.com/") + _cfg("https://prod.example.com/", "Prod"),
                       {"Dev": "https://dev.example.com/", "Prod": "https://prod.example.com/"})
-        self.assertFalse(app.restart_needed)
+        self.assertFalse(app.rendered[1]["config_drift"])
 
 
 class TestNormalisedOnWrite(unittest.TestCase):
@@ -154,7 +154,7 @@ class TestNormalisedOnWrite(unittest.TestCase):
         typed = "https://zabbix.example.com/"
         stored = _normalize_url(typed)
         app = _render(_cfg(stored), {"Dev": typed})
-        self.assertFalse(app.restart_needed)
+        self.assertFalse(app.rendered[1]["config_drift"])
 
 
 if __name__ == "__main__":

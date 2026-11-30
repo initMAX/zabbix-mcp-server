@@ -541,8 +541,12 @@ exact form clients use.
 **Client metadata for an existing registration changed**
 
 Update the corresponding `[oauth_clients.<id>]` section in
-`config.toml` and restart the MCP server. The provider re-loads the
-table on boot.
+`config.toml` and reload the MCP server (`sudo systemctl reload
+zabbix-mcp-server`; since v1.45 no restart is needed). A client whose
+section is removed from the file is removed from the running server
+with its tokens, as "Revoke" in the admin portal does. The three
+lifetimes in `[oauth]` are applied by a reload as well, for tokens
+issued from then on; switching OAuth on or off needs a restart.
 
 ## Reference
 

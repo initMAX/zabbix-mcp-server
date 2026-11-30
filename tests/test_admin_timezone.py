@@ -270,7 +270,8 @@ class TestTokenForm(_Base):
         self.assertEqual(resp.status_code, 303)
         self.assertEqual(self._token("t1")["timezone"], "Europe/Prague")
         self.assertEqual(self.app.token_store.get_token("t1").timezone, "Europe/Prague")
-        self.assertTrue(self.app.restart_needed)
+        # v1.45: a token change is in effect when it is saved, nothing waits for a restart
+        self.assertFalse(self.app._compute_restart_needed())
 
     def test_edit_updates_the_zone(self):
         self._edit("t2", timezone="utc")
@@ -284,7 +285,7 @@ class TestTokenForm(_Base):
         self.assertEqual(e["name"], "Client two", "nothing else touched")
         self.assertNotIn('timezone = ""', Path(self.path).read_text())
         self.assertIsNone(self.app.token_store.get_token("t2").timezone)
-        self.assertTrue(self.app.restart_needed, "clearing the zone is a change")
+        self.assertFalse(self.app._compute_restart_needed(), "clearing the zone is applied at once")
 
     def test_edit_rejects_an_unknown_zone_and_keeps_the_stored_one(self):
         resp = self._edit("t2", timezone="Nowhere/Land")
@@ -387,7 +388,7 @@ class TestUserForm(_Base):
         self.assertEqual(resp.status_code, 303)
         self.assertEqual(self._user("plain")["timezone"], "America/New_York")
         self.assertEqual(self._user("plain")["role"], "operator", "nothing else touched")
-        self.assertTrue(self.app.restart_needed)
+        self.assertFalse(self.app._compute_restart_needed(), "users are read from the file, no restart")
 
     def test_edit_updates_the_zone(self):
         self._edit("zoned", timezone="Europe/Berlin")

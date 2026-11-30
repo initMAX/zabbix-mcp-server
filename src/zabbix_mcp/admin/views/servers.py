@@ -184,16 +184,16 @@ def _render_servers_list(request: Request, admin_app, extra: dict | None = None)
         if name not in config_zabbix:
             drift_detected = True
 
-    # Persist drift into the global state so the banner stays consistent
-    # across all pages (it would otherwise only show after an explicit
-    # save in this process). Never clear the flag here — only the restart
-    # endpoint may clear it.
-    if drift_detected:
-        admin_app.restart_needed = True
+    # A difference between the file and the running server is a file that
+    # was edited outside the portal and not applied yet; the header says so
+    # and offers "Apply" (AdminApp.config_state).
 
     ctx = {
         "active": "servers",
         "servers": servers,
+        # config.toml and the running server differ (the file was edited
+        # outside the portal and is not applied yet)
+        "config_drift": drift_detected,
         # Existing server names for the on-blur duplicate-check on
         # the Add Server form (base.html _zmcpDupCheck).
         "existing_server_names": list(config_zabbix.keys()),
@@ -330,8 +330,7 @@ async def server_create(request: Request) -> Response:
         logger.info("Zabbix server '%s' added by %s", name, session.user)
         client_ip = request.client.host if request.client else ""
         write_audit("server_create", user=session.user, target_type="server", target_id=name, ip=client_ip)
-        admin_app.restart_needed = True
-        return admin_app.flash_redirect("/servers", f"Server '{name}' added. Restart required.")
+        return admin_app.flash_redirect("/servers", *admin_app.saved_message(f"Server '{name}' added.", session.user))
     except Exception as e:
         logger.error("Failed to add server: %s", e)
         return _err(f"Failed to add server: {e}")
@@ -526,9 +525,9 @@ async def server_edit(request: Request) -> Response:
         save_config_document(admin_app.config_path, doc)
         target_id = new_name if renamed else server_name
         action_msg = (
-            f"Server renamed '{server_name}' -> '{new_name}'. Restart required."
+            f"Server renamed '{server_name}' -> '{new_name}'."
             if renamed else
-            f"Server '{server_name}' updated. Restart required."
+            f"Server '{server_name}' updated."
         )
         logger.info("Zabbix server '%s' updated by %s%s",
                     server_name, session.user,
@@ -542,8 +541,7 @@ async def server_edit(request: Request) -> Response:
             details={"old_name": server_name, "new_name": new_name} if renamed else None,
             ip=client_ip,
         )
-        admin_app.restart_needed = True
-        return admin_app.flash_redirect("/servers", action_msg)
+        return admin_app.flash_redirect("/servers", *admin_app.saved_message(action_msg, session.user))
     except Exception as e:
         logger.error("Failed to update server: %s", e)
         return admin_app.flash_redirect("/servers", f"Failed to update server: {e}", "danger")
@@ -562,8 +560,7 @@ async def server_delete(request: Request) -> Response:
         logger.info("Zabbix server '%s' deleted by %s", server_name, session.user)
         client_ip = request.client.host if request.client else ""
         write_audit("server_delete", user=session.user, target_type="server", target_id=server_name, ip=client_ip)
-        admin_app.restart_needed = True
-        return admin_app.flash_redirect("/servers", f"Server '{server_name}' deleted. Restart required.")
+        return admin_app.flash_redirect("/servers", *admin_app.saved_message(f"Server '{server_name}' deleted.", session.user))
     except Exception as e:
         logger.error("Failed to delete server: %s", e)
         return admin_app.flash_redirect("/servers", f"Failed to delete server: {e}", "danger")

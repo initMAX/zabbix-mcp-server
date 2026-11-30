@@ -149,6 +149,54 @@ def load_config_document(config_path: str | Path) -> "tomlkit.TOMLDocument":
             return tomlkit.load(f)
 
 
+#: config file (resolved path) -> what to call after it was written. The
+#: running server registers its reload here, so that whatever the portal or
+#: the server itself saves is taken over at once and never shows up as a
+#: file "changed outside the portal".
+_WRITE_LISTENERS: dict[str, "Callable[[], None]"] = {}
+
+
+def on_config_written(config_path: str | Path, callback: "Callable[..., None] | None",
+                      before: "Callable[[], object] | None" = None) -> None:
+    """Call *callback* after every save of *config_path* (None removes it).
+
+    With *before*, that is called just before the file is written and what it
+    returns is handed to *callback*: the server uses it to see whether the
+    file already held changes it had not applied (edited by hand), which a
+    save of something else must not apply on the quiet.
+    """
+    key = str(Path(config_path).resolve())
+    if callback is None:
+        _WRITE_LISTENERS.pop(key, None)
+    else:
+        _WRITE_LISTENERS[key] = (before, callback)
+
+
+def _before_write(config_path: str | Path) -> object:
+    entry = _WRITE_LISTENERS.get(str(Path(config_path).resolve()))
+    if entry is None or entry[0] is None:
+        return None
+    try:
+        return entry[0]()
+    except Exception:  # noqa: BLE001
+        logger.exception("Checking config.toml before the save failed")
+        return None
+
+
+def _notify_written(config_path: str | Path, state: object = None) -> None:
+    entry = _WRITE_LISTENERS.get(str(Path(config_path).resolve()))
+    if entry is None:
+        return
+    before, callback = entry
+    try:
+        if before is None:
+            callback()
+        else:
+            callback(state)
+    except Exception:  # noqa: BLE001 - the file is saved; a failed reload is reported by the reloader
+        logger.exception("Applying the saved configuration failed")
+
+
 def save_config_document(config_path: str | Path, doc: "tomlkit.TOMLDocument") -> None:
     """Atomically save a tomlkit document back to config.toml.
 
@@ -156,8 +204,16 @@ def save_config_document(config_path: str | Path, doc: "tomlkit.TOMLDocument") -
     2. fsync
     3. os.rename (atomic on same filesystem)
     4. Preserve original file permissions
+
+    Then the running server is told (on_config_written).
     """
     _require_tomlkit()
+    state = _before_write(config_path)
+    _save_config_document(config_path, doc)
+    _notify_written(config_path, state)
+
+
+def _save_config_document(config_path: str | Path, doc: "tomlkit.TOMLDocument") -> None:
     with _config_lock:
         path = _validate_config_path(Path(config_path))
         parent = path.parent

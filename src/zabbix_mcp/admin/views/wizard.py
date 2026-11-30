@@ -359,6 +359,11 @@ async def wizard_view(request: Request) -> Response:
     # Step 1: servers
     servers = _get_servers(admin_app)
     selected_server = next((s for s in servers if s["name"] == server_name), None)
+    # Only a configured server name goes into the copy-paste snippet: ?server= is
+    # free text, and the snippet templates put it in unquoted (a shell command for
+    # claude-code, a JSON key for claude-desktop), so a crafted link could hand
+    # the operator a command or a client config of somebody else's making.
+    server_key = server_name if selected_server else "zabbix"
 
     # Step 2: tokens compatible with the selected server
     tokens = _get_compatible_tokens(admin_app, server_name if selected_server else None)
@@ -477,7 +482,7 @@ async def wizard_view(request: Request) -> Response:
             snippet_token = "YOUR_TOKEN_HERE"
         snippet = _render_snippet(
             selected_client,
-            server_key=server_name or "zabbix",
+            server_key=server_key,
             transport=effective_transport,
             url=url_ctx.get("url", ""),
             token=snippet_token,
@@ -485,7 +490,7 @@ async def wizard_view(request: Request) -> Response:
         )
         instructions = _render_instructions(
             selected_client,
-            server_key=server_name or "zabbix",
+            server_key=server_key,
             config_path=config_path_display,
             auth_mode=effective_auth_mode,
         )

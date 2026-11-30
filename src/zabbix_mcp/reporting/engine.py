@@ -236,6 +236,15 @@ class ReportEngine:
         pdf_doc = weasyprint.HTML(string=html_string, url_fetcher=_report_url_fetcher()).write_pdf()
         return pdf_doc
 
+    def reload_custom_templates(self, custom_templates: dict) -> None:
+        """Replace the custom templates with *custom_templates* (a configuration
+        reload): one that was removed from config.toml is no longer offered."""
+        for key in list(self.custom_templates):
+            self._templates.pop(key, None)
+        self.custom_templates = []
+        self._templates.update({k: v for k, v in _REPORT_TEMPLATES.items() if k not in self._templates})
+        self.load_custom_templates(custom_templates)
+
     def load_custom_templates(self, custom_templates: dict) -> None:
         """Register custom templates from config [report_templates.*].
 

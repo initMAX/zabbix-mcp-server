@@ -204,6 +204,8 @@ After=network.target
 Type=simple
 WorkingDirectory=${SCRIPT_DIR}
 ExecStart=${VENV}/bin/zabbix-mcp-server --config ${CONFIG_FILE}
+# 'systemctl --user reload': config.toml is applied without a restart (v1.45+)
+ExecReload=/bin/kill -HUP \$MAINPID
 Restart=on-failure
 RestartSec=5
 LimitNOFILE=65535

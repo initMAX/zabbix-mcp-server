@@ -192,7 +192,6 @@ async def user_create(request: Request) -> Response:
         logger.info("User '%s' created (role: %s) by %s", username, role, session.user)
         client_ip = request.client.host if request.client else ""
         write_audit("user_create", user=session.user, target_type="user", target_id=username, details={"role": role}, ip=client_ip)
-        admin_app.restart_needed = True
     except Exception as e:
         logger.exception("Failed to create user: %s", e)
         return admin_app.render("users/create.html", request, {
@@ -200,7 +199,7 @@ async def user_create(request: Request) -> Response:
             "error": f"Failed to save: {e}",
         })
 
-    return admin_app.flash_redirect("/users", f"User '{username}' created. Restart required.")
+    return admin_app.flash_redirect("/users", *admin_app.saved_message(f"User '{username}' created.", session.user))
 
 
 async def user_detail(request: Request) -> Response:
@@ -320,8 +319,7 @@ async def user_detail(request: Request) -> Response:
             logger.info("User '%s' updated by %s", username, session.user)
             client_ip = request.client.host if request.client else ""
             write_audit("user_edit", user=session.user, target_type="user", target_id=username, ip=client_ip)
-            admin_app.restart_needed = True
-            return admin_app.flash_redirect(f"/users/{username}", "User updated. Restart required.")
+            return admin_app.flash_redirect(f"/users/{username}", *admin_app.saved_message("User updated.", session.user))
         except Exception as e:
             logger.error("Failed to update user: %s", e)
             return admin_app.flash_redirect(f"/users/{username}", f"Failed to update: {e}", "danger")
@@ -396,11 +394,10 @@ async def user_bulk_delete(request: Request) -> Response:
         for uid in deleted:
             write_audit("user_delete", user=session.user, target_type="user", target_id=uid, ip=client_ip)
         logger.info("Bulk-deleted %d user(s) by %s: %s", len(deleted), session.user, deleted)
-        admin_app.restart_needed = True
-        msg = f"Deleted {len(deleted)} user(s). Restart required."
+        msg = f"Deleted {len(deleted)} user(s)."
         if missing:
             msg += f" Skipped (not found): {', '.join(missing)}."
-        return admin_app.flash_redirect("/users", msg)
+        return admin_app.flash_redirect("/users", *admin_app.saved_message(msg, session.user))
     except Exception as e:
         logger.error("Bulk-delete users failed: %s", e)
         return admin_app.flash_redirect("/users", f"Bulk-delete failed: {e}", "danger")
@@ -448,8 +445,7 @@ async def user_delete(request: Request) -> Response:
         logger.info("User '%s' deleted by %s", username, session.user)
         client_ip = request.client.host if request.client else ""
         write_audit("user_delete", user=session.user, target_type="user", target_id=username, ip=client_ip)
-        admin_app.restart_needed = True
-        return admin_app.flash_redirect("/users", f"User '{username}' deleted. Restart required.")
+        return admin_app.flash_redirect("/users", *admin_app.saved_message(f"User '{username}' deleted.", session.user))
     except Exception as e:
         logger.error("Failed to delete user: %s", e)
         return admin_app.flash_redirect("/users", f"Failed to delete user: {e}", "danger")

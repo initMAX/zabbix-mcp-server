@@ -221,8 +221,8 @@ async def upload_tls_cert(request: Request) -> Response:
     write_audit("upload_tls_cert", user=session.user, target_type="tls_cert",
                  details={"path": str(dest), "size": len(content), "original_name": filename}, ip=client_ip)
 
-    admin_app.restart_needed = True
-    return admin_app.flash_redirect("/settings", "TLS certificate uploaded. Restart required.")
+    return admin_app.flash_redirect(
+        "/settings", *admin_app.saved_message("TLS certificate uploaded.", session.user))
 
 
 async def upload_tls_key(request: Request) -> Response:
@@ -288,5 +288,5 @@ async def upload_tls_key(request: Request) -> Response:
     write_audit("upload_tls_key", user=session.user, target_type="tls_key",
                  details={"path": str(dest), "size": len(content), "original_name": filename}, ip=client_ip)
 
-    admin_app.restart_needed = True
-    return admin_app.flash_redirect("/settings", "TLS private key uploaded. Restart required.")
+    return admin_app.flash_redirect(
+        "/settings", *admin_app.saved_message("TLS private key uploaded.", session.user))

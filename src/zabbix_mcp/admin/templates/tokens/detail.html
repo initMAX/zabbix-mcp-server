@@ -172,9 +172,16 @@
             <div class="card-header">
                 <h2 class="card-title">Usage Statistics</h2>
             </div>
+            {% if usage_30d is defined %}
             <div class="settings-row" style="grid-template-columns: 140px 1fr;">
-                <div class="settings-label">Total Calls</div>
-                <div><strong>{{ token.use_count | default(0) }}</strong></div>
+                <div class="settings-label">Last 30 days</div>
+                <div><strong>{{ usage_30d.calls }}</strong> request(s){% if usage_30d.calls %}, {{ usage_30d.errors }} failed, {{ usage_30d.avg_ms }} ms on average{% endif %}
+                    &middot; <a href="/usage?period=30d&token={{ token_id | urlencode }}">by tool and over time</a></div>
+            </div>
+            {% endif %}
+            <div class="settings-row" style="grid-template-columns: 140px 1fr;">
+                <div class="settings-label">Since the start</div>
+                <div><strong>{{ token.use_count | default(0) }}</strong> authenticated request(s)</div>
             </div>
             <div class="settings-row" style="grid-template-columns: 140px 1fr;">
                 <div class="settings-label">Last Used</div>

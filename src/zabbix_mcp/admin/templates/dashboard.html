@@ -108,6 +108,105 @@
 </div>
 {% endif %}
 
+<!-- Health of the Zabbix servers (issue #117) -->
+{% if health_panel %}
+{% set _hp = health_panel %}
+<div class="card" style="margin-top:1.5em;{% if _hp.overall in ('degraded', 'unhealthy') %} border-color:var(--color-{{ 'danger' if _hp.overall == 'unhealthy' else 'warning' }});{% endif %}">
+    <div class="card-header">
+        <h2 class="card-title">Zabbix server health <span class="tooltip-icon" tabindex="0" data-tooltip="The server checks every configured Zabbix server in the background: does the API answer, are the configured credentials accepted, how long does the answer take, and when does the API token expire. Healthy: all of them work. Degraded: some do not. Unhealthy: none does. An outage is only reported here, in the log and on /health/ready - the MCP server keeps running and is not restarted for it.">&#x1F6C8;</span></h2>
+        <span class="badge {% if _hp.overall == 'healthy' %}badge-success{% elif _hp.overall == 'degraded' %}badge-warning{% elif _hp.overall == 'unhealthy' %}badge-danger{% else %}badge-muted{% endif %}" id="health-overall">{{ _hp.overall }}</span>
+    </div>
+    <div class="card-body">
+        <div class="table-container">
+            <table class="table" id="health-table">
+                <thead>
+                    <tr><th>Server</th><th>Status</th><th>Zabbix</th><th>Response</th><th>Last check</th><th>Last OK</th><th>API token expires</th></tr>
+                </thead>
+                <tbody>
+                    {% for row in _hp.rows %}
+                    <tr>
+                        <td>{{ row.name }}</td>
+                        <td>
+                            {% if row.status == 'ok' %}<span class="badge badge-success">ok</span>
+                            {% elif row.status == 'unknown' %}<span class="badge badge-muted">not checked yet</span>
+                            {% elif row.status == 'auth_failed' %}<span class="badge badge-warning">credentials refused</span>
+                            {% else %}<span class="badge badge-danger">{{ row.status }}</span>{% endif %}
+                            {% if row.reason %}<div class="text-sm text-muted" style="margin-top:2px;">{{ row.reason }}{% if row.error %}: {{ row.error }}{% endif %}</div>{% endif %}
+                            {% if row.since %}<div class="text-sm text-muted">since {{ row.since }}</div>{% endif %}
+                        </td>
+                        <td>{{ row.version or '-' }}</td>
+                        <td>{% if row.response_ms is not none %}{{ row.response_ms }} ms{% else %}-{% endif %}</td>
+                        <td class="text-sm text-muted">{{ row.checked or '-' }}</td>
+                        <td class="text-sm text-muted">{{ row.last_ok or 'never' }}</td>
+                        <td>
+                            {% if row.token_expiry == 'never' %}<span class="text-muted">never</span>
+                            {% elif row.token_expiry %}<span {% if row.token_soon %}style="color:var(--color-warning); font-weight:600;"{% endif %}>{{ row.token_expiry }}{% if row.token_days is not none %} ({{ row.token_days if row.token_days > 0 else 0 }} d){% endif %}</span>
+                            {% else %}<span class="text-muted">-</span>{% endif %}
+                        </td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="7" class="text-center text-muted" style="padding:16px;">No Zabbix server configured</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <div class="text-sm text-muted" style="margin-top:8px;">
+            {% if _hp.interval > 0 %}Checked every {{ _hp.interval }} s, {{ _hp.timeout }} s timeout{% if _hp.last_run %}; last run {{ _hp.last_run }}{% endif %}.
+            {% else %}The background check is off (Health Check Interval is 0 in Settings); a server is checked when somebody asks.{% endif %}
+            The status (without the error text) is also on <code>/health</code> for a caller with an MCP token and on <code>/health/ready</code> (200, or 503 when no Zabbix server works).
+            "-" in the last column: Zabbix did not tell (password login, a release before 5.4, or a token it could not single out).
+        </div>
+    </div>
+</div>
+{% endif %}
+
+<!-- Configuration: what is applied, what waits for a restart -->
+{% if config_state %}
+{% set _cs = config_state %}
+<div class="card" style="margin-top:1.5em;{% if _cs.file_error %} border-color:var(--color-danger);{% elif _cs.pending or _cs.file_changed %} border-color:var(--color-warning);{% endif %}">
+    <div class="card-header">
+        <h2 class="card-title">Configuration <span class="tooltip-icon" tabindex="0" data-tooltip="A change saved in the portal is applied to the running server at once, without a restart and without cutting client connections: tokens, Zabbix servers, the access lists, limits, reporting, logging, a renewed TLS certificate. A few settings cannot change in a running process and wait for a restart: the listen address and port, the transport, the tool catalog switches, turning TLS or OAuth on or off, the portal port. They are marked 'restart' in Settings. A file edited by hand is applied with the Apply button here, with 'systemctl reload zabbix-mcp-server' or with 'install.sh reload'; a save in the portal does not apply such edits on the quiet. A file that does not load changes nothing: the server keeps the configuration it runs with.">&#x1F6C8;</span></h2>
+        {% if _cs.file_error %}<span class="badge badge-danger">config.toml does not load</span>
+        {% elif _cs.file_changed %}<span class="badge badge-warning">changed on disk, not applied</span>
+        {% elif _cs.pending %}<span class="badge badge-warning">{{ _cs.pending | length }} waiting for a restart</span>
+        {% else %}<span class="badge badge-success">in effect</span>{% endif %}
+    </div>
+    <div class="card-body">
+        {% if _cs.file_error %}
+        <div style="padding:10px 14px; margin-bottom:12px; border-radius:var(--radius-md); background:rgba(239,68,68,0.1); border:1px solid var(--color-danger);">
+            The file on disk does not load, so nothing of it is applied and the server keeps the configuration it runs with. A restart would fail until it is fixed: {{ _cs.file_error }}
+        </div>
+        {% elif _cs.file_changed %}
+        <div style="padding:10px 14px; margin-bottom:12px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); display:flex; align-items:center; justify-content:space-between; gap:12px;">
+            <span>config.toml was changed outside the portal and is not applied yet.</span>
+            {% if current_user_role == 'admin' %}<button type="button" class="btn btn-warning btn-sm" onclick="applyConfig()">Apply now</button>{% endif %}
+        </div>
+        {% endif %}
+        {% if _cs.pending %}
+        <div class="table-container" style="margin-bottom:12px;">
+            <table class="table">
+                <thead><tr><th>Waiting for a restart</th><th>Running with</th><th>In config.toml</th><th>Why</th></tr></thead>
+                <tbody>
+                    {% for c in _cs.pending %}
+                    <tr><td>{{ c.label }}</td><td class="monospace text-sm">{{ c.old or '-' }}</td><td class="monospace text-sm">{{ c.new or '-' }}</td><td class="text-sm text-muted">{{ c.why }}</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% if current_user_role == 'admin' %}<button type="button" class="btn btn-warning btn-sm" onclick="triggerRestart()">Restart now</button>{% endif %}
+        {% elif not _cs.file_error and not _cs.file_changed %}
+        <div class="text-sm text-muted">The server runs with config.toml as it is on disk. Nothing waits for a restart.</div>
+        {% endif %}
+        {% if _cs.last_at %}
+        <div class="text-sm text-muted" style="margin-top:10px;">
+            Last reload {{ _cs.last_at }}{% if _cs.last_source %} ({{ _cs.last_source }}{% if _cs.last_user %}, {{ _cs.last_user }}{% endif %}){% endif %}:
+            {% if _cs.last_ok %}{{ _cs.last_summary }}{% else %}<span style="color:var(--color-danger);">{{ _cs.last_summary }}</span>{% endif %}
+        </div>
+        {% endif %}
+    </div>
+</div>
+{% endif %}
+
 <!-- Client access: what the HTTP layer enforces and what it refused -->
 {% if access_panel %}
 {% set _st = access_panel.state %}
@@ -221,7 +320,7 @@
                     // Section skipped at boot - restarting cannot load it,
                     // the [zabbix.<name>] config has to be fixed (issue #61).
                     dot.classList.add('status-dot-red');
-                    dot.dataset.tooltip = name + ': config error - ' + info.error + ' (fix the [zabbix.' + name + '] section in config.toml, then restart)';
+                    dot.dataset.tooltip = name + ': config error - ' + info.error + ' (fix the [zabbix.' + name + '] section; it is applied when saved)';
                     if (label) { label.title = info.error; label.textContent = name + ' — '; var err = document.createElement('span'); err.style.color = 'var(--color-danger)'; err.textContent = 'config error'; label.appendChild(err); }
                 } else {
                     dot.classList.add('status-dot-red');

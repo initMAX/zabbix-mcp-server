@@ -15,6 +15,16 @@
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 #
 # Copy this file to config.toml and adjust values.
+#
+# Changing it later (since v1.45): most settings are applied to the running
+# server without a restart - by saving in the admin portal, or after editing
+# this file by hand with
+#     sudo systemctl reload zabbix-mcp-server     (or: sudo ./deploy/install.sh reload)
+#     docker compose kill -s HUP zabbix-mcp-server
+# A file that does not load changes nothing; the server keeps the
+# configuration it runs with and logs why. An option that takes effect only
+# after a restart says so below ("needs a restart"); the reload reports those
+# with the value the server runs with and the value in the file.
 
 [server]
 
@@ -28,7 +38,8 @@
 #             launches the server as a subprocess (e.g. Claude Desktop local mode).
 transport = "http"
 
-# IP address to bind the HTTP server to.
+# IP address to bind the HTTP server to. Needs a restart (as do port and
+# transport: the listening socket is opened at start).
 #   "127.0.0.1" - Listen on localhost only (default, recommended for security).
 #   "0.0.0.0"   - Listen on all interfaces (use when clients connect from other hosts).
 # On a local address only requests addressed to localhost are accepted (HTTP 421
@@ -112,6 +123,7 @@ rate_limit = 300
 # The LLM can always override this by explicitly passing output = "extend"
 # or specific field names in any get call.
 # Set to false to always return all fields (pre-1.13 behavior).
+# Needs a restart: part of the tool catalog, which is built at start.
 compact_output = true
 
 # Validate get requests against the per-method contract before they reach
@@ -121,6 +133,7 @@ compact_output = true
 # with the allowed values in the message. Set to false to forward every
 # request as-is (Zabbix then rejects some and silently ignores the rest).
 # zabbix_raw_api_call is never validated.
+# Needs a restart: part of the tool catalog, which is built at start.
 # validate_get_params = true
 
 # State the same contract in the JSON Schema of tools/list, not only in the
@@ -131,6 +144,7 @@ compact_output = true
 # Schema validator then cannot build a call the server would refuse. The
 # server itself stays as lenient as before (a comma-separated string still
 # works). Set to false if a client cannot digest the propertyNames keyword.
+# Needs a restart: part of the tool catalog, which is built at start.
 # schema_constraints = true
 
 # Refuse a tool call that carries an argument the tool does not have
@@ -141,11 +155,13 @@ compact_output = true
 # schema_constraints on, the tool schemas state it too (additionalProperties:
 # false). Set to false only for a client that adds keys of its own to every
 # call.
+# Needs a restart: part of the tool catalog, which is built at start.
 # reject_unknown_arguments = true
 
 # Refuse to start when the server listens on an address other than loopback
 # and no client authentication is configured (no [tokens.*], no auth_token, no
 # [oauth]). Off by default: an unauthenticated server only gets a warning.
+# Needs a restart: it is a check made when the server starts.
 # require_auth = false
 
 # Drop, before every create / update tool call, the keys the matching get
@@ -159,6 +175,7 @@ compact_output = true
 # script's or a maintenance period's fields by type, a host's select
 # echoes, a filter's formula / formulaid) apply either way.
 # zabbix_raw_api_call is never touched.
+# Needs a restart: part of the tool catalog, which is built at start.
 # strip_write_params = true
 
 # Maximum characters per tool response before truncation. Default 50000
@@ -168,6 +185,32 @@ compact_output = true
 # response. Examples: 200000 for medium templates, 500000 for large
 # built-in templates.
 # response_max_chars = 50000
+
+# Health of the Zabbix servers. Every server configured below is checked in
+# the background: does the API answer, are the credentials accepted, how
+# long does it take, and when does the API token expire (where Zabbix
+# tells). The result is on the Dashboard of the admin portal, on
+#   GET /health         with an MCP token (without one: {"status": "ok"} only)
+#   GET /health/ready   200 while a Zabbix server works, 503 when none does
+# and an outage is logged once when it begins and once when it ends. The
+# MCP server is never restarted for it.
+#   health_check_interval - seconds between two checks (default 60, at least
+#                           10; 0 = no background check, a server is checked
+#                           when somebody asks)
+#   health_check_timeout  - seconds one check may take (default 10)
+# health_check_interval = 60
+# health_check_timeout = 10
+
+# Request statistics per MCP token (the "Usage" page of the admin portal).
+# Every tool call is counted for the token (or OAuth client) it came from
+# and the tool it went to: requests, failures, time taken, per hour. Only
+# the token's name / id is stored, never its value, and never the arguments
+# or the answer of a call. Written to one small file per day in "usage/"
+# next to the server log (or the audit log), kept usage_retention_days days.
+#   usage_stats          - count at all (default true)
+#   usage_retention_days - days kept (default 30, 1 to 3650)
+# usage_stats = true
+# usage_retention_days = 30
 
 # How long (seconds) an MCP client may treat a tools/list response as
 # fresh. Sent as the 2026-07-28 `ttlMs` cache hint; the accompanying
@@ -211,6 +254,8 @@ compact_output = true
 # When set, the server listens on HTTPS instead of HTTP.
 # Alternative: use a TLS-terminating reverse proxy (nginx, Caddy).
 #
+# A new certificate (renewed under the same path, or other paths) is loaded by a
+# reload, without a restart. Switching TLS on or off needs a restart.
 # tls_cert_file = "/etc/zabbix-mcp/tls/server.crt"
 # tls_key_file = "/etc/zabbix-mcp/tls/server.key"
 
@@ -351,6 +396,7 @@ compact_output = true
 # never sees, and cuts a full catalog by about two thirds (255 tools to
 # 75 today), under client limits such as OpenAI's 128. Call-time checks
 # are unchanged. Default: true.
+# Needs a restart: part of the tool catalog, which is built at start.
 # register_write_tools = false
 
 # Filter which tool groups are exposed via MCP.
@@ -361,6 +407,7 @@ compact_output = true
 # or mix both. Tools outside any group (none currently) are registered regardless.
 #
 # Default (all tools):
+# Needs a restart: part of the tool catalog, which is built at start.
 # tools = ["monitoring", "data_collection", "alerts", "users", "administration", "extensions"]
 #
 # The "extensions" group contains initMAX value-add tools that sit on top of
@@ -492,6 +539,7 @@ compact_output = true
 # can reach. See docs/OAUTH.md for the full setup walk-through plus
 # reverse-proxy and Let's Encrypt examples.
 
+# Switching OAuth on or off needs a restart; the three lifetimes do not.
 # [oauth]
 # enabled = true
 #
@@ -620,6 +668,7 @@ enabled = true
 
 # Admin portal port (separate from MCP server for independent firewalling).
 # Shares host, TLS certificates, and CORS settings from [server] section.
+# Needs a restart, like [admin].enabled.
 port = 9090
 
 # Update check (since v1.24): when enabled, the admin portal pings

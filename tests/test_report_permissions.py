@@ -66,7 +66,7 @@ class TestTheSwitchesInConfig(unittest.TestCase):
     def _load(self, extra: str):
         with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False) as f:
             f.write('[tokens.a]\nname = "a"\ntoken_hash = "sha256:' + "1" * 64 + '"\n' + extra)
-        import tomllib
+        from zabbix_mcp.config import tomllib  # tomli before Python 3.11
         cfg = tomllib.loads(Path(f.name).read_text())
         store = TokenStore()
         store.load_from_config(cfg.get("tokens", {}))

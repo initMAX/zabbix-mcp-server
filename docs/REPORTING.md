@@ -137,7 +137,7 @@ The recommended flow:
 3. Edit in the GrapesJS visual editor (drag & drop blocks: Header, Title, Info Table, Host Table, SLA Gauge, Graph) or switch to the **HTML** tab for direct Jinja2.
 4. Use **Preview** for a server-side render with sample data and the initMAX logo as a fallback.
 5. Save - the portal writes the HTML to `/etc/zabbix-mcp/templates/<name>.html` and adds a `[report_templates.<name>]` section to `config.toml`.
-6. Click **Restart** when the badge appears to load the new template into the running server.
+6. The template is in use as soon as it is saved (since v1.45; before, the server had to be restarted). `report_generate` lists it in the description of its `template` parameter.
 
 ### Authoring by hand
 
@@ -158,10 +158,10 @@ If you prefer to work outside the portal:
    template_file = "/etc/zabbix-mcp/templates/my_custom.html"
    ```
 
-3. Restart the server:
+3. Apply the change (since v1.45 no restart is needed):
 
    ```bash
-   sudo systemctl restart zabbix-mcp-server
+   sudo systemctl reload zabbix-mcp-server
    ```
 
    The startup log should show `Loaded N custom report templates`.
@@ -279,7 +279,7 @@ description   = "Top noisy hosts by event count"
 template_file = "/etc/zabbix-mcp/templates/problems_summary.html"
 ```
 
-Restart the server. The new template appears in the admin portal next to the built-ins.
+Reload the server (`sudo systemctl reload zabbix-mcp-server`). The new template appears in the admin portal next to the built-ins.
 
 ---
 

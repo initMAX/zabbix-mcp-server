@@ -18,7 +18,7 @@ swallows every server option an operator uncomments below it - silently.
 import dataclasses
 import re
 import tempfile
-import tomllib
+from zabbix_mcp.config import tomllib  # tomli before Python 3.11
 import unittest
 from pathlib import Path
 

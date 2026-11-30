@@ -362,7 +362,7 @@ Tokens authenticate MCP clients (Claude, Cursor, etc.) to the server. There are 
 sudo ./deploy/install.sh generate-token claude
 ```
 
-This generates a random token, writes the hash to `config.toml`, and displays the raw token once. Restart the service to apply.
+This generates a random token, writes the hash to `config.toml`, displays the raw token once and applies it to the running server (no restart; since v1.45). One exception: the first token of a server that was started without any authentication. Authentication is built into the endpoint at start, so that server stays open until it is restarted, and the command says so.
 
 **Option B: Admin portal**
 
@@ -408,5 +408,25 @@ Use the token in your MCP client:
 
 | Method | URL | Auth | Purpose |
 |---|---|---|---|
-| HTTP endpoint | `GET /health` | No | Load balancer probes, uptime monitoring |
-| MCP tool | `health_check` | Yes | Full Zabbix connectivity diagnostics |
+| Liveness | `GET /health` | No | `{"status": "ok"}`: load balancer probes, the container health check. Never fails because of Zabbix |
+| Liveness with detail | `GET /health` | MCP token | The same, plus the health of the Zabbix servers the token may use |
+| Readiness | `GET /health/ready` | MCP token (none on a server without authentication) | 200 while a Zabbix server works, 503 when none does; status, kind of failure, response time, last check, last success and API token expiry per server |
+| MCP tool | `health_check` | Yes | A fresh check from inside an MCP session |
+| Admin portal | Dashboard | Portal login | "Zabbix server health" and "Configuration" cards |
+
+The Zabbix servers are checked in the background every `health_check_interval` seconds (default 60). See [Health Check](README.md#health-check) in the README for the fields.
+
+### Usage statistics
+
+The admin portal's **Usage** page shows requests per MCP token and tool (how many, how many failed, how long, a trend, CSV export). The counts are kept in `/var/log/zabbix-mcp/usage/` for 30 days (`usage_retention_days`); `usage_stats = false` switches the counting off. No token value and no request content is stored. See [Usage statistics](README.md#usage-statistics).
+
+### Changing the configuration
+
+A change saved in the admin portal is in effect at once. After editing `config.toml` by hand:
+
+```bash
+sudo ./deploy/install.sh reload            # checks the file, applies it, prints what was applied
+sudo systemctl reload zabbix-mcp-server    # the same without the report
+```
+
+Nothing is restarted and no client is disconnected. The few settings that need a restart (listen address and port, transport, the tool catalog switches, switching TLS or OAuth on or off, the portal port) are named in the answer; see [Changing the configuration without a restart](README.md#changing-the-configuration-without-a-restart).

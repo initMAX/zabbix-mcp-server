@@ -201,9 +201,51 @@ async def dashboard(request: Request) -> Response:
     except Exception:
         logger.exception("Failed to compute the client access panel")
 
+    # Health of the Zabbix servers as the background check last saw it
+    # (zabbix_mcp.health). Read only: a page render never waits for Zabbix.
+    health_panel: dict | None = None
+    monitor = getattr(admin_app, "health_monitor", None)
+    if monitor is not None:
+        try:
+            from datetime import datetime
+            from zabbix_mcp import health as _health
+
+            def _when(ts):
+                return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S") if ts else ""
+
+            known = monitor.known()
+            rows = []
+            for h in known:
+                days = h.token_days_left()
+                rows.append({
+                    "name": h.name,
+                    "status": h.status,
+                    "version": h.version,
+                    "response_ms": h.response_ms,
+                    "checked": _when(h.checked_at),
+                    "last_ok": _when(h.last_ok_at),
+                    "since": _when(h.since) if h.status not in (_health.OK, _health.UNKNOWN) else "",
+                    "reason": _health._REASON_TEXT.get(h.reason, ""),
+                    "error": h.error,
+                    "token_expiry": ("never" if h.token_expires_at == 0
+                                     else (_when(h.token_expires_at) if h.token_expires_at else "")),
+                    "token_days": days,
+                    "token_soon": bool(h.warnings()),
+                })
+            health_panel = {
+                "overall": _health.overall(known),
+                "rows": rows,
+                "interval": monitor.interval,
+                "timeout": monitor.timeout,
+                "last_run": _when(monitor.last_run_at),
+            }
+        except Exception:
+            logger.exception("Failed to compute the Zabbix health panel")
+
     return admin_app.render("dashboard.html", request, {
         "active": "dashboard",
         "access_panel": access_panel,
+        "health_panel": health_panel,
         "stats": {
             "active_tokens": active_tokens,
             "total_tokens": len(tokens),

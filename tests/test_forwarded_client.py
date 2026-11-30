@@ -155,11 +155,11 @@ class TestTheServerDecidesAlone(unittest.TestCase):
         default = uvicorn.Config(app)
         default.load()
         self.assertIsInstance(default.loaded_app, ProxyHeadersMiddleware)
-        # both listeners get those settings: the portal through uvicorn.run, the MCP
+        # both listeners get those settings: the portal through its own uvicorn.Server, the MCP
         # endpoint through _serve, which hands them to uvicorn as they are
         source = inspect.getsource(server.run_server)
         self.assertEqual(source.count("**_UVICORN_PROXY_SETTINGS"), 2)
-        self.assertEqual(source.count("uvicorn.run("), 1)
+        self.assertEqual(source.count("admin_uvicorn.Config(admin_app_instance.app, **admin_uvicorn_kwargs)"), 1)
         self.assertEqual(source.count("_serve(asgi_app, uvicorn_kwargs, "), 1)
         self.assertIn("uvicorn.Config(asgi_app, **uvicorn_kwargs)", inspect.getsource(server._serve))
 

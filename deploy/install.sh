@@ -64,7 +64,8 @@ get_configured_port() {
     local config_file="$CONFIG_DIR/config.toml"
     if [[ -f "$config_file" ]]; then
         local port
-        port=$(grep -E '^\s*port\s*=' "$config_file" | head -1 | sed 's/.*=\s*//' | tr -d ' "'\''')
+        # the value only: a comment after it ("port = 8443  # proxy") is not part of it
+        port=$(grep -E '^\s*port\s*=' "$config_file" | head -1 | sed -e 's/^[^=]*=//' -e 's/#.*$//' | tr -d ' \t"'\''')
         if [[ -n "$port" && "$port" =~ ^[0-9]+$ ]]; then
             echo "$port"
             return
@@ -77,7 +78,7 @@ get_configured_host() {
     local config_file="$CONFIG_DIR/config.toml"
     if [[ -f "$config_file" ]]; then
         local host
-        host=$(grep -E '^\s*host\s*=' "$config_file" | head -1 | sed 's/.*=\s*//' | tr -d ' "'\''')
+        host=$(grep -E '^\s*host\s*=' "$config_file" | head -1 | sed -e 's/^[^=]*=//' -e 's/#.*$//' | tr -d ' \t"'\''')
         if [[ -n "$host" ]]; then
             echo "$host"
             return
@@ -192,6 +193,8 @@ Commands:
   set-admin-password  Reset the admin portal password
   generate-token      Generate a new MCP bearer token and add it to config.toml
   test-config         Validate config.toml syntax and report errors
+  reload              Apply config.toml to the running server without a restart (it says what
+                      was applied and what waits for a restart; a file that does not load changes nothing)
   request-tls         Obtain a Let's Encrypt cert via certbot, wire it into config.toml,
                       install a renewal hook (usage: request-tls --hostname mcp.example.com [--email you@example.com])
 
@@ -210,6 +213,7 @@ Examples:
   sudo ./deploy/install.sh uninstall             # complete removal
   sudo ./deploy/install.sh generate-token claude  # generate MCP bearer token
   sudo ./deploy/install.sh test-config            # validate config.toml
+  sudo ./deploy/install.sh reload                 # apply config.toml without a restart
   sudo ./deploy/install.sh -T                     # same as test-config
   sudo ./deploy/install.sh --dry-run             # verify prerequisites
 
@@ -274,6 +278,9 @@ _get_install_cmd() {
         echo "dnf install -y python3.12"
     elif [[ -f /etc/debian_version ]]; then
         echo "apt-get update && apt-get install -y python3.12 python3.12-venv"
+    elif command -v zypper >/dev/null 2>&1; then
+        # openSUSE Leap / SLES 15: the system python3 is 3.6, a newer one is a package of its own
+        echo "zypper --non-interactive install python311 python311-pip"
     else
         echo ""
     fi
@@ -289,11 +296,11 @@ _install_python() {
         exit 1
     fi
 
-    info "Installing Python 3.12..."
+    info "Installing Python: $install_cmd"
     if eval "$install_cmd"; then
-        ok "Python 3.12 installed successfully."
+        ok "Python installed successfully."
     else
-        error "Failed to install Python 3.12."
+        error "Failed to install Python."
         error "Try installing manually: $install_cmd"
         exit 1
     fi
@@ -360,6 +367,9 @@ find_python() {
     elif [[ -f /etc/debian_version ]]; then
         error "Debian/Ubuntu — install Python 3.12:"
         error "  sudo apt update && sudo apt install python3.12 python3.12-venv"
+    elif command -v zypper >/dev/null 2>&1; then
+        error "openSUSE / SLES - install Python 3.11:"
+        error "  sudo zypper install python311 python311-pip"
     fi
     error ""
     error "Or re-run with: sudo ./deploy/install.sh --install-python"
@@ -619,6 +629,11 @@ Group=zabbix-mcp
 
 ExecStart=/opt/zabbix-mcp/venv/bin/zabbix-mcp-server \
     --config /etc/zabbix-mcp/config.toml
+# 'systemctl reload': the server reads config.toml again and applies what a
+# running process can take (tokens, Zabbix servers, access lists, limits, a
+# renewed TLS certificate) without dropping client connections. A file that
+# does not load changes nothing. Since v1.45.
+ExecReload=/bin/kill -HUP $MAINPID
 
 Restart=always
 RestartSec=5
@@ -1049,12 +1064,45 @@ check_venv_health() {
     return 0
 }
 
+# Debian and Ubuntu ship Python's venv module without ensurepip unless the
+# pythonX.Y-venv package is installed. "python -m venv" then fails half-way
+# with the distribution's own hint, after the installer had already created
+# the user and the directories (a stock Debian 12 server, v1.44 and before).
+ensure_venv_module() {
+    "$PYTHON_BIN" -c "import ensurepip" 2>/dev/null && return 0
+    local ver
+    ver=$("$PYTHON_BIN" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo "3")
+    if command -v apt-get >/dev/null 2>&1; then
+        spin "Installing the venv module of Python ${ver} (python${ver}-venv)" bash -c "
+            apt-get install -y python${ver}-venv \
+            || (apt-get update && apt-get install -y python${ver}-venv) \
+            || apt-get install -y python3-venv
+        " || true
+    fi
+    if ! "$PYTHON_BIN" -c "import ensurepip" 2>/dev/null; then
+        error "$PYTHON_BIN cannot create a virtual environment: its venv module is incomplete (no ensurepip)."
+        if command -v apt-get >/dev/null 2>&1; then
+            error "Install it and run the installer again:  sudo apt-get install python${ver}-venv"
+        else
+            error "Install the venv package of your distribution for Python ${ver} and run the installer again."
+        fi
+        exit 1
+    fi
+}
+
 install_package() {
     # Detect and recover from a corrupted venv (e.g. mixed Python versions
     # left over from a system Python upgrade). The check is a no-op for
     # fresh installs (venv doesn't exist yet) and for healthy venvs.
+    # A venv that is thrown away below cannot be asked afterwards whether it
+    # had PDF reporting, and its python may not run: look for the package on
+    # disk first, so that an update keeps reporting on a recreated venv too.
+    local had_reporting=false
     if [[ -d "$INSTALL_DIR/venv" ]]; then
         if ! check_venv_health; then
+            if compgen -G "$INSTALL_DIR/venv/lib/python*/site-packages/weasyprint" >/dev/null; then
+                had_reporting=true
+            fi
             warn "Recreating venv at $INSTALL_DIR/venv from scratch"
             # Capture a diagnostic of the broken state before destroying it
             local diag="/tmp/zabbix-mcp-broken-venv-$(date +%Y%m%d_%H%M%S).txt"
@@ -1080,6 +1128,7 @@ install_package() {
     fi
 
     if [[ ! -d "$INSTALL_DIR/venv" ]]; then
+        ensure_venv_module
         spin "Creating virtual environment" "$PYTHON_BIN" -m venv "$INSTALL_DIR/venv"
     fi
 
@@ -1092,6 +1141,8 @@ install_package() {
     if [[ "$INSTALL_REPORTING" == "auto" ]]; then
         if [[ -d "$INSTALL_DIR/venv" ]] && "$INSTALL_DIR/venv/bin/python" -c "import weasyprint" 2>/dev/null; then
             INSTALL_REPORTING=true   # already installed → keep it
+        elif $had_reporting; then
+            INSTALL_REPORTING=true   # was installed in the venv recreated above → keep it
         elif [[ "$COMMAND" == "install" ]]; then
             INSTALL_REPORTING=true   # fresh install → include by default
         else
@@ -2123,11 +2174,13 @@ print(hash_str)
         fi
 
         "$INSTALL_DIR/venv/bin/python" -c "
-import sys
+import json, sys
 config_file = sys.argv[1]
 token_id = sys.argv[2]
 token_hash = sys.argv[3]
-token_name = sys.argv[4]
+# as a TOML basic string: a quote or a backslash typed into the name would
+# otherwise make config.toml unparsable (JSON escapes are TOML escapes)
+token_name = json.dumps(sys.argv[4], ensure_ascii=False)[1:-1]
 from datetime import datetime, timezone
 created = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
@@ -2204,7 +2257,13 @@ with open(config_file, 'w') as f:
     echo
 
     if command -v systemctl &>/dev/null && systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
-        warn "Restart the service to apply: sudo systemctl restart $SERVICE_NAME"
+        # v1.45+: the running server takes the token over, clients stay connected
+        info "Applying the token to the running server..."
+        local rc=0
+        signal_reload || rc=$?
+        if [[ $rc -eq 1 ]]; then
+            warn "Restart the service to apply: sudo systemctl restart $SERVICE_NAME"
+        fi
     fi
 }
 
@@ -2553,6 +2612,83 @@ HOOK
 }
 
 # --------------------------------------------------------------------------- #
+# reload - apply config.toml to the running server (SIGHUP), no restart
+# --------------------------------------------------------------------------- #
+# Ask the running server to read config.toml again and print what it made
+# of it. Returns 0 when applied, 2 when something waits for a restart, 1 when
+# it could not be done. 'systemctl reload' is used on purpose: on a unit
+# without ExecReload (written by an installer before v1.45) it fails without
+# touching the process, where a bare SIGHUP would end a server that has no
+# handler for it.
+signal_reload() {
+    if ! "$INSTALL_DIR/venv/bin/python" -c "import zabbix_mcp.reload" 2>/dev/null; then
+        error "The installed server is older than v1.45 and cannot reload its configuration."
+        error "Update first:  sudo ./deploy/install.sh update   (or restart: sudo systemctl restart $SERVICE_NAME)"
+        return 1
+    fi
+    if ! command -v systemctl >/dev/null 2>&1 || ! systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
+        error "$SERVICE_NAME is not running. Start it: sudo systemctl start $SERVICE_NAME"
+        return 1
+    fi
+    local log_file="$LOG_DIR/server.log"
+    local before=0
+    [[ -f "$log_file" ]] && before=$(grep -c "Configuration reload" "$log_file" 2>/dev/null || true)
+    local since
+    since=$(date '+%Y-%m-%d %H:%M:%S')
+    if ! systemctl reload "$SERVICE_NAME" 2>/dev/null; then
+        error "systemctl reload $SERVICE_NAME failed (a unit file from before v1.45?)."
+        error "Run: sudo ./deploy/install.sh update   (or restart: sudo systemctl restart $SERVICE_NAME)"
+        return 1
+    fi
+    # what the server made of it: one line in its log
+    local line="" i
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        sleep 0.5
+        if [[ -f "$log_file" ]] && [[ "$(grep -c "Configuration reload" "$log_file" 2>/dev/null || true)" -gt "${before:-0}" ]]; then
+            line=$(grep "Configuration reload" "$log_file" | tail -1)
+            break
+        fi
+        if command -v journalctl >/dev/null 2>&1; then
+            line=$(journalctl -u "$SERVICE_NAME" --since "$since" --no-pager 2>/dev/null | grep "Configuration reload" | tail -1 || true)
+            [[ -n "$line" ]] && break
+        fi
+    done
+    if [[ -z "$line" ]]; then
+        warn "The reload was requested; no answer in the log yet. Check: tail $log_file (or journalctl -u $SERVICE_NAME)"
+        return 0
+    fi
+    if [[ "$line" == *"failed"* ]]; then
+        error "${line#*zabbix_mcp.reload: }"
+        return 1
+    fi
+    ok "${line#*zabbix_mcp.reload: }"
+    if [[ "$line" == *"Waiting for a restart"* ]]; then
+        warn "What waits takes effect after: sudo systemctl restart $SERVICE_NAME"
+        return 2
+    fi
+    return 0
+}
+
+do_reload() {
+    echo "=== Zabbix MCP Server - Reload configuration ==="
+    if [[ ! -d "$INSTALL_DIR/venv" ]]; then
+        error "No installation found at $INSTALL_DIR"
+        exit 1
+    fi
+    local check_rc=0
+    validate_config || check_rc=$?
+    if [[ $check_rc -ne 0 ]]; then
+        error "config.toml does not load. Nothing was reloaded; the server keeps the configuration it runs with."
+        exit 1
+    fi
+    local rc=0
+    signal_reload || rc=$?
+    # 2 = applied, with something waiting for a restart: not a failure
+    [[ $rc -eq 1 ]] && exit 1
+    exit 0
+}
+
+# --------------------------------------------------------------------------- #
 # Main — parse arguments
 # --------------------------------------------------------------------------- #
 COMMAND=""
@@ -2577,7 +2713,12 @@ for arg in "$@"; do
         -T|--test-config|test-config)
             COMMAND="test-config"
             ;;
-        install|update|upgrade|uninstall|set-admin-password|generate-token|request-tls)
+        install|update|upgrade|uninstall|set-admin-password|generate-token|request-tls|reload)
+            # after generate-token / request-tls a word is that command's own
+            # argument: a token named "update" is a name, not a command
+            if [[ "$COMMAND" == "generate-token" || "$COMMAND" == "request-tls" ]]; then
+                continue
+            fi
             COMMAND="$arg"
             ;;
         *)
@@ -2638,5 +2779,8 @@ case "$COMMAND" in
         ;;
     request-tls)
         do_request_tls "${ORIGINAL_ARGS[@]:1}"
+        ;;
+    reload)
+        do_reload
         ;;
 esac

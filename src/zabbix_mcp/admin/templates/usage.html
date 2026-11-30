@@ -1,0 +1,172 @@
+{#
+  Zabbix MCP Server
+  Copyright (C) 2026 initMAX s.r.o.
+  Licensed under the GNU Affero General Public License v3.
+  See LICENSE for details.
+#}
+{% extends "base.html" %}
+{% block title %}Usage{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Usage</h1>
+        <p class="page-subtitle">Requests per MCP token and tool: how many, how many failed, how long they took</p>
+    </div>
+    {% if available %}<a href="/usage/export{% if query %}?{{ query }}{% endif %}" class="btn btn-ghost">&#x1F4E5; Export CSV</a>{% endif %}
+</div>
+
+{% if not available %}
+<div class="card"><div class="card-body text-muted">Request statistics are not available in this process.</div></div>
+{% else %}
+
+{% if not enabled %}
+<div class="alert alert-warning" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); color:var(--color-warning);">
+    Request statistics are switched off (<a href="/settings">Settings</a>, "Usage Statistics"). What was counted before is shown; nothing new is counted.
+</div>
+{% elif not persistent %}
+<div class="alert alert-warning" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); color:var(--color-warning);">
+    The statistics cannot be written to <code>{{ directory or 'disk' }}</code>: they are kept in memory and start again at a restart.
+</div>
+{% endif %}
+
+<form method="get" action="/usage" class="filters" id="usage-filters">
+    <select name="period" class="form-select" onchange="this.form.from.value=''; this.form.to.value=''; this.form.submit()">
+        {% for key, label in periods %}
+        <option value="{{ key }}" {% if filters.period == key %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+        {% if filters.period == 'custom' %}<option value="custom" selected>Custom dates</option>{% endif %}
+    </select>
+    <input type="text" name="from" class="form-input flatpickr-date" placeholder="From" value="{{ filters.from }}" onchange="this.form.submit()">
+    <input type="text" name="to" class="form-input flatpickr-date" placeholder="To" value="{{ filters.to }}" onchange="this.form.submit()">
+    <select name="token" class="form-select" onchange="this.form.submit()">
+        <option value="">All tokens</option>
+        {% for cid, label in callers %}
+        <option value="{{ cid }}" {% if filters.token == cid %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+    </select>
+    <select name="tool" class="form-select" onchange="this.form.submit()">
+        <option value="">All tools</option>
+        {% for name in tools %}
+        <option value="{{ name }}" {% if filters.tool == name %}selected{% endif %}>{{ name }}</option>
+        {% endfor %}
+    </select>
+    {% if filters.token or filters.tool or filters.period != '24h' %}<a href="/usage" class="btn btn-ghost btn-sm">Reset</a>{% endif %}
+</form>
+
+{% set t = summary.total %}
+<div class="stat-grid" style="margin-top:16px;">
+    <div class="stat-card"><div class="stat-content">
+        <div class="stat-value" id="usage-total">{{ t.calls }}</div><div class="stat-label">Requests</div>
+        <div class="text-sm text-muted">{{ since }} to {{ until }}</div>
+    </div></div>
+    <div class="stat-card"><div class="stat-content">
+        <div class="stat-value" style="color:var(--color-success);">{{ t.ok }}</div><div class="stat-label">Successful</div>
+    </div></div>
+    <div class="stat-card"><div class="stat-content">
+        <div class="stat-value" {% if t.errors %}style="color:var(--color-danger);"{% endif %}>{{ t.errors }}</div><div class="stat-label">Failed</div>
+        <div class="text-sm text-muted">{{ t.error_pct }} % of the requests</div>
+    </div></div>
+    <div class="stat-card"><div class="stat-content">
+        <div class="stat-value">{{ t.avg_ms }} <span class="text-sm text-muted">ms</span></div><div class="stat-label">Average time</div>
+        <div class="text-sm text-muted">longest {{ t.max_ms }} ms</div>
+    </div></div>
+</div>
+
+<div class="card" style="margin-top:1.5em;">
+    <div class="card-header">
+        <h2 class="card-title">Requests over time <span class="tooltip-icon" tabindex="0" data-tooltip="One bar per {{ 'hour' if summary.hourly else 'day' }} of the period, in the time of this server. The red part of a bar are the requests that failed: the tool answered with an error (a refused argument, a Zabbix error, no permission, a rate limit). {{ 'An hour' if summary.hourly else 'A day' }} without a bar had no request.">&#x1F6C8;</span></h2>
+        <span class="text-sm text-muted">per {{ 'hour' if summary.hourly else 'day' }}{% if peak %}, at most {{ peak }}{% endif %}</span>
+    </div>
+    <div class="card-body">
+        {% if peak %}
+        <div class="usage-chart" style="display:flex; align-items:flex-end; gap:2px; height:140px; border-bottom:1px solid var(--border-color, rgba(128,128,128,0.3));">
+            {% for slot in summary.series %}
+            <div title="{{ slot.label }}: {{ slot.calls }} request(s), {{ slot.errors }} failed, {{ slot.avg_ms }} ms on average" style="flex:1; min-width:2px; height:100%; display:flex; flex-direction:column; justify-content:flex-end;">
+                {% if slot.error_height %}<div style="height:{{ slot.error_height }}%; min-height:2px; background:var(--color-danger);"></div>{% endif %}
+                {% if slot.height - slot.error_height > 0 %}<div style="height:{{ slot.height - slot.error_height }}%; min-height:2px; background:var(--color-primary, #1f65f4);"></div>{% endif %}
+            </div>
+            {% endfor %}
+        </div>
+        <div class="text-sm text-muted" style="display:flex; justify-content:space-between; margin-top:4px;">
+            <span>{{ summary.series[0].label }}</span><span>{{ summary.series[-1].label }}</span>
+        </div>
+        {% else %}
+        <div class="text-muted">No request in this period.</div>
+        {% endif %}
+    </div>
+</div>
+
+<div class="card" style="margin-top:1.5em;">
+    <div class="card-header"><h2 class="card-title">By token <span class="tooltip-icon" tabindex="0" data-tooltip="One row per caller: an MCP token from config.toml (by its name), an OAuth client, or 'no authentication' on a server that requires none. A request is one tool call. Failed: the tool answered with an error. Average and longest are the time the server took to answer, Zabbix included. Click a name to see only its requests.">&#x1F6C8;</span></h2>
+        <span class="text-sm text-muted">a token from config.toml, an OAuth client, or requests without authentication</span></div>
+    <div class="card-body"><div class="table-container">
+        <table class="table" id="usage-by-token">
+            <thead><tr><th>Token</th><th>Requests</th><th>Successful</th><th>Failed</th><th>Average</th><th>Longest</th><th>Last activity</th></tr></thead>
+            <tbody>
+                {% for e in summary.by_caller %}
+                <tr>
+                    <td><a href="/usage?{% if filters.period != 'custom' %}period={{ filters.period }}{% else %}from={{ filters.from }}&to={{ filters.to }}{% endif %}&token={{ e.caller | urlencode }}">{{ e.label }}</a>
+                        {% if e.kind == 'oauth' %}<span class="badge badge-muted">OAuth</span>{% elif e.kind == 'none' %}<span class="badge badge-warning">open</span>{% endif %}</td>
+                    <td>{{ e.calls }}</td><td>{{ e.ok }}</td>
+                    <td>{% if e.errors %}<span style="color:var(--color-danger);">{{ e.errors }}</span> <span class="text-sm text-muted">({{ e.error_pct }} %)</span>{% else %}0{% endif %}</td>
+                    <td>{{ e.avg_ms }} ms</td><td>{{ e.max_ms }} ms</td>
+                    <td class="text-sm text-muted">{{ e.last_text or '-' }}</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="7" class="text-center text-muted" style="padding:16px;">No request in this period</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div></div>
+</div>
+
+<div class="card" style="margin-top:1.5em;">
+    <div class="card-header"><h2 class="card-title">By tool <span class="tooltip-icon" tabindex="0" data-tooltip="One row per tool that was called in the period, busiest first. '(unknown tool)' are calls to a tool name this server does not have. Click a tool to see only its requests.">&#x1F6C8;</span></h2></div>
+    <div class="card-body"><div class="table-container">
+        <table class="table" id="usage-by-tool">
+            <thead><tr><th>Tool</th><th>Requests</th><th>Successful</th><th>Failed</th><th>Average</th><th>Longest</th></tr></thead>
+            <tbody>
+                {% for e in summary.by_tool %}
+                <tr>
+                    <td class="monospace"><a href="/usage?{% if filters.period != 'custom' %}period={{ filters.period }}{% else %}from={{ filters.from }}&to={{ filters.to }}{% endif %}{% if filters.token %}&token={{ filters.token | urlencode }}{% endif %}&tool={{ e.tool | urlencode }}">{{ e.tool }}</a></td>
+                    <td>{{ e.calls }}</td><td>{{ e.ok }}</td>
+                    <td>{% if e.errors %}<span style="color:var(--color-danger);">{{ e.errors }}</span> <span class="text-sm text-muted">({{ e.error_pct }} %)</span>{% else %}0{% endif %}</td>
+                    <td>{{ e.avg_ms }} ms</td><td>{{ e.max_ms }} ms</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="6" class="text-center text-muted" style="padding:16px;">No request in this period</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div></div>
+</div>
+
+<div class="card" style="margin-top:1.5em;">
+    <div class="card-header"><h2 class="card-title">Latest requests <span class="tooltip-icon" tabindex="0" data-tooltip="The last requests one by one, newest first, since the server started (up to 500 are kept, 100 are shown). Which tool, by whom, whether it worked and how long it took. The arguments and the answer of a request are never stored.">&#x1F6C8;</span></h2>
+        <span class="text-sm text-muted">since the server started</span></div>
+    <div class="card-body"><div class="table-container">
+        <table class="table" id="usage-recent">
+            <thead><tr><th>Time</th><th>Token</th><th>Tool</th><th>Result</th><th>Time taken</th></tr></thead>
+            <tbody>
+                {% for r in recent %}
+                <tr>
+                    <td class="text-sm text-muted">{{ r.when }}</td><td>{{ r.label }}</td><td class="monospace">{{ r.tool }}</td>
+                    <td>{% if r.ok %}<span class="badge badge-success">ok</span>{% else %}<span class="badge badge-danger">failed</span>{% endif %}</td>
+                    <td>{{ r.ms }} ms</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="5" class="text-center text-muted" style="padding:16px;">No request since the server started</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div></div>
+</div>
+
+<p class="text-sm text-muted" style="margin-top:12px;">
+    Counted per hour and kept for {{ retention_days }} days{% if persistent %} in <code>{{ directory }}</code>{% endif %}.
+    Only a token's name or id is stored, never its value, and never what a request asked or got.
+    The same numbers as JSON: <code>/api/usage</code>.
+</p>
+{% endif %}
+{% endblock %}

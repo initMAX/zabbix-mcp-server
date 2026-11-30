@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "zabbix-mcp-server"
-version = "1.44"
+version = "1.45"
 description = "Production-quality MCP server for the complete Zabbix API"
 readme = "README.md"
 license = "AGPL-3.0-only"
@@ -39,7 +39,7 @@ dependencies = [
 reporting = ["weasyprint>=62.0"]
 
 [project.scripts]
-zabbix-mcp-server = "zabbix_mcp.cli:main"
+zabbix-mcp-server = "zabbix_mcp.__main__:run"
 
 [project.urls]
 Homepage = "https://github.com/initMAX/zabbix-mcp-server"

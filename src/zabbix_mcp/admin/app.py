@@ -418,7 +418,9 @@ _LIVE_ADMIN_APP: "AdminApp | None" = None
 
 
 def refresh_config_baseline() -> None:
-    """Re-snapshot config.toml as the new 'no restart needed' baseline.
+    """The process has already taken what it just wrote to config.toml
+    (a dynamically registered OAuth client): the file is not "changed
+    outside the portal" and nothing waits for a restart because of it.
 
     No-op when the admin portal is not running. See issue #69.
     """
@@ -441,6 +443,8 @@ class AdminApp:
         client_manager: ClientManager,
         token_store: TokenStore,
         oauth_provider: object | None = None,
+        reloader: object | None = None,
+        health_monitor: object | None = None,
     ) -> None:
         self.config = config
         self.config_path = config_path
@@ -464,19 +468,24 @@ class AdminApp:
         # honored when the direct peer is in this list (_ForwardedMiddleware).
         trusted_cfg = getattr(config.server, "trusted_proxies", None) or []
         self.trusted_proxies = list(trusted_cfg)
-        # the MCP endpoint logs an entry that is not an address or a network
-        self.is_trusted_proxy = trusted_proxy_matcher(self.trusted_proxies, warn=False)
+        # the MCP endpoint logs an entry that is not an address or a network;
+        # a configuration reload puts a new list in (_on_config_applied)
+        from zabbix_mcp.config import LiveProxyMatcher
+        self.is_trusted_proxy = LiveProxyMatcher(self.trusted_proxies, warn=False)
 
-        # Track whether config changed and restart is needed.
-        # Snapshot the serialized TOML at MCP startup so we can later
-        # detect when the operator reverts a change (saves the disk
-        # version back to what is currently running). Without this the
-        # banner stayed sticky forever - reported 2026-04-17 ("I
-        # removed changes that required restart. Why ask me to still
-        # do that").
+        # What a changed config.toml means for the running server: most of it
+        # is applied when it is saved, the rest waits for a restart and is
+        # listed (zabbix_mcp.reload). The server hands its reloader in; one
+        # of our own serves a portal built without a server (tests).
+        if reloader is None:
+            from zabbix_mcp.reload import ConfigReloader
+            reloader = ConfigReloader(config, config_path)
+        self.reloader = reloader
+        self.reloader.on_apply("The admin portal", self._on_config_applied)
+        self.health_monitor = health_monitor
+        # Kept for the views that still set it; the banner goes by
+        # reloader.pending (see _compute_restart_needed).
         self.restart_needed = False
-        self._initial_config_dump: str | None = None
-        self._snapshot_config()
         # Expose the live instance so runtime config writers that do NOT
         # need a restart (OAuth dynamic client registration) can refresh
         # the baseline instead of tripping the drift detector - issue #69.
@@ -513,57 +522,128 @@ class AdminApp:
             logger.debug("Update checker not started: %s", exc)
 
     def _snapshot_config(self) -> None:
-        """Record the current config.toml as the 'nothing pending' baseline.
-
-        Called at startup, and again after a runtime write that the
-        running process has already absorbed (issue #69: dynamic OAuth
-        client registration appends an ``[oauth_clients.<id>]`` section
-        so the client survives the next boot - the provider already
-        holds it in memory, so demanding a restart is a false alarm).
+        """The running process already holds what was just written to
+        config.toml (issue #69: dynamic OAuth client registration appends an
+        ``[oauth_clients.<id>]`` section so the client survives the next
+        boot - the provider has it in memory, so neither a restart nor an
+        "apply" is owed for it).
         """
         try:
-            from zabbix_mcp.admin.config_writer import (
-                load_config_document, TOMLKIT_AVAILABLE,
-            )
-            if not TOMLKIT_AVAILABLE:
-                return
-            import tomlkit as _tomlkit
-            self._initial_config_dump = _tomlkit.dumps(
-                load_config_document(self.config_path))
-            self.restart_needed = False
+            # not while the file holds edits made by hand that were never applied:
+            # marking it "applied" would hide them, and the next save would then
+            # apply them on the quiet
+            if not self.reloader.outside_pending:
+                self.reloader.mark_applied()
         except Exception:
-            # Never let snapshotting break startup or a registration.
+            # Never let this break startup or a registration.
             pass
 
     def _compute_restart_needed(self) -> bool:
-        """Check if the on-disk config differs from the running snapshot.
+        """Whether a saved setting waits for a restart.
 
-        Compares the file's *content* on every call. An earlier version
-        short-circuited on ``st_mtime`` equality to save the parse, which
-        opened a real gap (#80): on ext4 mtime moves in scheduler ticks,
-        so an edit landing in the same tick as the snapshot - the window
-        right after a start - was never noticed, and the tests only ever
-        saw it as flakiness on Linux. config.toml is a few kilobytes;
-        reading and dumping it per page render is not worth a cache that
-        depends on filesystem timestamp granularity.
-
-        Returns the bool that base.html uses for the "Restart needed"
-        banner. When the operator reverts a change and the disk version
-        equals the running snapshot, the banner clears on its own.
+        Since v1.45 a change is applied when it is saved, and only the
+        settings that cannot be changed in a running process (the listen
+        address and port, the tool catalog, ...) wait. Which ones wait is
+        compared against what the server started with, so putting the old
+        value back clears the banner without a restart (reported
+        2026-04-17: "I removed changes that required restart. Why ask me
+        to still do that").
         """
-        if self._initial_config_dump is None:
-            # Could not snapshot at startup (e.g. tomlkit missing) - the
-            # explicit flag set by the save handlers is all we have.
-            return self.restart_needed
+        return bool(self.reloader.pending)
+
+    def config_state(self) -> dict:
+        """What the header, the banners and the dashboard say about the configuration."""
+        r = self.reloader
         try:
-            from zabbix_mcp.admin.config_writer import load_config_document
-            import tomlkit as _tomlkit
-            current = _tomlkit.dumps(load_config_document(self.config_path))
+            file_changed = r.file_changed()
+            file_error = r.file_broken()
         except Exception:
-            return self.restart_needed
-        differs = current != self._initial_config_dump
-        self.restart_needed = differs
-        return differs
+            file_changed, file_error = False, ""
+        last = r.last
+        return {
+            "pending": list(r.pending),
+            "file_changed": file_changed and not file_error,
+            "file_error": file_error,
+            "last_at": datetime.fromtimestamp(last.at).strftime("%Y-%m-%d %H:%M:%S") if last else "",
+            "last_source": (last.source if last else ""),
+            "last_user": (last.user if last else ""),
+            "last_ok": (last.ok if last else True),
+            "last_summary": (last.summary() if last else ""),
+        }
+
+    def apply_config(self, user: str = "", source: str = "portal", ip: str = ""):
+        """Take config.toml as it is now into the running server.
+
+        Every view that writes the file calls this afterwards. Returns the
+        ``ReloadResult``; ``saved_message`` turns it into what the operator reads.
+        """
+        result = self.reloader.apply(source=source, user=user)
+        if source != "portal" or not result.ok:
+            try:
+                from zabbix_mcp.admin.audit_writer import write_audit
+                write_audit(
+                    "config_reload", user=user, target_type="config",
+                    details={"ok": result.ok, "source": source, "summary": result.summary()[:400]}, ip=ip)
+            except Exception:
+                logger.debug("Could not audit the configuration reload", exc_info=True)
+        return result
+
+    def saved_message(self, text: str, user: str = "", ip: str = "") -> tuple[str, str]:
+        """Apply the file just saved and say what became of it: (message, flash type).
+
+        *text* is what was done ("Server 'x' added."). Appended: nothing when
+        it is all in effect, what waits for a restart, or why it was not applied.
+        """
+        r = self.reloader
+        if r.outside_pending:
+            # the save itself is on disk, but the file also holds edits made by hand
+            # that nobody asked to apply: nothing is applied until "Apply now"
+            return (f"{text} config.toml also holds changes made outside the portal that were "
+                    "never applied, so this save waits with them (a token change is in effect). "
+                    "\"Apply now\" at the top of the page applies all of it."), "warning"
+        if r.last is not None and r.last.source == "save" and not r.file_changed():
+            # the server applied this save when the file was written (config_writer's
+            # listener); its result is the one to report, a second apply would find nothing
+            result = r.last
+            if not result.ok:
+                self.apply_config(user=user, ip=ip)      # for the audit entry of the failure
+        else:
+            result = self.apply_config(user=user, ip=ip)
+        if not result.ok:
+            message, kind = f"{text} Saved, but not applied: {result.error}", "warning"
+        elif result.pending:
+            waiting = ", ".join(c.label for c in result.pending)
+            message, kind = f"{text} Waiting for a restart: {waiting}.", "warning"
+        else:
+            message, kind = f"{text} In effect now, no restart needed.", "success"
+        if result.ok and result.warnings:
+            message, kind = message + " " + " ".join(result.warnings), "warning"
+        # render() drops a flash cookie longer than 500 characters
+        return (message if len(message) <= 480 else message[:477] + "..."), kind
+
+    def _on_config_applied(self, result: object, info: dict) -> None:
+        """The portal's own part of a configuration reload."""
+        changed = info.get("changed", set())
+        if "server.trusted_proxies" in changed:
+            self.trusted_proxies = list(self.config.server.trusted_proxies or [])
+            self.is_trusted_proxy.update(self.trusted_proxies)
+        if "admin.update_check_enabled" in changed:
+            try:
+                from zabbix_mcp.admin.update_check import get_checker
+                enabled = bool(((info.get("raw") or {}).get("admin") or {}).get("update_check_enabled", True))
+                get_checker().start(enabled=enabled)
+            except Exception:
+                logger.debug("Update checker not switched", exc_info=True)
+        if getattr(result, "source", "") == "SIGHUP":
+            # A reload by signal (systemctl reload, install.sh reload). One asked
+            # for in the portal is audited by apply_config, with the user and the
+            # address; a save in the portal has an audit entry of its own.
+            try:
+                from zabbix_mcp.admin.audit_writer import write_audit
+                write_audit("config_reload", user=getattr(result, "user", "") or "", target_type="config",
+                            details={"ok": True, "source": result.source, "summary": result.summary()[:400]})
+            except Exception:
+                logger.debug("Could not audit the configuration reload", exc_info=True)
 
     def _build_app(self) -> Starlette:
         from zabbix_mcp.admin.views.dashboard import dashboard
@@ -575,6 +655,7 @@ class AdminApp:
         from zabbix_mcp.admin.views.uploads import upload_logo, upload_tls_cert, upload_tls_key
         from zabbix_mcp.admin.views.audit import audit_view, audit_export
         from zabbix_mcp.admin.views.wizard import wizard_view
+        from zabbix_mcp.admin.views.usage import usage_api, usage_export, usage_view
         from zabbix_mcp.admin.views.oauth_clients import (
             oauth_clients_list, oauth_client_detail, oauth_client_revoke,
             oauth_client_scope_update, oauth_client_settings_update, oauth_enable,
@@ -585,6 +666,11 @@ class AdminApp:
             Route("/api/mcp-status", self._mcp_status, methods=["GET"]),
             Route("/api/server-status", self._server_status, methods=["GET"]),
             Route("/api/check-updates", self._check_updates, methods=["POST"]),
+            Route("/api/health", self._health_api, methods=["GET"]),
+            Route("/usage", usage_view, methods=["GET"]),
+            Route("/usage/export", usage_export, methods=["GET"]),
+            Route("/api/usage", usage_api, methods=["GET"]),
+            Route("/config/reload", self._config_reload, methods=["POST"]),
             Route("/login", self._login, methods=["GET", "POST"]),
             Route("/logout", self._logout, methods=["POST"]),
             Route("/", dashboard),
@@ -675,6 +761,7 @@ class AdminApp:
             "flash_type": "info",
             "year": datetime.now().year,
             "restart_needed": self._compute_restart_needed(),
+            "config_state": self.config_state(),
         }
         try:
             from zabbix_mcp.admin.update_check import get_checker
@@ -762,6 +849,33 @@ class AdminApp:
             return None
         return session
 
+    async def _config_reload(self, request: Request) -> Response:
+        """Apply config.toml as it is on disk (it was edited outside the portal)."""
+        session = self.require_auth(request)
+        if not session or session.role != "admin":
+            return RedirectResponse("/", status_code=303)
+        client_ip = request.client.host if request.client else ""
+        import asyncio
+        result = await asyncio.to_thread(self.apply_config, session.user, "portal: reload", client_ip)
+        back = request.headers.get("referer") or "/"
+        from urllib.parse import urlsplit
+        back = urlsplit(back).path or "/"
+        if not result.ok:
+            return self.flash_redirect(back, "Not applied. " + result.summary()[:440], "danger")
+        text = "Configuration reloaded. " + result.summary()
+        return self.flash_redirect(back, text if len(text) <= 480 else text[:477] + "...",
+                                   "warning" if result.pending or result.warnings else "success")
+
+    async def _health_api(self, request: Request) -> Response:
+        """Health of the Zabbix servers for the dashboard (everything the monitor knows)."""
+        session = self._get_session(request)
+        if not session:
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if self.health_monitor is None:
+            return JSONResponse({"health": "unknown", "zabbix_servers": {}})
+        import asyncio
+        return JSONResponse(await asyncio.to_thread(self.health_monitor.report))
+
     async def _admin_health(self, request: Request) -> Response:
         """Health check endpoint — no auth required."""
         return JSONResponse({"status": "ok", "portal": "admin", "version": __version__})
@@ -813,16 +927,40 @@ class AdminApp:
 
         import asyncio
         results = {}
-        for name in self.client_manager.server_names:
-            try:
-                result = await asyncio.to_thread(self.client_manager.check_connection, name)
-                version = self.client_manager.get_version(name)
-                if result.get("token_ok"):
-                    results[name] = {"status": "online", "version": version}
+        monitor = self.health_monitor
+        if monitor is not None:
+            # What the health monitor already knows (zabbix_mcp.health): no
+            # new connection per page load. A server it has not seen yet
+            # (just added) is checked now.
+            def _known() -> list:
+                from zabbix_mcp.health import UNKNOWN
+                return [h if h.status != UNKNOWN else monitor.check(h.name) for h in monitor.servers()]
+            from zabbix_mcp.health import AUTH_FAILED, OK, _REASON_TEXT
+            for h in await asyncio.to_thread(_known):
+                if h.status == OK:
+                    results[h.name] = {"status": "online", "version": h.version}
+                elif h.status == AUTH_FAILED:
+                    results[h.name] = {
+                        "status": "token_error", "version": h.version,
+                        "error": "API online but authentication failed ("
+                                 + (_REASON_TEXT.get(h.reason) or "invalid token or credentials") + ")"}
                 else:
-                    results[name] = {"status": "token_error", "version": version, "error": "API online but authentication failed (invalid token or credentials)"}
-            except Exception as e:
-                results[name] = {"status": "error", "error": str(e)[:100]}
+                    text = _REASON_TEXT.get(h.reason, "")
+                    results[h.name] = {"status": "error",
+                                       "error": (f"{text}: {h.error}" if text else h.error)[:160]}
+                if h.status == OK and h.warnings():
+                    results[h.name]["warning"] = "; ".join(h.warnings())
+        else:
+            for name in self.client_manager.server_names:
+                try:
+                    result = await asyncio.to_thread(self.client_manager.check_connection, name)
+                    version = self.client_manager.get_version(name)
+                    if result.get("token_ok"):
+                        results[name] = {"status": "online", "version": version}
+                    else:
+                        results[name] = {"status": "token_error", "version": version, "error": "API online but authentication failed (invalid token or credentials)"}
+                except Exception as e:
+                    results[name] = {"status": "error", "error": str(e)[:100]}
         # Sections skipped at config load: report the validation error
         # instead of leaving the dashboard to guess "not configured".
         # A restart cannot load these - the config has to be fixed

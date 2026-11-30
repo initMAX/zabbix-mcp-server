@@ -34,15 +34,19 @@ from zabbix_mcp.admin.config_writer import (
 logger = logging.getLogger("zabbix_mcp.admin")
 
 # Settings that require a server restart to take effect
-RESTART_REQUIRED = {"host", "port", "transport", "tls_cert_file", "tls_key_file", "log_file",
-                    "register_write_tools", "strip_write_params", "validate_get_params",
-                    "schema_constraints", "reject_unknown_arguments", "require_auth"}
+# Fields that wait for a restart; every other setting is applied when it is
+# saved. One source for the server and the portal: zabbix_mcp.reload.SETTINGS.
+from zabbix_mcp.reload import MIXED as _MIXED, RESTART as _RESTART, SETTINGS as _SETTINGS
+
+#: the [server] settings that wait (the other sections: _restart_marks)
+RESTART_REQUIRED = {key.split(".", 1)[1] for key, (mode, _l, _w) in _SETTINGS.items()
+                    if mode == _RESTART and key.startswith("server.")}
 
 # List fields — split comma-separated into TOML arrays
 LIST_KEYS = {"cors_origins", "allowed_hosts", "allowed_origins", "additional_hosts", "allowed_import_dirs", "tools", "disabled_tools", "allowed_recipients"}
 
 # Boolean fields — checkbox present = True, absent = False
-BOOL_KEYS = {"compact_output", "enabled", "update_check_enabled", "use_starttls",
+BOOL_KEYS = {"compact_output", "enabled", "update_check_enabled", "use_starttls", "usage_stats",
              "use_ssl", "download_urls", "register_write_tools", "strip_write_params",
              "validate_get_params", "schema_constraints", "reject_unknown_arguments", "verify_tls", "require_auth"}
 
@@ -50,7 +54,9 @@ BOOL_KEYS = {"compact_output", "enabled", "update_check_enabled", "use_starttls"
 SECTION_CONFIG = {
     "server": {
         "toml_section": "server",
-        "allowed_keys": {"host", "port", "transport", "log_level", "log_file", "compact_output", "response_max_chars", "public_url", "timezone"},
+        "allowed_keys": {"host", "port", "transport", "log_level", "log_file", "compact_output", "response_max_chars", "public_url", "timezone",
+                         "health_check_interval", "health_check_timeout",
+                         "usage_stats", "usage_retention_days"},
         "min_role": "admin",
     },
     "tls_access": {
@@ -108,6 +114,21 @@ SECTION_CONFIG = {
         "min_role": "admin",
     },
 }
+
+def _restart_marks() -> dict[str, dict[str, dict[str, str]]]:
+    """Per settings form: which fields wait for a restart and why.
+
+    ``{"server": {"port": {"mode": "restart", "why": "..."}}, ...}``; a field
+    that is not listed is applied when it is saved.
+    """
+    marks: dict[str, dict[str, dict[str, str]]] = {}
+    for ui_section, cfg in SECTION_CONFIG.items():
+        for key in cfg["allowed_keys"]:
+            entry = _SETTINGS.get(f"{cfg['toml_section']}.{key}")
+            if entry and entry[0] in (_RESTART, _MIXED):
+                marks.setdefault(ui_section, {})[key] = {"mode": entry[0], "why": entry[2]}
+    return marks
+
 
 # Keys that must not be cleared when the submitted value is empty.
 # The settings UI sends "" for api_key when the operator does not want
@@ -224,6 +245,9 @@ INT_BOUNDS = {
     "port":             (1, 65535),
     "rate_limit":       (0, 100000),
     "response_max_chars": (5000, 1_000_000),   # the loader refuses less than 5000
+    "health_check_interval": (0, 86400),       # 0 = off; the loader refuses 1 to 9
+    "health_check_timeout": (1, 120),
+    "usage_retention_days": (1, 3650),
     "timeout":          (5, 600),
     "max_tokens":       (256, 200_000),
     "smtp_port":        (1, 65535),
@@ -321,6 +345,7 @@ async def settings_view(request: Request) -> Response:
         "settings": settings,
         "tool_data": _TOOL_DATA,
         "restart_required_fields": RESTART_REQUIRED,
+        "restart_marks": _restart_marks(),
         "has_legacy_token": has_legacy_token,
         "can_edit": session.role in ("admin", "operator"),
         "config_mtime": _config_mtime(admin_app.config_path),
@@ -574,19 +599,16 @@ async def settings_update(request: Request) -> Response:
                     "danger",
                 )
 
+        if not needs_restart:
+            # nothing differs from the file: not written, so nothing is "saved" or applied
+            return admin_app.flash_redirect("/settings", "Settings saved. Nothing was changed.")
         save_config_document(admin_app.config_path, doc)
         logger.info("Settings [%s] updated by %s", section, session.user)
         from zabbix_mcp.admin.audit_writer import write_audit
         client_ip = request.client.host if request.client else ""
         write_audit("settings_update", user=session.user, target_type="settings", target_id=section, ip=client_ip)
 
-        if needs_restart:
-            admin_app.restart_needed = True
-
-        msg = "Settings saved."
-        if needs_restart:
-            msg += " Restart required to apply changes."
-        return admin_app.flash_redirect("/settings", msg)
+        return admin_app.flash_redirect("/settings", *admin_app.saved_message("Settings saved.", session.user))
 
     except Exception as e:
         logger.error("Failed to update settings: %s", e)

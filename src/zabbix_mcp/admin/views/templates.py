@@ -742,8 +742,7 @@ async def template_delete(request: Request) -> Response:
             logger.info("Report template '%s' deleted by %s", template_id, session.user)
             from zabbix_mcp.admin.audit_writer import write_audit
             write_audit("template_delete", user=session.user, target_type="template", target_id=template_id, ip=request.client.host if request.client else "")
-            admin_app.restart_needed = True
-            return admin_app.flash_redirect("/templates", f"Template '{template_id}' deleted. Restart required.")
+            return admin_app.flash_redirect("/templates", *admin_app.saved_message(f"Template '{template_id}' deleted.", session.user))
         except Exception as e:
             logger.error("Failed to delete template: %s", e)
             return admin_app.flash_redirect("/templates", f"Failed to delete template: {e}", "danger")
@@ -814,12 +813,11 @@ async def template_bulk_delete(request: Request) -> Response:
             else:
                 missing.append(tid)
         save_config_document(admin_app.config_path, doc)
-        admin_app.restart_needed = True
-        msg = f"Deleted {len(deleted)} template(s). Restart required."
+        msg = f"Deleted {len(deleted)} template(s)."
         if missing:
             msg += f" Skipped (not found / failed): {', '.join(missing)}."
         logger.info("Bulk-deleted %d template(s) by %s: %s", len(deleted), session.user, deleted)
-        return admin_app.flash_redirect("/templates", msg)
+        return admin_app.flash_redirect("/templates", *admin_app.saved_message(msg, session.user))
     except Exception as e:
         logger.error("Bulk-delete templates failed: %s", e)
         return admin_app.flash_redirect("/templates", f"Bulk-delete failed: {e}", "danger")

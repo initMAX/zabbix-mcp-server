@@ -59,6 +59,8 @@
                 <span class="nav-icon">&#x1F4C4;</span> Report Templates</a></li>
             <li><a href="/settings" class="nav-item {% if active == 'settings' %}active{% endif %}">
                 <span class="nav-icon">&#x2699;&#xFE0F;</span> Settings</a></li>
+            <li><a href="/usage" class="nav-item {% if active == 'usage' %}active{% endif %}">
+                <span class="nav-icon">&#x1F4C8;</span> Usage</a></li>
             <li><a href="/audit" class="nav-item {% if active == 'audit' %}active{% endif %}">
                 <span class="nav-icon">&#x1F4CB;</span> Audit Log</a></li>
         </ul>
@@ -76,7 +78,12 @@
             <span class="text-sm text-muted">MCP available at</span>
             <code class="monospace" style="font-size: 0.85rem; margin-left: 6px;">{{ server_name }}</code>
             {% if restart_needed %}
-            <span class="restart-badge" style="cursor:pointer;" onclick="triggerRestart()" title="Click to restart MCP server">&#x26A0;&#xFE0F; Restart needed</span>
+            <span class="restart-badge" style="cursor:pointer;" onclick="triggerRestart()" title="Waiting for a restart: {% for c in config_state.pending %}{{ c.label }}{% if not loop.last %}, {% endif %}{% endfor %}. Click to restart the MCP server.">&#x26A0;&#xFE0F; Restart needed</span>
+            {% endif %}
+            {% if config_state and config_state.file_error %}
+            <a href="/" class="restart-badge" style="text-decoration:none;" title="{{ config_state.file_error }}">&#x26A0;&#xFE0F; config.toml does not load</a>
+            {% elif config_state and config_state.file_changed %}
+            <span class="restart-badge" style="cursor:pointer;" onclick="applyConfig()" title="config.toml was changed outside the portal. Click to apply it to the running server.">&#x21BB; Apply config.toml</span>
             {% endif %}
             {% if update_info and update_info.available %}
             <a href="{{ update_info.release_url | default('https://github.com/initMAX/zabbix-mcp-server/releases/latest', true) }}"
@@ -112,9 +119,27 @@
         </div>
         {% endif %}
 
+        {% if config_state and config_state.file_error %}
+        <div class="alert alert-warning config-error-banner" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(239,68,68,0.1); border:1px solid var(--color-danger); color:var(--color-danger);">
+            &#x26A0;&#xFE0F; <strong>config.toml on disk does not load.</strong> The server keeps running with the configuration it has;
+            a restart would fail. Fix the file: {{ config_state.file_error }}
+        </div>
+        {% elif config_state and config_state.file_changed %}
+        <div class="alert alert-warning config-changed-banner" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); color:var(--color-warning); display:flex; align-items:center; justify-content:space-between; gap:12px;">
+            <span>&#x21BB; config.toml was changed outside the portal and is not applied yet. The server runs with the configuration it had.</span>
+            {% if current_user_role == 'admin' %}
+            <button type="button" class="btn btn-warning btn-sm" onclick="applyConfig()" style="white-space:nowrap;">Apply now</button>
+            {% endif %}
+        </div>
+        {% endif %}
+
         {% if restart_needed %}
         <div class="alert alert-warning restart-banner" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); color:var(--color-warning); display:flex; align-items:center; justify-content:space-between; gap:12px;">
-            <span>&#x26A0;&#xFE0F; Configuration changes are pending. The MCP server must be restarted for them to take effect.</span>
+            <span>&#x26A0;&#xFE0F; Saved, and waiting for a restart of the MCP server (everything else is already in effect):
+                {% for c in config_state.pending %}<strong>{{ c.label }}</strong>{% if c.old or c.new %} ({{ c.old }} &rarr; {{ c.new }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.
+                {% set _whys = config_state.pending | map(attribute='why') | select | unique | list %}
+                {% if _whys %}<span class="text-sm" style="display:block; margin-top:4px; opacity:0.85;">Why: {{ _whys | join('; ') }}.</span>{% endif %}
+            </span>
             {% if current_user_role == 'admin' %}
             <button type="button" class="btn btn-warning btn-sm" onclick="triggerRestart()" style="white-space:nowrap;">Restart now</button>
             {% endif %}
@@ -579,6 +604,20 @@
     }
 
     function triggerRestart() { confirmRestart(); }
+    // config.toml was edited outside the portal: take it over without a restart
+    function applyConfig() {
+        var csrf = document.querySelector('meta[name="csrf-token"]');
+        var form = document.createElement('form');
+        form.method = 'post';
+        form.action = '/config/reload';
+        var field = document.createElement('input');
+        field.type = 'hidden';
+        field.name = 'csrf_token';
+        field.value = csrf ? csrf.content : '';
+        form.appendChild(field);
+        document.body.appendChild(form);
+        form.submit();
+    }
     function confirmRestart() {
         showConfirm('Restart MCP Server', 'The MCP server will be restarted. Active connections will be interrupted.', 'Restart Now', 'btn-warning', function() {
             showProgress('Restarting...', 'Sending restart signal...');

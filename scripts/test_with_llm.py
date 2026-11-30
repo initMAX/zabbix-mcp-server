@@ -37,7 +37,28 @@ from typing import Any
 from openai import OpenAI
 
 from mcp import ClientSession
-from mcp.client.streamable_http import streamablehttp_client
+
+try:        # MCP SDK 2.x
+    from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+except ImportError:      # SDK 1.x
+    create_mcp_http_client = None
+    from mcp.client.streamable_http import streamablehttp_client
+
+
+def _connect(url: str, headers: dict):
+    """An async context manager yielding (read, write) for *url*, on either SDK."""
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def _session():
+        if create_mcp_http_client is not None:
+            async with create_mcp_http_client(headers=headers) as http:
+                async with streamable_http_client(url, http_client=http) as streams:
+                    yield streams[0], streams[1]
+        else:
+            async with streamablehttp_client(url, headers=headers) as (r, w, _):
+                yield r, w
+    return _session()
 
 
 REFUSAL_PATTERNS = [
@@ -197,7 +218,8 @@ class ScenarioResult:
 
 def mcp_tool_to_openai(tool) -> dict[str, Any]:
     """Map mcp.types.Tool -> OpenAI ``tools`` array entry."""
-    schema = tool.inputSchema or {"type": "object", "properties": {}}
+    schema = (getattr(tool, "input_schema", None) or getattr(tool, "inputSchema", None)
+              or {"type": "object", "properties": {}})
     # OpenAI requires properties to be a dict (even if empty) and disallows
     # certain top-level fields the MCP schema includes (e.g. $defs, allOf).
     schema = {**schema, "additionalProperties": False} if schema.get("type") == "object" else schema
@@ -302,7 +324,7 @@ async def run_scenario(
                 res.tool_errors.append(f"{name}: timeout")
             else:
                 tool_text = tool_result.content[0].text if tool_result.content else ""
-                if tool_result.isError:
+                if getattr(tool_result, "is_error", getattr(tool_result, "isError", False)):
                     res.tool_errors.append(f"{name}: {tool_text[:120]}")
 
             messages.append({
@@ -337,25 +359,27 @@ async def run_scenario(
 
 async def main_async(args: argparse.Namespace) -> int:
     # Load OpenAI key from config.toml [admin.ai].api_key unless overridden.
-    api_key = args.openai_key
+    import os
+    api_key = args.openai_key or os.environ.get("OPENAI_API_KEY")
     if not api_key:
         import tomllib
         with open(args.config, "rb") as f:
             cfg = tomllib.load(f)
         api_key = cfg.get("admin", {}).get("ai", {}).get("api_key")
     if not api_key:
-        print("ERROR: no OpenAI API key. Pass --openai-key or set [admin.ai].api_key in config.")
+        print("ERROR: no OpenAI API key. Set OPENAI_API_KEY, pass --openai-key or set [admin.ai].api_key in config.")
         return 2
 
     openai_client = OpenAI(api_key=api_key)
 
     headers = {"Authorization": f"Bearer {args.token}"}
     print(f"=== Connecting to {args.url} (Zabbix server: {args.server}) ===")
-    async with streamablehttp_client(args.url, headers=headers) as (r, w, _):
+    async with _connect(args.url, headers) as (r, w):
         async with ClientSession(r, w) as s:
             init = await s.initialize()
             tools = (await s.list_tools()).tools
-            print(f"  protocol={init.protocolVersion}  tools={len(tools)}")
+            protocol = getattr(init, "protocol_version", None) or getattr(init, "protocolVersion", "?")
+            print(f"  protocol={protocol}  tools={len(tools)}")
 
             openai_tools_by_name = {t.name: mcp_tool_to_openai(t) for t in tools}
 

@@ -217,7 +217,12 @@ verify_ssl = false
         h = self._session(operator["access_token"])
         reply = self._read_resource(h, "zabbix://placeholder/hosts")
         err = json.dumps(reply)
-        self.assertIn("scope does not include 'host'", err)
+        self.assertIn('"error"', err, "the resource is refused")
+        # The reason reaches the client with MCP SDK 2.1 and later; 2.0.0, the
+        # oldest release supported, answers every failed resource read with
+        # "Error reading resource <uri>" and keeps the message to itself.
+        if "Error reading resource" not in err:
+            self.assertIn("scope does not include 'host'", err)
         # With monitoring the guard passes and the placeholder answers
         # with a connection error instead.
         _, operator2 = self._tokens_for("operator", scopes=("monitoring",))

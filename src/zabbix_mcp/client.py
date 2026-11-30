@@ -333,16 +333,27 @@ class ClientManager:
         with self._lock:
             client = self._clients.get(name)
             if client is None:
-                client = self._connect(name)
+                client = self._connect_current(name)
                 self._clients[name] = client
             return client
+
+    def _connect_current(self, name: str) -> ZabbixAPI:
+        """``_connect`` to the entry as it is configured when the connection
+        is there. A configuration reload may replace the entry while a slow
+        connect to the old one is under way; that connection is dropped and
+        one to the new definition is made."""
+        definition = self._config.zabbix_servers.get(name)
+        client = self._connect(name)
+        if self._config.zabbix_servers.get(name) != definition:
+            client = self._connect(name)
+        return client
 
     def _reconnect(self, name: str) -> ZabbixAPI:
         """Force reconnect to a server."""
         logger.warning("Reconnecting to Zabbix server '%s'", name)
         with self._lock:
             self._clients.pop(name, None)
-            client = self._connect(name)
+            client = self._connect_current(name)
             self._clients[name] = client
             # A reconnect sees the server as it is NOW - most visibly a
             # Zabbix upgrade behind the same URL. Refresh the cached
@@ -353,6 +364,39 @@ class ClientManager:
             self._versions[name] = str(client.api_version())
             self._zabbix_zones.pop(name, None)
             return client
+
+    def forget(self, names: list[str]) -> None:
+        """Drop the connection and what was learned about *names*: the entry
+        changed or was removed in a configuration reload. The next call
+        connects with the definition that is configured now. A session
+        opened with a password (legacy_auth) is logged out, a token needs none.
+
+        Without the lock: a connect to a server that does not answer holds it
+        for its whole timeout (up to 300 s), and a save in the portal must not
+        wait for that. The pops are single dictionary operations; a connect
+        that finishes later notices the entry changed (``_connect_current``).
+        The logout is a request of its own and runs in the background."""
+        sessions = []
+        for name in names:
+            client = self._clients.pop(name, None)
+            self._versions.pop(name, None)
+            self._zabbix_zones.pop(name, None)
+            if client is not None and getattr(client, "_ZabbixAPI__use_token", True) is False:
+                sessions.append(client)
+
+        def _logout() -> None:
+            for client in sessions:
+                try:
+                    client.logout()
+                except Exception:  # noqa: BLE001 - the server may be gone
+                    pass
+        if sessions:
+            threading.Thread(target=_logout, name="zabbix-mcp-logout", daemon=True).start()
+
+    def set_rate_limit(self, max_calls: int) -> None:
+        """[server].rate_limit after a configuration reload; the counts of the
+        running minute are kept."""
+        self._rate_limiter._max_calls = int(max_calls)
 
     def get_zabbix_timezone(self, server: str) -> str:
         """Zone Zabbix reports for *server*: the API user's own ``timezone``
@@ -450,10 +494,15 @@ class ClientManager:
             for name in self.server_names:
                 if name in self._versions:
                     continue
+                definition = self._config.zabbix_servers.get(name)
                 try:
                     client = self._connect(name)
                 except Exception as e:  # noqa: BLE001 - startup warm-up, never fatal
                     logger.info("Version of '%s' not known yet: %s", name, e)
+                    continue
+                if self._config.zabbix_servers.get(name) != definition:
+                    # the entry changed or went while this connect was under way (a
+                    # configuration reload): the connection is to what is no longer configured
                     continue
                 with self._lock:
                     self._clients.setdefault(name, client)

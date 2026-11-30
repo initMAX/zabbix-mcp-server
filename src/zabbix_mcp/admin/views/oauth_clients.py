@@ -519,11 +519,13 @@ async def oauth_enable(request: Request) -> Response:
     # The provider boots from config at startup, so the change only
     # takes effect after the operator restarts the service. Surface
     # that explicitly instead of pretending it just works.
-    admin_app.restart_needed = True
+    admin_app.apply_config(user=session.user)
     return admin_app.flash_redirect(
         "/oauth-clients",
-        f"OAuth enabled. Restart the server to activate: sudo systemctl restart zabbix-mcp-server (or click the 'Restart needed' badge in the header).",
-        flash_type="success",
+        "OAuth is switched on in config.toml. Its endpoints are built when the server starts: "
+        "restart to activate it (the 'Restart needed' badge in the header, or "
+        "sudo systemctl restart zabbix-mcp-server).",
+        flash_type="warning",
     )
 
 

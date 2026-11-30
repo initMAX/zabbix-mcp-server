@@ -31,6 +31,58 @@ from zabbix_mcp.server import run_server
 logger = logging.getLogger("zabbix_mcp")
 
 
+def configure_logging(level: str, log_file: str | None) -> None:
+    """Point the server's loggers at *log_file* (stderr without one) at *level*.
+
+    Called at start and again when a configuration reload changes the level
+    or the file. The handlers that were in use are closed after the new ones
+    are in place, so no line is lost in between.
+    """
+    log_level = getattr(logging, str(level).upper(), logging.INFO)
+    log_format = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+    formatter = logging.Formatter(log_format)
+
+    # Build handler list: when log_file is set, write ONLY to file (not stderr).
+    # When log_file is not set, write to stderr (goes to journal under systemd).
+    handlers: list[logging.Handler] = []
+    if log_file:
+        log_path = Path(log_file)
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            handlers.append(logging.FileHandler(log_path))
+        except OSError as e:
+            handlers.append(logging.StreamHandler(sys.stderr))
+            print(
+                f"WARNING: Cannot write to {log_path} ({e.strerror or e}), "
+                f"falling back to stderr. "
+                f"Fix: sudo chown zabbix-mcp:zabbix-mcp {log_path}",
+                file=sys.stderr,
+            )
+    else:
+        handlers.append(logging.StreamHandler(sys.stderr))
+
+    for h in handlers:
+        h.setFormatter(formatter)
+
+    # Configure app logger - no propagation to root to prevent duplicates
+    old: list[logging.Handler] = []
+    for logger_name in ("zabbix_mcp", "mcp"):
+        named_logger = logging.getLogger(logger_name)
+        named_logger.setLevel(log_level)
+        old.extend(named_logger.handlers)
+        named_logger.handlers = list(handlers)
+        named_logger.propagate = False
+    for h in old:
+        if h not in handlers:
+            try:
+                h.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    # Silence root logger to prevent any stray duplicates
+    logging.root.handlers.clear()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="zabbix-mcp-server",
@@ -68,6 +120,12 @@ def main() -> None:
 
     args = parser.parse_args()
 
+    # SIGHUP is caught from here on (and from the very start of the program
+    # through __main__): it reloads the configuration once the server is up.
+    from zabbix_mcp import _signals
+    if not args.check_config:
+        _signals.hold()
+
     try:
         config = load_config(args.config)
         # Store config path for admin portal and config writer
@@ -91,43 +149,7 @@ def main() -> None:
         print(f"OK: {args.config} is valid")
         sys.exit(0)
 
-    log_level = getattr(logging, config.server.log_level.upper(), logging.INFO)
-    log_format = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
-    formatter = logging.Formatter(log_format)
-
-    # Build handler list: when log_file is set, write ONLY to file (not stderr).
-    # When log_file is not set, write to stderr (goes to journal under systemd).
-    handlers: list[logging.Handler] = []
-    if config.server.log_file:
-        log_path = Path(config.server.log_file)
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            handlers.append(logging.FileHandler(log_path))
-        except PermissionError:
-            handlers.append(logging.StreamHandler(sys.stderr))
-            print(
-                f"WARNING: Cannot write to {log_path} (permission denied), "
-                f"falling back to stderr. "
-                f"Fix: sudo chown zabbix-mcp:zabbix-mcp {log_path}",
-                file=sys.stderr,
-            )
-    else:
-        handlers.append(logging.StreamHandler(sys.stderr))
-
-    for h in handlers:
-        h.setFormatter(formatter)
-
-    # Configure app logger — no propagation to root to prevent duplicates
-    for logger_name in ("zabbix_mcp", "mcp"):
-        named_logger = logging.getLogger(logger_name)
-        named_logger.setLevel(log_level)
-        named_logger.handlers.clear()
-        named_logger.propagate = False
-        for h in handlers:
-            named_logger.addHandler(h)
-
-    # Silence root logger to prevent any stray duplicates
-    logging.root.handlers.clear()
+    configure_logging(config.server.log_level, config.server.log_file)
 
     transport = args.transport if args.transport is not None else config.server.transport
     host = args.host if args.host is not None else config.server.host
@@ -136,9 +158,21 @@ def main() -> None:
     server_names = ", ".join(config.zabbix_servers.keys())
     logger.info("Zabbix MCP Server v%s — developed by initMAX s.r.o.", __version__)
     if transport == "stdio":
+        _signals.release()      # over stdio a hangup ends the server, as it should
         logger.info("Transport: stdio (no network listener)")
     else:
         logger.info("Transport: %s | Listening on: %s:%d", transport, host, port)
     logger.info("Zabbix servers: %s", server_names)
+
+    # What the command line decided: a reload must not report these as waiting
+    # for a restart when the file changes, the file is not what is used.
+    overridden = {}
+    if args.transport is not None:
+        overridden["server.transport"] = "--transport"
+    if args.host is not None:
+        overridden["server.host"] = "--host"
+    if args.port is not None:
+        overridden["server.port"] = "--port"
+    object.__setattr__(config, "_cli_overrides", overridden)
 
     run_server(config, transport=transport, host=host, port=port)

@@ -1511,7 +1511,10 @@ def _scope_server_param(tools: list, client_manager) -> list:
     schemas are copied, never mutated: the originals are shared.
     """
     reachable = _servers_for_caller(client_manager)
-    if not reachable or reachable == list(client_manager.server_names):
+    # the names the schemas were built with: after a configuration reload that
+    # added or removed a server they are no longer the configured ones
+    described = getattr(client_manager, "_described_servers", None) or list(client_manager.server_names)
+    if not reachable or reachable == described:
         return tools
     desc = _server_param_description(reachable, _default_server_for_caller(client_manager))
     out = []
@@ -2155,10 +2158,18 @@ def _make_request_context_middleware(inner_app, trusted_proxies: list[str]):
         current_token_info as _cti_var,
     )
 
-    _is_trusted = trusted_proxy_matcher(trusted_proxies)
-    _note_ignored = ignored_forwarded_warner(_is_trusted)
+    # held in a dict so that a reload can put a new list in (set_trusted below)
+    _state: dict[str, Any] = {}
+
+    def set_trusted(entries: list[str]) -> None:
+        matcher = trusted_proxy_matcher(entries)
+        _state["note"] = ignored_forwarded_warner(matcher)
+        _state["trusted"] = matcher
+
+    set_trusted(trusted_proxies)
 
     async def _middleware(scope, receive, send):
+        _is_trusted, _note_ignored = _state["trusted"], _state["note"]
         _cti_var.set(None)
         peer = None
         base = None
@@ -2188,6 +2199,7 @@ def _make_request_context_middleware(inner_app, trusted_proxies: list[str]):
             _cip_var.set(None)
             _rb_var.set(None)
 
+    _middleware.set_trusted = set_trusted
     return _middleware
 
 
@@ -2739,16 +2751,37 @@ class ZabbixMCPServer(MCPServer):
     (``[server].reject_unknown_arguments``)."""
 
     reject_unknown_arguments: bool = True
+    #: zabbix_mcp.usage.UsageStats, or None: every call that comes through here
+    #: is counted for its caller and its tool (issue #116)
+    usage: Any = None
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
-        if self.reject_unknown_arguments:
-            tool = self._tool_manager.get_tool(name)
-            if tool is not None:
-                message = _unknown_arguments_message(name, tool.parameters, arguments)
-                if message:
-                    # a tool-level error (isError), which the model can read and correct
-                    raise ToolError(message)
-        return await super().call_tool(name, arguments, context)
+        started = time.monotonic()
+        ok = False
+        try:
+            if self.reject_unknown_arguments:
+                tool = self._tool_manager.get_tool(name)
+                if tool is not None:
+                    message = _unknown_arguments_message(name, tool.parameters, arguments)
+                    if message:
+                        # a tool-level error (isError), which the model can read and correct
+                        raise ToolError(message)
+            result = await super().call_tool(name, arguments, context)
+            ok = not bool(getattr(result, "is_error", getattr(result, "isError", False)))
+            return result
+        finally:
+            usage = self.usage
+            if usage is not None:
+                try:
+                    from zabbix_mcp.token_store import current_token_info
+                    from zabbix_mcp.usage import UNKNOWN_TOOL, caller_of
+                    caller, label, kind = caller_of(current_token_info.get())
+                    # a name nobody registered is not a tool: it must not become a row of its own
+                    known = self._tool_manager.get_tool(name) is not None
+                    usage.record(caller, label, kind, name if known else UNKNOWN_TOOL, ok,
+                                 time.monotonic() - started)
+                except Exception:  # noqa: BLE001 - counting must never fail a call
+                    logger.debug("Usage statistics: call not counted", exc_info=True)
 
 
 def _add_text_tool(mcp: MCPServer, fn: Any, **kwargs: Any) -> None:
@@ -2764,6 +2797,48 @@ def _add_text_tool(mcp: MCPServer, fn: Any, **kwargs: Any) -> None:
     than the text in a measured session.
     """
     mcp.add_tool(fn, structured_output=False, **kwargs)
+
+
+def _custom_template_description(report_engine: Any) -> str:
+    return (
+        "Custom template to render the data of report_type with (an operator-made "
+        "[report_templates.<name>] entry). Configured: "
+        + (", ".join(sorted(report_engine.custom_templates)) or "none")
+        + ". Leave empty for the report type's own template."
+    )
+
+
+def _refresh_report_tool(mcp: Any, config: Any) -> None:
+    """After a configuration reload: what report_generate says about itself.
+
+    The branding, the custom templates and the deliveries (a report directory,
+    SMTP) are read from the configuration when the tool is registered; this
+    brings the engine, the link store and the tool's description up to date.
+    """
+    engine = getattr(config, "_report_engine", None)
+    if engine is None:
+        return
+    engine.logo_path = config.server.report_logo
+    engine.company_name = config.server.report_company
+    engine.subtitle = config.server.report_subtitle
+    cfg_path = getattr(config, "_config_path", None)
+    if cfg_path:
+        from zabbix_mcp.config import tomllib      # tomli before Python 3.11
+        with open(cfg_path, "rb") as f:
+            templates = tomllib.load(f).get("report_templates") or {}
+        engine.reload_custom_templates({k: dict(v) for k, v in templates.items() if isinstance(v, dict)})
+    store = getattr(config, "_report_store", None)
+    if store is not None:
+        store.set_limits(config.reporting.link_ttl, config.reporting.link_max_reports)
+    try:
+        tool = mcp._tool_manager.get_tool("report_generate")
+    except Exception:  # noqa: BLE001
+        tool = None
+    if tool is not None:
+        tool.annotations = ToolAnnotations(**_report_generate_annotations(config.reporting))
+        prop = (tool.parameters.get("properties") or {}).get("template")
+        if isinstance(prop, dict):
+            prop["description"] = _custom_template_description(engine)
 
 
 def _report_generate_annotations(reporting: Any) -> dict[str, Any]:
@@ -2843,6 +2918,14 @@ def _server_instructions(
     return "\n".join(lines)
 
 
+def _live_setting(config: Any, name: str, fallback: Any) -> Any:
+    """``[server].<name>`` as it is right now. A reload (zabbix_mcp.reload)
+    changes the running configuration, so a handler asks at each call instead
+    of keeping the value it was registered with. *fallback* is for a tool set
+    registered without a configuration (tests)."""
+    return getattr(config.server, name) if config is not None else fallback
+
+
 def _make_tool_handler(
     method_def: MethodDef,
     client_manager: ClientManager,
@@ -2854,6 +2937,7 @@ def _make_tool_handler(
     validate_get: bool = True,
     strip_write: bool = True,
     schema_constraints: bool = True,
+    config: Any = None,
 ):
     """Create a tool handler with a proper typed signature for MCPServer schema generation."""
 
@@ -2932,7 +3016,7 @@ def _make_tool_handler(
                                        _get_names_note(method_def.api_method, kwargs.get("params"))) if n]
             params = _build_zabbix_params(
                 method_def, kwargs, zabbix_version,
-                allowed_import_dirs=allowed_import_dirs,
+                allowed_import_dirs=_live_setting(config, "allowed_import_dirs", allowed_import_dirs),
                 compact_output=compact_output,
                 tz=tz,
             )
@@ -3048,7 +3132,9 @@ def _make_tool_handler(
                 result = dict(result, _note=linkage_note)
             result = add_local_times(result, tz)
             _note = _left_out_note(method_def.api_method, params, zabbix_version) if method_def.read_only else None
-            return _format_result(_truncate_result(result, max_chars=response_max_chars), raw_json, tz=tz, note=_note)
+            return _format_result(
+                _truncate_result(result, max_chars=_live_setting(config, "response_max_chars", response_max_chars)),
+                raw_json, tz=tz, note=_note)
 
         except ToolError:
             # Already shaped for the LLM - let MCPServer mark isError=True.
@@ -3171,6 +3257,7 @@ def _register_tools(
             validate_get=validate_get,
             strip_write=strip_write,
             schema_constraints=schema_constraints,
+            config=config,
         )
         # What the client is told before the call: read or write, additive
         # or overwriting, repeatable or not (api/annotations.py)
@@ -3204,6 +3291,11 @@ def _register_tools(
         if not register_write_tools and tool_name in _WRITE_EXTENSION_TOOLS:
             return False
         return True
+
+    try:
+        client_manager._described_servers = list(server_names)
+    except AttributeError:      # a stand-in without attributes (tests)
+        pass
 
     # Generic raw API call tool
     server_desc = (
@@ -3283,7 +3375,9 @@ def _register_tools(
                     sent = _keep_dates(params, sent)
             result = await asyncio.to_thread(client_manager.call, server_name, method, sent)
             result = add_local_times(result, tz)
-            return _format_result(_truncate_result(result, max_chars=response_max_chars), raw_json, tz=tz)
+            return _format_result(
+                _truncate_result(result, max_chars=_live_setting(config, "response_max_chars", response_max_chars)),
+                raw_json, tz=tz)
         except ToolError:
             raise
         except (ReadOnlyError, RateLimitError, UnknownOutcomeError, ValueError) as e:
@@ -3337,7 +3431,19 @@ def _register_tools(
                 }
             except Exception as e:
                 logger.warning("Health check failed for '%s': %s", name, e)
-                results["zabbix_servers"][label] = {"status": "error"}
+                # What kind of failure (name resolution, TLS, timeout, credentials, ...)
+                # as the health check sees it; never the message, which can name
+                # hosts and paths.
+                entry: dict[str, Any] = {"status": "error"}
+                monitor = getattr(config, "_health_monitor", None) if config is not None else None
+                if monitor is not None:
+                    try:
+                        seen = await asyncio.to_thread(monitor.check, name)
+                        if seen.reason:
+                            entry["reason"] = seen.reason
+                    except Exception:  # noqa: BLE001
+                        pass
+                results["zabbix_servers"][label] = entry
         return json.dumps(results, indent=2)
 
     if _ext_allowed("health_check"):
@@ -3809,6 +3915,7 @@ def _register_tools(
             # not a shape run_server can produce (single call site), but
             # the reason this is an attribute and not a global.
             object.__setattr__(config, "_report_store", report_store)
+            object.__setattr__(config, "_report_engine", report_engine)
 
             # Serve the stored PDFs behind their links, registered in the
             # scope that owns the store.
@@ -4053,12 +4160,7 @@ def _register_tools(
                     # message + exc_info already in the log.
                     raise ToolError("Report generation failed - see server logs.")
 
-            _custom_tmpl_desc = (
-                "Custom template to render the data of report_type with (an operator-made "
-                "[report_templates.<name>] entry). Configured: "
-                + (", ".join(sorted(report_engine.custom_templates)) or "none")
-                + ". Leave empty for the report type's own template."
-            )
+            _custom_tmpl_desc = _custom_template_description(report_engine)
 
             async def _report_generate(
                 *,
@@ -4419,6 +4521,29 @@ class _StopNotificationStreams:
                 await send({"type": "http.response.body", "body": b"", "more_body": False})
 
 
+#: The uvicorn servers of this process (MCP endpoint, admin portal). A renewed
+#: TLS certificate is loaded into the context each of them hands out.
+_UVICORN_SERVERS: list[Any] = []
+
+
+def _reload_tls(cert: str, key: str) -> int:
+    """Load *cert* / *key* into the running servers; new connections get them.
+
+    Checked on a context of its own first: a pair that does not load leaves
+    the servers with the certificate they have. Returns how many servers took it.
+    """
+    import ssl
+    probe = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    probe.load_cert_chain(cert, key)
+    count = 0
+    for server in list(_UVICORN_SERVERS):
+        context = getattr(getattr(server, "config", None), "ssl", None)
+        if context is not None:
+            context.load_cert_chain(cert, key)
+            count += 1
+    return count
+
+
 def _serve(asgi_app: Any, uvicorn_kwargs: dict[str, Any], streams: "_StopNotificationStreams | None" = None) -> None:
     """``uvicorn.run`` for this one process, with the server object at hand, so that
     *streams* can see when it is told to stop."""
@@ -4426,6 +4551,7 @@ def _serve(asgi_app: Any, uvicorn_kwargs: dict[str, Any], streams: "_StopNotific
     import uvicorn
 
     server = uvicorn.Server(uvicorn.Config(asgi_app, **uvicorn_kwargs))
+    _UVICORN_SERVERS.append(server)
     if streams is not None:
         streams.server = server
     try:
@@ -4448,9 +4574,118 @@ _CORS_REQUEST_HEADERS = [
 _CORS_EXPOSED_HEADERS = ["Mcp-Session-Id", "Mcp-Protocol-Version", "WWW-Authenticate"]
 
 
+def _oauth_issuer_accepted(server_url: str) -> bool:
+    """Whether the MCP SDK takes *server_url* as an OAuth issuer.
+
+    Same rule as ``mcp.server.auth.routes.validate_issuer_url``: https, or
+    plain http for an address of this machine (localhost, 127.0.0.1, [::1]).
+    """
+    from urllib.parse import urlparse
+    try:
+        parsed = urlparse(server_url)
+        hostname = parsed.hostname
+    except ValueError:
+        return False
+    if parsed.scheme == "https":
+        return True
+    return parsed.scheme == "http" and hostname in ("localhost", "127.0.0.1", "::1")
+
+
 def _url_host(host: str) -> str:
     """*host* as it is written in a URL: an IPv6 literal in brackets."""
     return f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+
+def _sdk_transport_settings(transport_security: Any, host: str) -> TransportSecuritySettings:
+    """What the SDK is given for *transport_security* (``_build_transport_security``).
+
+    Always an object, also where the SDK would make one up for ``None``: for a
+    local listen address the localhost-only rule it applies by itself, for any
+    other address no check. The SDK keeps the object it is given and reads it
+    on every request, so ``_set_transport_settings`` on that same object is
+    how a configuration reload changes the rule without building a new app.
+    """
+    if transport_security is not None:
+        return transport_security.model_copy(deep=True)
+    if host in ("127.0.0.1", "localhost", "::1"):
+        return TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
+            allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"],
+        )
+    return TransportSecuritySettings(enable_dns_rebinding_protection=False)
+
+
+def _set_transport_settings(target: TransportSecuritySettings, fresh: TransportSecuritySettings) -> None:
+    """Put *fresh* into the object the SDK holds, in one step."""
+    # one dictionary update: a request sees the old rule or the new one, never
+    # the hosts of one with the origins of the other
+    target.__dict__.update(
+        allowed_hosts=list(fresh.allowed_hosts),
+        allowed_origins=list(fresh.allowed_origins),
+        enable_dns_rebinding_protection=bool(fresh.enable_dns_rebinding_protection),
+    )
+
+
+def _origin_only_list(transport_security: Any) -> list[str] | None:
+    """The origins ``_OriginCheckMiddleware`` checks, None when it is not in charge."""
+    if transport_security is not None and not transport_security.enable_dns_rebinding_protection:
+        return list(transport_security.allowed_origins)
+    return None
+
+
+def _log_transport_security(transport_security: Any, transport: str, host: str) -> None:
+    if transport_security is not None and not transport_security.enable_dns_rebinding_protection:
+        logger.info(
+            "Origin check ENABLED. Allowed Origin headers: %s. The Host header is not checked: "
+            "[server].public_url is not set, so the addresses clients use are not known. "
+            "Set public_url (and additional_hosts) to check it as well.",
+            transport_security.allowed_origins or "(none)",
+        )
+    elif transport_security is not None:
+        logger.info(
+            "DNS rebinding protection ENABLED. Allowed Host headers: %s. Allowed Origin headers: %s.",
+            transport_security.allowed_hosts or "(none)",
+            transport_security.allowed_origins or "(none)",
+        )
+    elif transport != "stdio" and host in _LOOPBACK_BIND_HOSTS:
+        logger.info(
+            "DNS rebinding protection ENABLED (host='%s' is local): only localhost Host and Origin "
+            "headers are accepted. Behind a reverse proxy set [server].public_url to the address clients use.",
+            host,
+        )
+    elif transport != "stdio":
+        logger.warning(
+            "DNS rebinding protection is OFF (host='%s', no public_url / allowed_origins set). "
+            "MCP 2025-11-25 spec recommends Origin/Host validation. Set [server].public_url or "
+            "[server].allowed_origins in config.toml to enable.",
+            host,
+        )
+
+
+def _tls_fingerprint(cert: str | None, key: str | None) -> str:
+    """Changes when the certificate or the key file does (a renewal under the same path)."""
+    import hashlib
+    digest = hashlib.sha256()
+    for path in (cert, key):
+        try:
+            with open(path or "", "rb") as f:
+                digest.update(f.read())
+        except OSError:
+            digest.update(b"?")
+    return digest.hexdigest()
+
+
+def _install_reload_signal(reloader: Any) -> None:
+    """SIGHUP (``systemctl reload``, ``docker kill -s HUP``) applies config.toml.
+
+    The signal has been caught since the process started (zabbix_mcp._signals)
+    and one that came during the start is acted upon now. The reload runs in
+    a thread of its own: it reads files and may talk to Zabbix, which does
+    not belong into a signal handler.
+    """
+    from zabbix_mcp import _signals
+    _signals.ready(lambda: reloader.apply(source="SIGHUP"))
 
 
 class _OriginCheckMiddleware:
@@ -4467,16 +4702,23 @@ class _OriginCheckMiddleware:
     _PATHS = ("/mcp", "/sse")
     _PREFIXES = ("/messages",)
 
-    def __init__(self, app: Any, allowed_origins: list[str]) -> None:
+    def __init__(self, app: Any, allowed_origins: list[str] | None) -> None:
         self._app = app
-        self._exact = set(allowed_origins)
-        self._any_port = [o[:-2] for o in allowed_origins if o.endswith(":*")]
+        self.configure(allowed_origins)
+
+    def configure(self, allowed_origins: list[str] | None) -> None:
+        """The list to check against; None switches the check off (the SDK's
+        own check is in charge, or none is configured). A reload calls this."""
+        origins = list(allowed_origins or [])
+        self._rule = (set(origins), [o[:-2] for o in origins if o.endswith(":*")])
+        self._on = allowed_origins is not None
 
     def _allowed(self, origin: str) -> bool:
-        return origin in self._exact or any(origin.startswith(base + ":") for base in self._any_port)
+        exact, any_port = self._rule
+        return origin in exact or any(origin.startswith(base + ":") for base in any_port)
 
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
-        if scope["type"] == "http":
+        if self._on and scope["type"] == "http":
             path = scope.get("path", "")
             if path in self._PATHS or path.startswith(self._PREFIXES):
                 origin = None
@@ -4498,34 +4740,84 @@ class _OriginCheckMiddleware:
         await self._app(scope, receive, send)
 
 
-def _wrap_http_app(asgi_app: Any, server_config: Any, origin_only: list[str] | None = None) -> Any:
-    """The layers around the MCP app, innermost first.
+class _LiveCORS:
+    """CORS for the origins of ``[server].cors_origins``, or none at all.
 
-    The IP allowlist, CORS, and outermost who the client is: behind a reverse
+    Starlette's middleware takes its origins when it is built; this holds
+    one built for the current list and builds another when a reload changes
+    the list. With no list (None) the request goes straight through.
+    """
+
+    def __init__(self, app: Any, origins: list[str] | None) -> None:
+        self._app = app
+        self.configure(origins)
+
+    def configure(self, origins: list[str] | None) -> None:
+        if origins is None:
+            self._handler = self._app
+            return
+        from starlette.middleware.cors import CORSMiddleware
+        self._handler = CORSMiddleware(
+            app=self._app,
+            allow_origins=list(origins),
+            allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+            allow_headers=_CORS_REQUEST_HEADERS,
+            expose_headers=_CORS_EXPOSED_HEADERS,
+            allow_credentials=True,
+        )
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        await self._handler(scope, receive, send)
+
+
+class _AccessLayers:
+    """The layers around the MCP app, innermost first, as one object.
+
+    The Origin check (for the setup without a public address), the IP
+    allowlist, CORS, and outermost who the client is: behind a reverse
     proxy listed in ``[server].trusted_proxies`` the client and the scheme
     are what that proxy reports in ``X-Forwarded-For`` (the right-most entry
     that is not a trusted proxy) and ``X-Forwarded-Proto``; from anybody else
     the headers are not believed, so an untrusted client cannot impersonate
     an arbitrary IP. Being outermost, it gives the IP allowlist the same
     address the token allowlist goes by.
+
+    Every layer is always in place and passes the request on when its
+    setting is empty, so that ``configure`` can switch any of them on, off
+    or over to a new list while the server runs (a configuration reload).
     """
-    if origin_only is not None:
-        asgi_app = _OriginCheckMiddleware(asgi_app, origin_only)
-    if server_config.allowed_hosts:
-        asgi_app = _IPAllowlistMiddleware(asgi_app, server_config.allowed_hosts)
-        logger.info("IP allowlist enabled: %s", ", ".join(server_config.allowed_hosts))
-    if server_config.cors_origins is not None:
-        from starlette.middleware.cors import CORSMiddleware
-        asgi_app = CORSMiddleware(
-            app=asgi_app,
-            allow_origins=server_config.cors_origins,
-            allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-            allow_headers=_CORS_REQUEST_HEADERS,
-            expose_headers=_CORS_EXPOSED_HEADERS,
-            allow_credentials=True,
-        )
-        logger.info("CORS enabled for origins: %s", ", ".join(server_config.cors_origins))
-    return _make_request_context_middleware(asgi_app, server_config.trusted_proxies or [])
+
+    def __init__(self, asgi_app: Any, server_config: Any, origin_only: list[str] | None = None) -> None:
+        self.origin = _OriginCheckMiddleware(asgi_app, origin_only)
+        self.ip = _IPAllowlistMiddleware(self.origin, list(server_config.allowed_hosts or []))
+        self.cors = _LiveCORS(self.ip, server_config.cors_origins)
+        self.app = _make_request_context_middleware(self.cors, server_config.trusted_proxies or [])
+        self._log(server_config)
+
+    @staticmethod
+    def _log(server_config: Any) -> None:
+        if server_config.allowed_hosts:
+            logger.info("IP allowlist enabled: %s", ", ".join(server_config.allowed_hosts))
+        if server_config.cors_origins is not None:
+            logger.info("CORS enabled for origins: %s", ", ".join(server_config.cors_origins))
+
+    def configure(self, server_config: Any, origin_only: list[str] | None) -> None:
+        # validated first: a list that does not parse leaves all layers as they were
+        networks = _IPAllowlistMiddleware.parse(list(server_config.allowed_hosts or []))
+        self.origin.configure(origin_only)
+        self.ip.networks = networks
+        self.cors.configure(server_config.cors_origins)
+        self.app.set_trusted(server_config.trusted_proxies or [])
+
+
+def _wrap_http_app(asgi_app: Any, server_config: Any, origin_only: list[str] | None = None) -> Any:
+    """The layers of ``_AccessLayers`` around *asgi_app*, as the ASGI app to serve."""
+    return _AccessLayers(asgi_app, server_config, origin_only).app
+
+
+#: scope key: this /health request got past the IP allowlist only as the local
+#: probe; it is answered {"status": "ok"} and no token is looked at
+_HEALTH_BARE = "zabbix_mcp.health_bare"
 
 
 class _IPAllowlistMiddleware:
@@ -4551,18 +4843,32 @@ class _IPAllowlistMiddleware:
             return False
         return not address.is_loopback and any(address in net for net in self._networks)
 
-    def __init__(self, app: Any, allowed: list[str]) -> None:
+    @staticmethod
+    def parse(allowed: list[str]) -> list[Any]:
         import ipaddress
-        self._app = app
-        self._networks: list[Any] = []
+        networks: list[Any] = []
         for entry in allowed:
             try:
-                self._networks.append(ipaddress.ip_network(entry, strict=False))
+                networks.append(ipaddress.ip_network(entry, strict=False))
             except ValueError as e:
                 raise ValueError(f"Invalid allowed_hosts entry '{entry}': {e}") from e
+        return networks
+
+    def __init__(self, app: Any, allowed: list[str]) -> None:
+        self._app = app
+        self._networks: list[Any] = self.parse(allowed)
+
+    @property
+    def networks(self) -> list[Any]:
+        return self._networks
+
+    @networks.setter
+    def networks(self, value: list[Any]) -> None:
+        """A reload puts a new list in; an empty one lets every client through."""
+        self._networks = list(value)
 
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
-        if scope["type"] in ("http", "websocket"):
+        if self._networks and scope["type"] in ("http", "websocket"):
             import ipaddress
             client = scope.get("client")
             if client:
@@ -4583,8 +4889,10 @@ class _IPAllowlistMiddleware:
                     # The health probe of this machine itself (the container
                     # healthcheck, the portal's status dot): a list of client
                     # networks that leaves 127.0.0.1 out made the container
-                    # unhealthy. /health says "ok" and the version, nothing else.
+                    # unhealthy. /health says "ok" and nothing else to such a
+                    # caller, whatever token it sends (_HEALTH_BARE).
                     allowed = True
+                    scope[_HEALTH_BARE] = True
                 if not allowed and self._listed_remote_proxy(scope.get(_FORWARDED_BY)):
                     # as before v1.42: a proxy on another host that is in the list
                     # itself lets its clients through (the list could not name them)
@@ -4680,6 +4988,290 @@ def _register_resources(mcp: MCPServer, client_manager: ClientManager) -> None:
         logger.info("Registered MCP resources (zabbix://%s/...)", default_srv)
 
 
+_ACCESS_KEYS = frozenset({
+    "server.public_url", "server.additional_hosts", "server.allowed_origins",
+    "server.cors_origins", "server.allowed_hosts", "server.trusted_proxies",
+})
+_REPORT_KEYS = frozenset({
+    "server.report_logo", "server.report_company", "server.report_subtitle",
+    "reporting.link_ttl", "reporting.link_max_reports", "reporting.output_dir",
+    "reporting.email.enabled", "report_templates",
+})
+
+
+def _wire_reload(
+    reloader: Any, *, config: AppConfig, mcp: Any, client_manager: ClientManager, token_store: Any,
+    oauth_provider: Any, health_monitor: Any, transport: str, host: str, port: int,
+    sdk_security: TransportSecuritySettings, access_layers: dict[str, Any], auth_at_start: bool,
+) -> None:
+    """Tell the reloader how each part of the running server takes a change over.
+
+    The reloader has already written the new values into ``config``; a hook is
+    for a part that holds a copy (a middleware, a limiter, a connection) or
+    that decides between "now" and "at restart" itself (the public address,
+    the TLS certificate).
+    """
+    from zabbix_mcp.reload import Change
+    http = transport in ("http", "sse")
+
+    def _logging(result: Any, info: dict) -> None:
+        if info["changed"] & {"server.log_level", "server.log_file"}:
+            from zabbix_mcp.cli import configure_logging
+            configure_logging(config.server.log_level, config.server.log_file)
+
+    def _limits(result: Any, info: dict) -> None:
+        if "server.rate_limit" in info["changed"]:
+            client_manager.set_rate_limit(config.server.rate_limit)
+
+    def _access(result: Any, info: dict) -> None:
+        if not http:
+            return
+        new_url = info["new"].server.public_url
+        if new_url != config.server.public_url:
+            # checked against at once; what OAuth discovery advertises was built at start
+            object.__setattr__(config.server, "public_url", new_url)
+            info["changed"].add("server.public_url")
+        if new_url != reloader.running("server.public_url"):
+            if auth_at_start:
+                reloader.took_over(
+                    result, "server.public_url", complete=False,
+                    note="the Host / Origin checks and the report links use the new address already; "
+                         "the address in the authentication discovery documents is set at start")
+            else:
+                reloader.took_over(result, "server.public_url", complete=True, value=new_url)
+        if not info["changed"] & _ACCESS_KEYS:
+            return
+        transport_security = _build_transport_security(config, host, port)
+        _IPAllowlistMiddleware.parse(list(config.server.allowed_hosts or []))   # raises before anything is touched
+        layers = access_layers.get("layers")
+        origin_only = _origin_only_list(transport_security)
+        fresh = _sdk_transport_settings(transport_security, host)
+        # The Origin is checked either by the SDK or by our own layer. Whichever
+        # takes over is switched on before the other is switched off, so no
+        # request passes between the two unchecked.
+        if origin_only is None:
+            _set_transport_settings(sdk_security, fresh)
+            if layers is not None:
+                layers.configure(config.server, None)
+        else:
+            if layers is not None:
+                layers.configure(config.server, origin_only)
+            _set_transport_settings(sdk_security, fresh)
+        from zabbix_mcp import access_diagnostics
+        access_diagnostics.diagnostics.configure(
+            transport=transport, bind_host=host, port=port,
+            transport_security=transport_security,
+            ip_allowlist=config.server.allowed_hosts,
+            public_url=config.server.public_url,
+        )
+        _log_transport_security(transport_security, transport, host)
+
+    tls_state = {"fingerprint": _tls_fingerprint(config.server.tls_cert_file, config.server.tls_key_file)}
+
+    def _tls(result: Any, info: dict) -> None:
+        if not http:
+            return
+        new = info["new"].server
+        runs_tls = bool(reloader.running("server.tls_cert_file") and reloader.running("server.tls_key_file"))
+        wants_tls = bool(new.tls_cert_file and new.tls_key_file)
+        if not (runs_tls and wants_tls):
+            for key in ("server.tls_cert_file", "server.tls_key_file"):
+                reloader.took_over(result, key, complete=False,
+                                   note="switching TLS on or off opens the listener anew")
+            return
+        fingerprint = _tls_fingerprint(new.tls_cert_file, new.tls_key_file)
+        same_paths = (new.tls_cert_file == config.server.tls_cert_file
+                      and new.tls_key_file == config.server.tls_key_file)
+        if same_paths and fingerprint == tls_state["fingerprint"]:
+            return
+        try:
+            _reload_tls(new.tls_cert_file, new.tls_key_file)
+        except Exception as e:  # noqa: BLE001 - a pair that does not load changes nothing
+            result.warnings.append(
+                f"The TLS certificate was not loaded ({type(e).__name__}: {e}); the server keeps "
+                "the certificate it has.")
+            logger.warning("TLS certificate %s not loaded: %s", new.tls_cert_file, e)
+            return
+        tls_state["fingerprint"] = fingerprint
+        object.__setattr__(config.server, "tls_cert_file", new.tls_cert_file)
+        object.__setattr__(config.server, "tls_key_file", new.tls_key_file)
+        if same_paths:
+            result.applied.append(Change("server.tls_cert_file", "TLS certificate reloaded"))
+        for key, value in (("server.tls_cert_file", new.tls_cert_file), ("server.tls_key_file", new.tls_key_file)):
+            reloader.took_over(result, key, complete=True, value=value)
+        logger.info("TLS certificate loaded from %s; new connections use it", new.tls_cert_file)
+
+    def _zabbix(result: Any, info: dict) -> None:
+        servers = info["servers"]
+        if not any(servers.values()):
+            return
+        gone = servers["removed"] + servers["changed"]
+        if gone:
+            client_manager.forget(gone)
+        if servers["added"] or servers["changed"]:
+            client_manager.warm_versions()
+        health_monitor.refresh(forget=gone)
+        mcp._lowlevel_server.instructions = _server_instructions(
+            {tool.name for tool in mcp._tool_manager.list_tools()},
+            several_servers=len(client_manager.server_names) > 1,
+            compact_output=config.server.compact_output,
+            strip_write=config.server.strip_write_params,
+        )
+
+    def _tokens(result: Any, info: dict) -> None:
+        if "tokens" in info["changed"]:
+            tokens = info["raw"].get("tokens") or {}
+            token_store.load_from_config({k: dict(v) for k, v in tokens.items() if isinstance(v, dict)})
+
+    def _oauth(result: Any, info: dict) -> None:
+        if oauth_provider is None:
+            return
+        if info["changed"] & {"oauth.auth_code_ttl_seconds", "oauth.access_token_ttl_seconds",
+                              "oauth.refresh_token_ttl_seconds"}:
+            oauth_provider.set_lifetimes(
+                auth_code=config.oauth.auth_code_ttl_seconds,
+                access_token=config.oauth.access_token_ttl_seconds,
+                refresh_token=config.oauth.refresh_token_ttl_seconds,
+            )
+        if "oauth_clients" in info["changed"]:
+            section = info["raw"].get("oauth_clients")
+            oauth_provider.reload_clients(expected=set(section) if isinstance(section, dict) else set())
+
+    def _reports(result: Any, info: dict) -> None:
+        if info["changed"] & _REPORT_KEYS:
+            _refresh_report_tool(mcp, config)
+
+    def _health(result: Any, info: dict) -> None:
+        if info["changed"] & {"server.health_check_interval", "server.health_check_timeout"}:
+            health_monitor.refresh()
+
+    def _usage(result: Any, info: dict) -> None:
+        stats = getattr(config, "_usage", None)
+        if stats is not None and info["changed"] & {"server.usage_stats", "server.usage_retention_days"}:
+            stats.configure(enabled=config.server.usage_stats, retention_days=config.server.usage_retention_days)
+
+    def _tls_on_failure() -> None:
+        """config.toml does not load, so nothing of it is applied; a certificate
+        renewed under the paths the server runs with is loaded all the same
+        (the certbot hook reloads once, and a typo elsewhere in the file must
+        not leave the old certificate in place until it expires)."""
+        if not http or not (config.server.tls_cert_file and config.server.tls_key_file):
+            return
+        fingerprint = _tls_fingerprint(config.server.tls_cert_file, config.server.tls_key_file)
+        if fingerprint == tls_state["fingerprint"]:
+            return
+        try:
+            _reload_tls(config.server.tls_cert_file, config.server.tls_key_file)
+            tls_state["fingerprint"] = fingerprint
+            logger.info("TLS certificate loaded from %s; new connections use it", config.server.tls_cert_file)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("TLS certificate %s not loaded: %s", config.server.tls_cert_file, e)
+
+    reloader.on_failure(_tls_on_failure)
+
+    for name, hook in (("Logging", _logging), ("The rate limit", _limits), ("The access checks", _access),
+                       ("TLS", _tls), ("The Zabbix connections", _zabbix), ("The token store", _tokens),
+                       ("OAuth", _oauth), ("Reporting", _reports), ("The health check", _health),
+                       ("The usage statistics", _usage)):
+        reloader.on_apply(name, hook)
+
+    def _auth_wiring() -> list[Any]:
+        """Authentication is built into the endpoint at start: the first token
+        of a server that started open, or the last one removed, waits."""
+        if not http:
+            return []
+        now = bool(token_store.token_count > 0 or config.server.auth_token or config.oauth.enabled)
+        if now and not auth_at_start:
+            return [Change("auth", "Authentication of the MCP endpoint", "off", "on",
+                           "the endpoint was started without authentication and stays open until a restart")]
+        if auth_at_start and not now:
+            return [Change("auth", "Authentication of the MCP endpoint", "on", "off",
+                           "no token is left: every client is refused until a restart opens the endpoint")]
+        return []
+
+    reloader.add_pending_check(_auth_wiring)
+
+
+def _register_health_routes(mcp: Any, client_manager: ClientManager, health_monitor: Any, *,
+                            auth_at_start: bool, verifier: Any) -> None:
+    """``/health`` and ``/health/ready`` on the MCP port (issue #117).
+
+    ``/health`` is the liveness probe: without a token it answers
+    ``{"status": "ok"}`` and nothing else, whatever state Zabbix is in, so a
+    container is never restarted for an outage behind it. With a valid MCP
+    token it adds the health of the Zabbix servers that token may use; a
+    token that is not valid is answered 401.
+
+    ``/health/ready`` is the readiness probe and is for whoever may call a
+    tool: a token where authentication is configured, anybody where it is
+    not. 200 while at least one Zabbix server works, 503 when none does.
+    """
+    from starlette.requests import Request
+    from starlette.responses import JSONResponse
+    from zabbix_mcp import __version__ as _version
+    from zabbix_mcp.health import UNHEALTHY, UNKNOWN
+
+    async def _caller(request: Request) -> tuple[str, list[str]]:
+        header = request.headers.get("authorization") or ""
+        if header[:7].lower() != "bearer ":
+            if not auth_at_start:
+                return "open", list(client_manager.server_names)
+            return "anonymous", []
+        raw = header[7:].strip()
+        access = None
+        if verifier is not None and raw:
+            check = getattr(verifier, "load_access_token", None) or verifier.verify_token
+            try:
+                access = await check(raw)
+            except Exception:  # noqa: BLE001
+                logger.debug("Health: token check failed", exc_info=True)
+        if access is None:
+            return ("open", list(client_manager.server_names)) if not auth_at_start else ("invalid", [])
+        return "valid", _servers_for_caller(client_manager)
+
+    async def _body(names: list[str]) -> dict[str, Any]:
+        # The kind of failure, not its text: a message can name internal hosts
+        # (a certificate that is "not valid for zabbix.corp.example"), and the
+        # caller may be a read-only token. The text is in the portal and the log.
+        report = await asyncio.to_thread(health_monitor.report, names, detail=False)
+        return {
+            "status": "ok",
+            "health": report["health"],
+            "version": _version,
+            "uptime_seconds": int(time.time() - health_monitor.started_at),
+            "checked_at": report["checked_at"],
+            "check_interval": report["check_interval"],
+            "zabbix_servers": report["zabbix_servers"],
+        }
+
+    _unauthorized = {"WWW-Authenticate": 'Bearer error="invalid_token"'}
+
+    @mcp.custom_route("/health", methods=["GET"])
+    async def http_health(request: Request) -> JSONResponse:
+        if request.scope.get(_HEALTH_BARE):
+            # outside the IP allowlist, let in as the local probe: no detail and
+            # no word on whether a token is valid
+            return JSONResponse({"status": "ok"})
+        who, names = await _caller(request)
+        if who == "invalid":
+            return JSONResponse({"error": "invalid_token"}, status_code=401, headers=_unauthorized)
+        if who != "valid":
+            return JSONResponse({"status": "ok"})
+        return JSONResponse(await _body(names), headers={"Cache-Control": "no-store"})
+
+    @mcp.custom_route("/health/ready", methods=["GET"])
+    async def http_health_ready(request: Request) -> JSONResponse:
+        who, names = await _caller(request)
+        if who in ("anonymous", "invalid"):
+            return JSONResponse(
+                {"error": "invalid_token" if who == "invalid" else "token_required"},
+                status_code=401, headers=_unauthorized if who == "invalid" else {"WWW-Authenticate": "Bearer"})
+        body = await _body(names)
+        ready = body["health"] not in (UNHEALTHY, UNKNOWN)
+        body["status"] = "ready" if ready else "not ready"
+        return JSONResponse(body, status_code=200 if ready else 503, headers={"Cache-Control": "no-store"})
+
+
 def run_server(
     config: AppConfig,
     *,
@@ -4761,6 +5353,44 @@ def run_server(
             except Exception as e:
                 logger.warning("Could not persist legacy token to config: %s", e)
 
+    # The way a changed config.toml gets into this process (zabbix_mcp.reload).
+    # Built here, when nothing at start writes to the file any more.
+    from zabbix_mcp.reload import ConfigReloader
+    overridden = dict(getattr(config, "_cli_overrides", None) or {})
+    for _key, _flag, _value in (("server.transport", "--transport", transport),
+                                ("server.host", "--host", host), ("server.port", "--port", port)):
+        if _value != getattr(config.server, _key.split(".")[1]):
+            overridden.setdefault(_key, _flag)
+    reloader = ConfigReloader(config, getattr(config, "_config_path", None), overridden=overridden)
+    object.__setattr__(config, "_reloader", reloader)
+    if reloader.path and transport != "stdio":
+        # whatever is saved to config.toml by this process (the portal, a
+        # dynamically registered OAuth client) is taken over at once
+        from zabbix_mcp.admin.config_writer import on_config_written
+        on_config_written(reloader.path, reloader.after_write, before=reloader.before_write)
+
+    # Health of the Zabbix servers (zabbix_mcp.health); the thread is started
+    # with the HTTP listener, over stdio a server is checked when asked.
+    from zabbix_mcp.health import HealthMonitor
+    health_monitor = HealthMonitor(client_manager)
+    object.__setattr__(config, "_health_monitor", health_monitor)
+
+    # Request statistics per token (zabbix_mcp.usage). Kept next to the log
+    # file when one is configured, else next to the audit log.
+    usage_stats = None
+    if transport in ("http", "sse"):
+        from zabbix_mcp.usage import UsageStats
+        import os.path as _osp
+        if config.server.log_file:
+            # (Path is a local name further down in this function)
+            usage_dir = _osp.join(_osp.dirname(_osp.abspath(config.server.log_file)), "usage")
+        else:
+            from zabbix_mcp.admin.audit_writer import AUDIT_LOG_PATH
+            usage_dir = AUDIT_LOG_PATH.parent / "usage"
+        usage_stats = UsageStats(usage_dir, retention_days=config.server.usage_retention_days,
+                                 enabled=config.server.usage_stats)
+    object.__setattr__(config, "_usage", usage_stats)
+
     # Set up bearer token auth for HTTP transport
     auth_kwargs: dict[str, Any] = {}
     oauth_provider = None  # set below when [oauth].enabled
@@ -4779,11 +5409,14 @@ def run_server(
         server_url = public_url or f"{scheme}://{_url_host(host)}:{port}"
 
         import sys
-        if (config.oauth.enabled and not server_url.startswith("https://")
-                and host not in _LOOPBACK_BIND_HOSTS):
+        if config.oauth.enabled and not _oauth_issuer_accepted(server_url):
             # The SDK refuses such an issuer while it builds the app
             # ("Issuer URL must be HTTPS"), after we had logged that OAuth
-            # is enabled, and the traceback went to stderr only.
+            # is enabled, and the traceback went to stderr only. The rule
+            # is the SDK's and goes by the advertised address, not by the
+            # bind address: http://localhost:8080 is taken on 0.0.0.0 too
+            # (a container with a published port), http://mcp.example.com
+            # is refused on 127.0.0.1 as well.
             logger.error(
                 "[oauth].enabled is true, but the address OAuth would advertise is %s. "
                 "OAuth needs https: set [server].public_url to the https address clients use "
@@ -5073,6 +5706,8 @@ def run_server(
         logger.info("Health check: %s/health", base_url)
 
     transport_security = _build_transport_security(config, host, port)
+    # The one settings object the SDK is given and keeps; a reload writes into it.
+    sdk_security = _sdk_transport_settings(transport_security, host)
     if transport != "stdio":
         from zabbix_mcp import access_diagnostics
         access_diagnostics.diagnostics.configure(
@@ -5082,32 +5717,7 @@ def run_server(
             public_url=config.server.public_url,
         )
         access_diagnostics.watch_sdk_refusals()
-    if transport_security is not None and not transport_security.enable_dns_rebinding_protection:
-        logger.info(
-            "Origin check ENABLED. Allowed Origin headers: %s. The Host header is not checked: "
-            "[server].public_url is not set, so the addresses clients use are not known. "
-            "Set public_url (and additional_hosts) to check it as well.",
-            transport_security.allowed_origins or "(none)",
-        )
-    elif transport_security is not None:
-        logger.info(
-            "DNS rebinding protection ENABLED. Allowed Host headers: %s. Allowed Origin headers: %s.",
-            transport_security.allowed_hosts or "(none)",
-            transport_security.allowed_origins or "(none)",
-        )
-    elif transport != "stdio" and host in _LOOPBACK_BIND_HOSTS:
-        logger.info(
-            "DNS rebinding protection ENABLED (host='%s' is local): only localhost Host and Origin "
-            "headers are accepted. Behind a reverse proxy set [server].public_url to the address clients use.",
-            host,
-        )
-    elif transport != "stdio":
-        logger.warning(
-            "DNS rebinding protection is OFF (host='%s', no public_url / allowed_origins set). "
-            "MCP 2025-11-25 spec recommends Origin/Host validation. Set [server].public_url or "
-            "[server].allowed_origins in config.toml to enable.",
-            host,
-        )
+    _log_transport_security(transport_security, transport, host)
 
     # Allow CreateTaskResult to escape MCPServer's result converter unchanged
     # so the task-augmented path on report_generate actually reaches the
@@ -5143,6 +5753,7 @@ def run_server(
     # store ceiling protects against a misbehaved client filling RAM
     # with stale PDF payloads; the periodic sweeper is started below.
     object.__setattr__(config, "_task_store", _task_store)
+    mcp.usage = usage_stats
     logger.info(
         "Tasks extension enabled (default TTL %ds, ceiling %dh, max %d live tasks)",
         _task_store._default_ttl_ms // 1000,
@@ -5165,8 +5776,6 @@ def run_server(
     # bare result object (no ServerResult wrapper).
     _orig_entry = mcp._lowlevel_server.get_request_handler("tools/list")
 
-    _tools_cache_ttl_ms = max(0, int(config.server.tools_list_cache_ttl)) * 1000
-
     async def _list_tools_with_execution(ctx, params):
         result = await _orig_entry.handler(ctx, params)
         for tool in result.tools:
@@ -5182,7 +5791,7 @@ def run_server(
         # pinned to "private" because the list above is filtered per
         # calling token - a shared cache must never serve one token's
         # catalog to another. Fields are ignored by pre-2026 clients.
-        result.ttl_ms = _tools_cache_ttl_ms
+        result.ttl_ms = max(0, int(config.server.tools_list_cache_ttl)) * 1000
         result.cache_scope = "private"
         return result
 
@@ -5228,15 +5837,25 @@ def run_server(
 
     _register_resources(mcp, client_manager)
 
+    access_layers: dict[str, Any] = {}      # "layers": the _AccessLayers, once the app is built
+    _wire_reload(
+        reloader, config=config, mcp=mcp, client_manager=client_manager, token_store=token_store,
+        oauth_provider=oauth_provider, health_monitor=health_monitor, transport=transport,
+        host=host, port=port, sdk_security=sdk_security, access_layers=access_layers,
+        auth_at_start=bool(has_auth) and transport in ("http", "sse"),
+    )
 
-    # HTTP health endpoint (unauthenticated, returns minimal info only)
+    # HTTP health endpoints. /health without a token says "ok" and nothing
+    # else; what a token adds is in _register_health_routes.
     if transport in ("http", "sse"):
         from starlette.requests import Request
         from starlette.responses import JSONResponse
 
-        @mcp.custom_route("/health", methods=["GET"])
-        async def http_health(request: Request) -> JSONResponse:
-            return JSONResponse({"status": "ok"})
+        _register_health_routes(
+            mcp, client_manager, health_monitor,
+            auth_at_start=bool(has_auth),
+            verifier=auth_kwargs.get("auth_server_provider") or auth_kwargs.get("token_verifier"),
+        )
 
         # Human-clickable download for a generated report. The MCP
         # resource link (zabbix://reports/<id>) can only be fetched by an
@@ -5250,7 +5869,7 @@ def run_server(
         # because the point is that a human can open it in a browser.
         # Operators who do not want that set [reporting].download_urls
         # = false and keep the MCP link only.
-        if config is not None and config.reporting.download_urls:
+        if config is not None:
             from starlette.responses import Response as _StarletteResponse
 
             # The report id in the URL is a bearer-style credential and
@@ -5264,7 +5883,9 @@ def run_server(
                 and host not in ("127.0.0.1", "localhost", "::1")
                 and not config.server.tls_cert_file
             )
-            if _plain:
+            if not config.reporting.download_urls:
+                pass        # switched off; the route answers 404 until a reload switches it on
+            elif _plain:
                 logger.warning(
                     "Report download URLs will be served over plaintext HTTP (%s). The "
                     "report id acts as a password and the PDF is unencrypted in "
@@ -5281,7 +5902,7 @@ def run_server(
             @mcp.custom_route("/reports/{report_id}.pdf", methods=["GET"])
             async def http_report_download(request: Request):
                 store = getattr(config, "_report_store", None)
-                if store is None:
+                if store is None or not config.reporting.download_urls:
                     return _StarletteResponse("Report downloads are not available.", status_code=404)
                 item = store.get(request.path_params["report_id"])
                 if item is None:
@@ -5347,9 +5968,9 @@ def run_server(
                 # SDK takes every server for a local one and, given no settings,
                 # accepts only localhost Host headers. On 0.0.0.0 that answered
                 # 421 to every client on another machine (v1.34 to v1.43).
-                asgi_app = mcp.streamable_http_app(transport_security=transport_security, host=host)
+                asgi_app = mcp.streamable_http_app(transport_security=sdk_security, host=host)
             else:
-                asgi_app = mcp.sse_app(transport_security=transport_security, host=host)
+                asgi_app = mcp.sse_app(transport_security=sdk_security, host=host)
 
             # Spawn the periodic task-store cleanup as a background task
             # tied to Starlette lifespan. Ensures expired tasks (and their
@@ -5369,6 +5990,11 @@ def run_server(
                         try:
                             yield state
                         finally:
+                            # uvicorn hands the stop signal back to the process once the
+                            # app is shut down, so nothing after _serve() runs any more:
+                            # this is the last place to write what was counted
+                            if usage_stats is not None:
+                                await asyncio.to_thread(usage_stats.flush)
                             cleanup_task.cancel()
                             try:
                                 await cleanup_task
@@ -5377,12 +6003,9 @@ def run_server(
 
                 asgi_app.router.lifespan_context = _lifespan_with_cleanup
 
-            asgi_app = _wrap_http_app(
-                asgi_app, config.server,
-                origin_only=(list(transport_security.allowed_origins)
-                             if transport_security is not None
-                             and not transport_security.enable_dns_rebinding_protection else None),
-            )
+            layers = _AccessLayers(asgi_app, config.server, origin_only=_origin_only_list(transport_security))
+            access_layers["layers"] = layers
+            asgi_app = layers.app
             # outermost: what a restart must not wait for (see the class)
             notification_streams = _StopNotificationStreams(asgi_app)
             asgi_app = notification_streams
@@ -5430,6 +6053,8 @@ def run_server(
                     client_manager=client_manager,
                     token_store=token_store,
                     oauth_provider=oauth_provider,
+                    reloader=reloader,
+                    health_monitor=health_monitor,
                 )
 
                 # Run admin on a separate thread with its own uvicorn
@@ -5449,13 +6074,20 @@ def run_server(
 
                 def _run_admin():
                     import uvicorn as admin_uvicorn
-                    admin_uvicorn.run(admin_app_instance.app, **admin_uvicorn_kwargs)
+                    admin_server = admin_uvicorn.Server(
+                        admin_uvicorn.Config(admin_app_instance.app, **admin_uvicorn_kwargs))
+                    _UVICORN_SERVERS.append(admin_server)
+                    admin_server.run()
 
                 admin_thread = threading.Thread(target=_run_admin, daemon=True)
                 admin_thread.start()
                 admin_scheme = "https" if config.server.tls_cert_file else "http"
                 logger.info("Admin portal: %s://%s:%d/", admin_scheme, admin_host, admin_port)
 
+            _install_reload_signal(reloader)
+            health_monitor.start()
+            if usage_stats is not None:
+                usage_stats.start()
             logger.info("#### Zabbix MCP Server started successfully ####")
             _serve(asgi_app, uvicorn_kwargs, notification_streams)
         else:
@@ -5464,4 +6096,6 @@ def run_server(
             logger.info("#### Zabbix MCP Server started successfully (stdio) ####")
             mcp.run(transport="stdio")
     finally:
+        if usage_stats is not None:
+            usage_stats.flush()         # what was counted since the last write
         client_manager.close()

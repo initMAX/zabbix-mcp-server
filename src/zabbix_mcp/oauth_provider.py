@@ -253,11 +253,15 @@ class ZmcpOAuthProvider:
         self._access_token_ttl = max(60, int(access_token_ttl_seconds))
         self._refresh_token_ttl = max(self._access_token_ttl, int(refresh_token_ttl_seconds))
 
+        self._clients_loader = registered_clients_loader
         # client_id -> OAuthClientInformationFull
         self._clients: dict[str, OAuthClientInformationFull] = {}
+        #: the ids that came from config.toml at the last load (see reload_clients)
+        self._file_client_ids: set[str] = set()
         if registered_clients_loader is not None:
             try:
                 self._clients = dict(registered_clients_loader() or {})
+                self._file_client_ids = set(self._clients)
             except Exception as exc:  # pragma: no cover
                 logger.exception("Could not load persisted OAuth clients: %s", exc)
 
@@ -382,6 +386,46 @@ class ZmcpOAuthProvider:
     # ------------------------------------------------------------------
     # OAuthAuthorizationServerProvider protocol implementation
     # ------------------------------------------------------------------
+
+    def set_lifetimes(self, *, auth_code: int, access_token: int, refresh_token: int) -> None:
+        """The [oauth] lifetimes after a configuration reload. Codes and tokens
+        already issued keep the lifetime they were given."""
+        self._auth_code_ttl = max(60, int(auth_code))
+        self._access_token_ttl = max(60, int(access_token))
+        self._refresh_token_ttl = max(self._access_token_ttl, int(refresh_token))
+
+    def reload_clients(self, expected: set[str] | None = None) -> int:
+        """Read [oauth_clients.*] again (a configuration reload).
+
+        *expected* are the client ids the file holds. If the loader comes
+        back with none of them (it could not read the file), nothing is
+        changed. A client that was in the file and is no longer there is
+        removed together with its tokens, as "Revoke" in the portal does; a
+        client that was never in the file (registered while config.toml could
+        not be written) is kept.
+        """
+        if self._clients_loader is None:
+            return len(self._clients)
+        loaded = dict(self._clients_loader() or {})
+        if expected and not loaded:
+            logger.warning("OAuth clients not reloaded: [oauth_clients.*] could not be read")
+            return len(self._clients)
+        gone = [cid for cid in self._file_client_ids if cid not in loaded]
+        merged = {cid: c for cid, c in self._clients.items()
+                  if cid not in self._file_client_ids and cid not in loaded}
+        merged.update(loaded)
+        self._clients = merged
+        self._file_client_ids = set(loaded)
+        for client_id in gone:
+            for token, access in list(self._access_tokens.items()):
+                if access.client_id == client_id:
+                    self._access_tokens.pop(token, None)
+                    self._access_to_refresh.pop(token, None)
+            for token, refresh in list(self._refresh_tokens.items()):
+                if refresh.client_id == client_id:
+                    self._refresh_tokens.pop(token, None)
+            logger.info("OAuth client %s is no longer in config.toml: removed with its tokens", client_id)
+        return len(self._clients)
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         return self._clients.get(client_id)

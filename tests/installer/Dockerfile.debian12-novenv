@@ -1,0 +1,32 @@
+# Debian 12 as it comes: python3 without the venv package (no ensurepip).
+# Until v1.44 the install stopped half-way here with the distribution's hint,
+# after the user and the directories had been created. The installer now
+# installs python3.11-venv itself.
+FROM debian:12
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y python3 && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+
+COPY . /opt/src
+WORKDIR /opt/src
+
+RUN ! python3 -c "import ensurepip" 2>/dev/null && echo "PASS: precondition - this python has no ensurepip"
+
+# Full install: the venv module is installed on the way
+RUN chmod +x deploy/install.sh && deploy/install.sh install 2>&1 | tee /tmp/install.log && \
+    grep -q "Installing the venv module of Python 3.11" /tmp/install.log && echo "PASS: the installer installed python3.11-venv" && \
+    /opt/zabbix-mcp/venv/bin/zabbix-mcp-server --version && \
+    echo "PASS: full install succeeded"
+
+# reload is a command; without a running service it says so and changes nothing
+RUN deploy/install.sh reload 2>&1 | tee /tmp/reload.log; \
+    grep -q "is not running" /tmp/reload.log && echo "PASS: reload without a running service is refused"
+
+# Test uninstall
+RUN echo "yes" | deploy/install.sh uninstall 2>&1 | tee /tmp/uninstall.log && \
+    ! test -d /opt/zabbix-mcp && \
+    ! test -d /etc/zabbix-mcp && \
+    ! test -d /var/log/zabbix-mcp && \
+    ! id zabbix-mcp 2>/dev/null && \
+    echo "PASS: uninstall removed everything"
