@@ -26,6 +26,38 @@ AUDIT_LOG_PATH = Path("/var/log/zabbix-mcp/audit.log")
 
 MAX_AUDIT_SIZE = 50 * 1024 * 1024  # 50 MB
 
+_DEFAULT_AUDIT_LOG_PATH = AUDIT_LOG_PATH
+#: the text of the last write failure that was logged (None after a write that worked)
+_WRITE_FAILURE_LOGGED: str | None = None
+
+
+def configure(log_file: str | None = None) -> Path:
+    """Decide once, at start, where the audit log lives; returns the path.
+
+    ``/var/log/zabbix-mcp/audit.log`` as always when that directory can be
+    written (the system install and the Docker image). Where it cannot (the
+    user-mode install, a server started by hand) the log goes next to
+    ``[server].log_file`` when one is set. It used to be the fixed path only:
+    there every write failed with a warning and the Audit Log page stayed
+    empty for good. ``ZABBIX_MCP_AUDIT_LOG`` names the file outright.
+    """
+    global AUDIT_LOG_PATH
+    override = os.environ.get("ZABBIX_MCP_AUDIT_LOG", "").strip()
+    if override:
+        AUDIT_LOG_PATH = Path(override)
+        return AUDIT_LOG_PATH
+    default = _DEFAULT_AUDIT_LOG_PATH
+    parent = default.parent
+    try:
+        usable = os.access(parent, os.W_OK) if parent.exists() else os.access(parent.parent, os.W_OK)
+    except OSError:
+        usable = False
+    if not usable and log_file:
+        AUDIT_LOG_PATH = Path(os.path.abspath(log_file)).parent / "audit.log"
+    else:
+        AUDIT_LOG_PATH = default
+    return AUDIT_LOG_PATH
+
 
 def _rotate_audit_log(path: Path) -> None:
     """Simple audit log rotation."""
@@ -47,6 +79,9 @@ def write_audit(
     ip: str = "",
 ) -> None:
     """Append a single audit entry as a JSON line."""
+    # at the top of the function: Python 3.10 and 3.11 refuse a "global"
+    # that comes after the name is assigned further down
+    global _WRITE_FAILURE_LOGGED
     entry = {
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
         "action": action,
@@ -68,4 +103,11 @@ def write_audit(
             f.write(json.dumps(entry) + "\n")
     except Exception as e:
         import logging
-        logging.getLogger("zabbix_mcp.admin").warning("Failed to write audit log: %s", e)
+        # once per reason: with tool calls in the audit log an unwritable
+        # path would otherwise log this on every call
+        if _WRITE_FAILURE_LOGGED != str(e):
+            _WRITE_FAILURE_LOGGED = str(e)
+            logging.getLogger("zabbix_mcp.admin").warning(
+                "Failed to write audit log: %s (reported once; audit entries are being lost until this is fixed)", e)
+    else:
+        _WRITE_FAILURE_LOGGED = None

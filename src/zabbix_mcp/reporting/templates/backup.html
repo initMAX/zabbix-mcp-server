@@ -16,6 +16,19 @@
 #}
 {% extends "base.html" %}
 
+{% block title %}Backup Report{% endblock %}
+
+{# One column per day: a month is 31 of them next to the host name, which does
+   not fit a portrait page (the last days ran off the paper). Landscape, and
+   columns of equal width that share what is left after the host column. #}
+{% block extra_style %}
+@page { size: A4 landscape; }
+.backup-matrix { table-layout: fixed; font-size: {% if days | length > 45 %}6pt{% elif days | length > 31 %}7pt{% else %}8pt{% endif %}; margin-bottom: 14px; }
+.backup-matrix th, .backup-matrix td { text-align: center; padding: 4px 1px; overflow-wrap: normal; }
+.backup-matrix th.host, .backup-matrix td.host { text-align: left; padding: 4px 6px; width: {% if days | length > 45 %}16%{% else %}20%{% endif %}; overflow-wrap: break-word; }
+.backup-matrix .check, .backup-matrix .cross { font-size: {% if days | length > 45 %}8pt{% else %}11pt{% endif %}; }
+{% endblock %}
+
 {% block content %}
 <div class="header">
     <div class="header-left">
@@ -23,57 +36,64 @@
     </div>
     {% if logo_base64 %}
     <div class="header-right">
-        <img src="{{ logo_base64 }}" alt="Logo">
+        <img src="{{ logo_base64 }}" alt="{{ company or 'Company' }} logo">
     </div>
     {% endif %}
 </div>
 
-<h1>{{ company }} / Backup Report / {{ period_label }}</h1>
+<h1>{% if company %}{{ company }} / {% endif %}Backup Report{% if period_label %} / {{ period_label }}{% endif %}</h1>
 
 <h2>General Information</h2>
 <table class="info-table">
     <tr>
-        <th>Company</th>
+        <th scope="row">Company</th>
         <td>{{ company }}</td>
     </tr>
     <tr>
-        <th>Report Type</th>
+        <th scope="row">Report Type</th>
         <td>Backup</td>
     </tr>
     <tr>
-        <th>Report Period</th>
-        <td>{{ period_label }}</td>
+        <th scope="row">Report Period</th>
+        <td>{% if period_label %}{{ period_label }} ({{ period_from }} - {{ period_to }}){% else %}{{ period_from }} - {{ period_to }}{% endif %}</td>
     </tr>
     <tr>
-        <th>Number of Hosts</th>
+        <th scope="row">Number of Hosts</th>
         <td>{{ backup_matrix | length }}</td>
     </tr>
 </table>
 
 <h2>Backup Status</h2>
-<table style="font-size: 8pt;">
+{% if not backup_matrix %}
+<p class="empty-note">No hosts with backup data were found for this selection.</p>
+{% else %}
+{# a quarter is 90 columns: more than about 62 do not fit one landscape page, so the matrix is cut into tables of at most 62 days #}
+{% for chunk in days | batch(62) %}
+<table class="backup-matrix">
     <thead>
         <tr>
-            <th style="min-width: 120px;">Host</th>
-            {% for day in days %}
-            <th style="text-align: center; padding: 4px 2px; min-width: 20px;">{{ day }}</th>
+            <th class="host" scope="col">Host</th>
+            {% for day in chunk %}
+            {# a period over a month labels its columns "day.month.": two lines, or 61 of them overlap #}
+            {% set parts = (day | string).rstrip(".").split(".") %}
+            <th scope="col">{{ parts[0] }}{% if parts | length > 1 %}<br><span style="font-weight:400;">{{ parts[1] }}.</span>{% endif %}</th>
             {% endfor %}
         </tr>
     </thead>
     <tbody>
         {% for entry in backup_matrix %}
         <tr>
-            <td>{{ entry.host }}</td>
-            {% for day in days %}
-            <td style="text-align: center; padding: 4px 2px;">
+            <th class="host" scope="row" style="background:none; color:#333; font-weight:600;">{{ entry.host }}</th>
+            {% for day in chunk %}
+            <td>
                 {% if day in entry.statuses %}
                     {% if entry.statuses[day] %}
-                    <span class="check">&#x2713;</span>
+                    <span class="check" title="Backup OK">&#x2713;</span>
                     {% else %}
-                    <span class="cross">&#x2717;</span>
+                    <span class="cross" title="Backup failed">&#x2717;</span>
                     {% endif %}
                 {% else %}
-                <span style="color: #999;">&mdash;</span>
+                <span class="nodata" title="No data">-</span>
                 {% endif %}
             </td>
             {% endfor %}
@@ -81,4 +101,7 @@
         {% endfor %}
     </tbody>
 </table>
+{% endfor %}
+<p class="legend"><span class="check" style="font-size:9pt;">&#x2713;</span> backup OK &nbsp;&nbsp; <span class="cross" style="font-size:9pt;">&#x2717;</span> backup failed or a backup problem that day &nbsp;&nbsp; <span class="nodata">-</span> no data for that day. Columns are days{% if days and "." in (days[0] | string) %} (day over month){% endif %}{% if timezone %}, cut at midnight {{ timezone }}{% endif %}.</p>
+{% endif %}
 {% endblock %}

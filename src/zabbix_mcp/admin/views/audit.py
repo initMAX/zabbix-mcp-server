@@ -23,6 +23,7 @@ import csv
 import io
 import json
 import logging
+import re
 from pathlib import Path
 
 from starlette.requests import Request
@@ -30,7 +31,12 @@ from starlette.responses import RedirectResponse, Response, StreamingResponse
 
 logger = logging.getLogger("zabbix_mcp.admin")
 
-AUDIT_LOG_PATH = Path("/var/log/zabbix-mcp/audit.log")
+from zabbix_mcp.admin import audit_writer
+
+
+def _log_path() -> Path:
+    """Where the audit log is (``audit_writer.configure`` decides at start)."""
+    return Path(audit_writer.AUDIT_LOG_PATH)
 
 
 _SORT_KEYS = {
@@ -40,6 +46,93 @@ _SORT_KEYS = {
     "target": ("target_id", ""),
     "ip": ("ip", ""),
 }
+
+
+# How many entries one page view reads at most: the newest ones. The log
+# itself is capped by the writer (50 MB a file, two older ones kept).
+_MAX_ENTRIES_READ = 50000
+#: rows in one CSV export
+_EXPORT_MAX_ROWS = 10000
+#: one entry is a line; anything longer is not one of ours and is skipped
+#: (a single line of hundreds of megabytes would otherwise be held in memory)
+_MAX_LINE_BYTES = 1024 * 1024
+# audit.log.1, audit.log.2.gz (the writer, logrotate) and audit.log-20261201[.gz] (logrotate dateext)
+_ROTATED_RE = re.compile(r"^(?:\.(\d+)|-(\d{8}(?:-\d+)?))(\.gz)?$")
+
+
+def _audit_files() -> list[Path]:
+    """audit.log and what was rotated away from it, newest first.
+
+    The writer rotates by size (audit.log.1, .2). Installers before v1.45
+    also had logrotate take the file every night (audit.log.1, .2.gz ...
+    with copytruncate), which is why the page was empty on most mornings:
+    only audit.log was read. Those files are read too now, so the history
+    they hold is back on the page. A symbolic link is not followed: the
+    files of this log are regular files, and a link in the log directory
+    would have the portal read whatever it points at.
+    """
+    current = _log_path()
+    numbered: list[tuple[int, Path]] = []
+    dated: list[tuple[str, Path]] = []
+    try:
+        for path in current.parent.glob(current.name + "*"):
+            match = _ROTATED_RE.match(path.name[len(current.name):])
+            if not match or path.is_symlink() or not path.is_file():
+                continue
+            if match.group(1):
+                numbered.append((int(match.group(1)), path))
+            else:
+                dated.append((match.group(2), path))
+    except OSError:
+        pass
+    files = [path for _n, path in sorted(numbered)] + [path for _d, path in sorted(dated, reverse=True)]
+    if current.exists() and not current.is_symlink() and current.is_file():
+        files.insert(0, current)
+    return files
+
+
+def _audit_records():
+    """The newest entries of the audit log, at most ``_MAX_ENTRIES_READ``.
+
+    Files are taken newest first and of each file the LAST lines are kept:
+    a file is written oldest line first, so stopping after a number of lines
+    from its start (as this did at first) showed the oldest 50,000 entries
+    of a long log and none of the new ones - the page stood still until the
+    file was rotated.
+    """
+    import collections
+    import gzip
+    remaining = _MAX_ENTRIES_READ
+    for path in _audit_files():
+        if remaining <= 0:
+            return
+        tail: collections.deque = collections.deque(maxlen=remaining)
+        try:
+            opener = gzip.open if path.suffix == ".gz" else open
+            with opener(path, "rt", encoding="utf-8", errors="replace") as f:
+                while True:
+                    line = f.readline(_MAX_LINE_BYTES + 1)
+                    if not line:
+                        break
+                    if len(line) > _MAX_LINE_BYTES and not line.endswith("\n"):
+                        # not an entry: skip the rest of this over-long line
+                        while True:
+                            more = f.readline(_MAX_LINE_BYTES)
+                            if not more or more.endswith("\n"):
+                                break
+                        continue
+                    if line.strip():
+                        tail.append(line)
+        except Exception as e:  # noqa: BLE001 - one unreadable file does not hide the others
+            logger.error("Failed to read audit log %s: %s", path, e)
+        for line in tail:
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(entry, dict):
+                remaining -= 1
+                yield entry
 
 
 def _read_audit_entries(
@@ -59,35 +152,22 @@ def _read_audit_entries(
     newest first because that's what an operator wants 95% of the
     time.
     """
-    if not AUDIT_LOG_PATH.exists():
-        return [], 0
-
     entries = []
-    try:
-        with open(AUDIT_LOG_PATH, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                    if action_filter and entry.get("action", "") != action_filter:
-                        continue
-                    if search and search.lower() not in json.dumps(entry).lower():
-                        continue
-                    if date_from and entry.get("timestamp", "") < date_from:
-                        continue
-                    if date_to and entry.get("timestamp", "") > date_to + " 23:59:59":
-                        continue
-                    entries.append(entry)
-                except json.JSONDecodeError:
-                    continue
-    except Exception as e:
-        logger.error("Failed to read audit log: %s", e)
+    needle = search.lower() if search else None
+    for entry in _audit_records():
+        if action_filter and entry.get("action", "") != action_filter:
+            continue
+        if needle and needle not in json.dumps(entry).lower():
+            continue
+        if date_from and entry.get("timestamp", "") < date_from:
+            continue
+        if date_to and entry.get("timestamp", "") > date_to + " 23:59:59":
+            continue
+        entries.append(entry)
 
     field, default = _SORT_KEYS.get(sort_by, _SORT_KEYS["timestamp"])
     reverse = sort_order != "asc"
-    entries.sort(key=lambda e: e.get(field, default) or default, reverse=reverse)
+    entries.sort(key=lambda e: str(e.get(field, default) or default), reverse=reverse)
     total = len(entries)
     return entries[offset:offset + limit], total
 
@@ -134,18 +214,8 @@ async def audit_view(request: Request) -> Response:
     )
 
     # Collect unique action types for filter dropdown
-    action_types = set()
-    if AUDIT_LOG_PATH.exists():
-        try:
-            with open(AUDIT_LOG_PATH, "r") as f:
-                for line in f:
-                    try:
-                        entry = json.loads(line.strip())
-                        action_types.add(entry.get("action", ""))
-                    except (json.JSONDecodeError, KeyError):
-                        pass
-        except Exception:
-            pass
+    action_types = {str(entry.get("action", "")) for entry in _audit_records()}
+    action_types.discard("")
 
     ctx = {
         "active": "audit",
@@ -170,7 +240,10 @@ async def audit_view(request: Request) -> Response:
     # only the table partial so it can be swapped into #audit-table
     # without nesting the entire page inside itself - reported
     # 2026-04-17 with screenshots showing the page rendered twice.
-    is_htmx = request.headers.get("HX-Request") == "true"
+    # A history restore (Back / Forward after the cached page is gone) is an
+    # htmx request too, but it replaces the whole page: it gets the page.
+    is_htmx = (request.headers.get("HX-Request") == "true"
+               and request.headers.get("HX-History-Restore-Request") != "true")
     template = "audit_table_partial.html" if is_htmx else "audit.html"
     return admin_app.render(template, request, ctx)
 
@@ -182,7 +255,18 @@ async def audit_export(request: Request) -> Response:
     if not session:
         return RedirectResponse("/login", status_code=303)
 
-    entries, _ = _read_audit_entries(limit=10000)
+    # the rows the page shows: the same filters and order, not the whole log
+    sort_by = request.query_params.get("sort", "timestamp")
+    sort_order = request.query_params.get("order", "desc")
+    entries, _ = _read_audit_entries(
+        limit=_EXPORT_MAX_ROWS,
+        action_filter=request.query_params.get("action") or None,
+        search=request.query_params.get("search") or None,
+        date_from=request.query_params.get("date_from") or None,
+        date_to=request.query_params.get("date_to") or None,
+        sort_by=sort_by if sort_by in _SORT_KEYS else "timestamp",
+        sort_order=sort_order if sort_order in ("asc", "desc") else "desc",
+    )
 
     output = io.StringIO()
     # QUOTE_ALL is mandatory because details fields can contain

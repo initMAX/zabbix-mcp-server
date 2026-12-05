@@ -39,6 +39,14 @@ class FakeZabbix:
         #: methods answered with HTTP 503 once each
         self.fail_once: set[str] = set()
         self.calls: list[str] = []
+        #: (method, the token the request was signed with), in order
+        self.seen: list[tuple[str, str]] = []
+        #: the same for the probes of the server's own health monitor (host.get for
+        #: one host id): kept apart, because they arrive whenever the monitor runs
+        #: and a test that counts the calls of a tool must not count them
+        self.health_seen: list[tuple[str, str]] = []
+        #: token value -> what host.get answers for it (default: nothing)
+        self.hosts: dict[str, list] = {}
         self.lastaccess: dict[str, int] = {}
         outer = self
 
@@ -72,6 +80,10 @@ class FakeZabbix:
                     return self._send(500, b"oops", "text/plain")
                 token = (self.headers.get("Authorization") or "")[7:] or request.get("auth") or ""
                 params = request.get("params") or {}
+                if method == "host.get" and params == {"output": ["hostid"], "limit": 1}:
+                    outer.health_seen.append((method, token))
+                else:
+                    outer.seen.append((method, token))
 
                 def answer(result=None, error=None):
                     body = {"jsonrpc": "2.0", "id": request.get("id", 1)}
@@ -95,7 +107,7 @@ class FakeZabbix:
                     return answer(error=("Application error.", "API token expired."))
                 outer.lastaccess[info["tokenid"]] = int(time.time())
                 if method == "host.get":
-                    return answer([])
+                    return answer(outer.hosts.get(token, []))
                 if method == "token.get":
                     rows = []
                     for value in outer.tokens.values():

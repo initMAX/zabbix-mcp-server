@@ -18,36 +18,36 @@
 <!-- Stat Cards -->
 <div class="stat-grid">
     <a href="/tokens" class="stat-card" style="text-decoration:none; color:inherit;">
-        <div class="stat-icon">&#x1F511;</div>
+        <div class="stat-icon" aria-hidden="true">&#x1F511;</div>
         <div class="stat-content">
             <div class="stat-value">{{ stats.active_tokens | default(0) }}</div>
             <div class="stat-label">MCP Tokens</div>
         </div>
     </a>
     <a href="/servers" class="stat-card" style="text-decoration:none; color:inherit;">
-        <div class="stat-icon">&#x1F5A5;</div>
+        <div class="stat-icon" aria-hidden="true">&#x1F5A5;</div>
         <div class="stat-content">
             <div class="stat-value">{{ servers | length }}</div>
             <div class="stat-label">Zabbix Servers</div>
             <div id="server-status-list" style="margin-top:8px; min-width:0;">
                 {% for server in servers %}
                 <div style="display:flex; align-items:center; gap:6px; font-size:0.8rem; color:var(--text-muted); min-width:0;">
-                    <span class="status-dot status-dot-yellow status-dot-pulse" data-server="{{ server.name }}" data-tooltip="{{ server.name }}: checking..." style="flex-shrink:0;"></span>
-                    <span data-server-label="{{ server.name }}" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; flex:1;">{{ server.name }}</span>
+                    <span class="status-dot status-dot-yellow status-dot-pulse" data-server="{{ server.name }}" data-tooltip="{{ server.name }}: checking…" style="flex-shrink:0;"></span>
+                    <span data-server-label="{{ server.name }}" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; flex:1;">{{ server.name }}<span class="sr-only"> - checking…</span></span>
                 </div>
                 {% endfor %}
             </div>
         </div>
     </a>
     <a href="/users" class="stat-card" style="text-decoration:none; color:inherit;">
-        <div class="stat-icon">&#x1F465;</div>
+        <div class="stat-icon" aria-hidden="true">&#x1F465;</div>
         <div class="stat-content">
             <div class="stat-value">{{ stats.admin_users | default(0) }}</div>
             <div class="stat-label">Admin Users</div>
         </div>
     </a>
     <a href="/templates" class="stat-card" style="text-decoration:none; color:inherit;">
-        <div class="stat-icon">&#x1F4C4;</div>
+        <div class="stat-icon" aria-hidden="true">&#x1F4C4;</div>
         <div class="stat-content">
             <div class="stat-value">{{ stats.report_templates | default(0) }}</div>
             <div class="stat-label">Report Templates</div>
@@ -57,15 +57,17 @@
 
 <!-- Quick Actions -->
 <div class="quick-actions">
-    <a href="/tokens/create" class="btn btn-primary">&#x1F511; Create Token</a>
-    <a href="/servers" class="btn btn-ghost">&#x1F50C; Test Zabbix Servers</a>
+    {% if current_user_role != 'viewer' %}
+    <a href="/tokens/create" class="btn btn-primary"><span aria-hidden="true">&#x1F511;</span> Create Token</a>
+    {% endif %}
+    <a href="/servers" class="btn btn-ghost"><span aria-hidden="true">&#x1F50C;</span> Zabbix Servers</a>
 </div>
 
 {% if tasks_panel %}
 <!-- Active Tasks (MCP 2025-11-25 experimental Tasks API) -->
 <div class="card" style="margin-top:1.5em;">
     <div class="card-header">
-        <h2 class="card-title">&#x23F1; Active Tasks <span class="tooltip-icon" tabindex="0" data-tooltip="Async task store added in MCP 2025-11-25 (experimental Tasks API). Long-running tools like report_generate (PDF) can return immediately with a CreateTaskResult; clients then poll tasks/get and pull the final payload via tasks/result. Avoids hitting reverse-proxy / Cloudflare 30s timeouts on big reports. Storage is in-memory only - tasks do not survive a server restart.">&#x1F6C8;</span></h2>
+        <h2 class="card-title"><span aria-hidden="true">&#x23F1;</span> Active Tasks <span class="tooltip-icon" tabindex="0" data-tooltip="Async task store added in MCP 2025-11-25 (experimental Tasks API). Long-running tools like report_generate (PDF) can return immediately with a CreateTaskResult; clients then poll tasks/get and pull the final payload via tasks/result. Avoids hitting reverse-proxy / Cloudflare 30s timeouts on big reports. Storage is in-memory only - tasks do not survive a server restart.">&#x1F6C8;</span></h2>
         <span class="text-sm text-muted">In-memory store for long-running tools (report_generate)</span>
     </div>
     <div class="card-body">
@@ -73,8 +75,8 @@
             <div>
                 <div class="text-sm text-muted">Live tasks <span class="tooltip-icon" tabindex="0" data-tooltip="Tasks currently in the store (any state: pending / completed / failed but not yet expired). Capped at the soft limit shown - past that, new tasks.create requests get a clear retryable error (TaskStoreFull). The cap stops a runaway client from pinning the process's RAM.">&#x1F6C8;</span></div>
                 <div class="stat-value">{{ tasks_panel.live }} <span class="text-sm text-muted">/ {{ tasks_panel.max }}</span></div>
-                <div style="background:var(--bg-muted); height:6px; border-radius:3px; overflow:hidden; margin-top:4px;">
-                    <div style="width:{{ tasks_panel.usage_pct }}%; height:100%; background:{% if tasks_panel.usage_pct < 70 %}var(--green){% elif tasks_panel.usage_pct < 90 %}var(--yellow){% else %}var(--red){% endif %};"></div>
+                <div class="capacity-bar" role="progressbar" aria-label="Task store capacity" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ tasks_panel.usage_pct }}">
+                    <div style="width:{{ tasks_panel.usage_pct }}%; background:{% if tasks_panel.usage_pct < 70 %}var(--color-success){% elif tasks_panel.usage_pct < 90 %}var(--color-warning){% else %}var(--color-danger){% endif %};"></div>
                 </div>
                 <div class="text-sm text-muted" style="margin-top:2px;">{{ tasks_panel.usage_pct }}% capacity</div>
             </div>
@@ -84,23 +86,23 @@
                     {% if tasks_panel.oldest_age_s is none %}
                     <span class="text-muted">-</span>
                     {% elif tasks_panel.oldest_age_s < 60 %}
-                    {{ tasks_panel.oldest_age_s }} s
+                    {{ tasks_panel.oldest_age_s }}&nbsp;s
                     {% elif tasks_panel.oldest_age_s < 3600 %}
-                    {{ (tasks_panel.oldest_age_s // 60) }} m
+                    {{ (tasks_panel.oldest_age_s // 60) }}&nbsp;m
                     {% else %}
-                    {{ (tasks_panel.oldest_age_s // 3600) }} h
+                    {{ (tasks_panel.oldest_age_s // 3600) }}&nbsp;h
                     {% endif %}
                 </div>
-                <div class="text-sm text-muted">since createdAt</div>
+                <div class="text-sm text-muted">since it was created</div>
             </div>
             <div>
                 <div class="text-sm text-muted">Default TTL <span class="tooltip-icon" tabindex="0" data-tooltip="Time-to-live applied to a task when the client did not request one explicitly. After this many minutes since createdAt the periodic sweeper drops the task and its result, freeing memory. Tasks the client created with an explicit ttl override this default but are still capped by the TTL ceiling on the right.">&#x1F6C8;</span></div>
-                <div class="stat-value">{{ tasks_panel.default_ttl_min }} min</div>
+                <div class="stat-value">{{ tasks_panel.default_ttl_min }}&nbsp;min</div>
                 <div class="text-sm text-muted">when client omits ttl</div>
             </div>
             <div>
                 <div class="text-sm text-muted">TTL ceiling <span class="tooltip-icon" tabindex="0" data-tooltip="Hard upper bound the server applies to any client-supplied ttl, including ones longer than this. Stops a misbehaving client from pinning a result in memory for days or weeks. Anything above this is silently capped at this value with a log warning.">&#x1F6C8;</span></div>
-                <div class="stat-value">{{ tasks_panel.max_ttl_h }} h</div>
+                <div class="stat-value">{{ tasks_panel.max_ttl_h }}&nbsp;h</div>
                 <div class="text-sm text-muted">max client-supplied</div>
             </div>
         </div>
@@ -120,41 +122,42 @@
         <div class="table-container">
             <table class="table" id="health-table">
                 <thead>
-                    <tr><th>Server</th><th>Status</th><th>Zabbix</th><th>Response</th><th>Last check</th><th>Last OK</th><th>API token expires</th></tr>
+                    <tr><th>Server</th><th>Status</th><th>Zabbix</th><th class="num">Response</th><th>Last check</th><th>Last OK</th><th>API token expires</th></tr>
                 </thead>
                 <tbody>
                     {% for row in _hp.rows %}
                     <tr>
-                        <td>{{ row.name }}</td>
-                        <td>
-                            {% if row.status == 'ok' %}<span class="badge badge-success">ok</span>
-                            {% elif row.status == 'unknown' %}<span class="badge badge-muted">not checked yet</span>
-                            {% elif row.status == 'auth_failed' %}<span class="badge badge-warning">credentials refused</span>
-                            {% else %}<span class="badge badge-danger">{{ row.status }}</span>{% endif %}
+                        <td class="wrap-anywhere">{{ row.name }}</td>
+                        <td class="wrap-anywhere" data-status="{{ row.status }}">
+                            {% if row.status == 'ok' %}<span class="badge badge-success">OK</span>
+                            {% elif row.status == 'unknown' %}<span class="badge badge-muted">Not checked yet</span>
+                            {% elif row.status == 'auth_failed' %}<span class="badge badge-warning">Credentials refused</span>
+                            {% else %}<span class="badge badge-danger">{{ (row.status | string | replace('_', ' ') | capitalize) }}</span>{% endif %}
                             {% if row.reason %}<div class="text-sm text-muted" style="margin-top:2px;">{{ row.reason }}{% if row.error %}: {{ row.error }}{% endif %}</div>{% endif %}
                             {% if row.since %}<div class="text-sm text-muted">since {{ row.since }}</div>{% endif %}
                         </td>
                         <td>{{ row.version or '-' }}</td>
-                        <td>{% if row.response_ms is not none %}{{ row.response_ms }} ms{% else %}-{% endif %}</td>
+                        <td class="num">{% if row.response_ms is not none %}{{ row.response_ms }}&nbsp;ms{% else %}-{% endif %}</td>
                         <td class="text-sm text-muted">{{ row.checked or '-' }}</td>
                         <td class="text-sm text-muted">{{ row.last_ok or 'never' }}</td>
                         <td>
                             {% if row.token_expiry == 'never' %}<span class="text-muted">never</span>
-                            {% elif row.token_expiry %}<span {% if row.token_soon %}style="color:var(--color-warning); font-weight:600;"{% endif %}>{{ row.token_expiry }}{% if row.token_days is not none %} ({{ row.token_days if row.token_days > 0 else 0 }} d){% endif %}</span>
+                            {% elif row.token_expiry and row.token_days is not none and row.token_days <= 0 %}<span class="badge badge-danger">Expired</span> <span class="text-sm" style="color:var(--color-danger-text, var(--color-danger)); font-weight:600;">{{ row.token_expiry }}</span>
+                            {% elif row.token_expiry %}<span {% if row.token_soon %}style="color:var(--color-warning-text, var(--color-warning)); font-weight:600;"{% endif %}>{{ row.token_expiry }}{% if row.token_days is not none %} ({{ row.token_days }}&nbsp;d){% endif %}</span>
                             {% else %}<span class="text-muted">-</span>{% endif %}
                         </td>
                     </tr>
                     {% else %}
-                    <tr><td colspan="7" class="text-center text-muted" style="padding:16px;">No Zabbix server configured</td></tr>
+                    <tr data-empty="true"><td colspan="7" class="text-center text-muted" style="padding:16px;">No Zabbix server configured</td></tr>
                     {% endfor %}
                 </tbody>
             </table>
         </div>
         <div class="text-sm text-muted" style="margin-top:8px;">
-            {% if _hp.interval > 0 %}Checked every {{ _hp.interval }} s, {{ _hp.timeout }} s timeout{% if _hp.last_run %}; last run {{ _hp.last_run }}{% endif %}.
+            {% if _hp.interval > 0 %}Checked every {{ _hp.interval }}&nbsp;s, {{ _hp.timeout }}&nbsp;s timeout{% if _hp.last_run %}; last run {{ _hp.last_run }}{% endif %}. Times are in the time zone of the server.
             {% else %}The background check is off (Health Check Interval is 0 in Settings); a server is checked when somebody asks.{% endif %}
             The status (without the error text) is also on <code>/health</code> for a caller with an MCP token and on <code>/health/ready</code> (200, or 503 when no Zabbix server works).
-            "-" in the last column: Zabbix did not tell (password login, a release before 5.4, or a token it could not single out).
+            &ldquo;-&rdquo; in the last column: Zabbix did not tell (password login, a release before 5.4, or a token it could not single out).
         </div>
     </div>
 </div>
@@ -167,19 +170,19 @@
     <div class="card-header">
         <h2 class="card-title">Configuration <span class="tooltip-icon" tabindex="0" data-tooltip="A change saved in the portal is applied to the running server at once, without a restart and without cutting client connections: tokens, Zabbix servers, the access lists, limits, reporting, logging, a renewed TLS certificate. A few settings cannot change in a running process and wait for a restart: the listen address and port, the transport, the tool catalog switches, turning TLS or OAuth on or off, the portal port. They are marked 'restart' in Settings. A file edited by hand is applied with the Apply button here, with 'systemctl reload zabbix-mcp-server' or with 'install.sh reload'; a save in the portal does not apply such edits on the quiet. A file that does not load changes nothing: the server keeps the configuration it runs with.">&#x1F6C8;</span></h2>
         {% if _cs.file_error %}<span class="badge badge-danger">config.toml does not load</span>
-        {% elif _cs.file_changed %}<span class="badge badge-warning">changed on disk, not applied</span>
+        {% elif _cs.file_changed %}<span class="badge badge-warning">Changed on disk, not applied</span>
         {% elif _cs.pending %}<span class="badge badge-warning">{{ _cs.pending | length }} waiting for a restart</span>
-        {% else %}<span class="badge badge-success">in effect</span>{% endif %}
+        {% else %}<span class="badge badge-success">In effect</span>{% endif %}
     </div>
     <div class="card-body">
         {% if _cs.file_error %}
-        <div style="padding:10px 14px; margin-bottom:12px; border-radius:var(--radius-md); background:rgba(239,68,68,0.1); border:1px solid var(--color-danger);">
+        <div class="wrap-anywhere" style="padding:10px 14px; margin-bottom:12px; border-radius:var(--radius-md); background:rgba(239,68,68,0.1); border:1px solid var(--color-danger);">
             The file on disk does not load, so nothing of it is applied and the server keeps the configuration it runs with. A restart would fail until it is fixed: {{ _cs.file_error }}
         </div>
         {% elif _cs.file_changed %}
         <div style="padding:10px 14px; margin-bottom:12px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); display:flex; align-items:center; justify-content:space-between; gap:12px;">
             <span>config.toml was changed outside the portal and is not applied yet.</span>
-            {% if current_user_role == 'admin' %}<button type="button" class="btn btn-warning btn-sm" onclick="applyConfig()">Apply now</button>{% endif %}
+            {% if current_user_role == 'admin' %}<button type="button" class="btn btn-warning btn-sm" onclick="applyConfig(this)" style="white-space:nowrap;">Apply now</button>{% endif %}
         </div>
         {% endif %}
         {% if _cs.pending %}
@@ -188,7 +191,7 @@
                 <thead><tr><th>Waiting for a restart</th><th>Running with</th><th>In config.toml</th><th>Why</th></tr></thead>
                 <tbody>
                     {% for c in _cs.pending %}
-                    <tr><td>{{ c.label }}</td><td class="monospace text-sm">{{ c.old or '-' }}</td><td class="monospace text-sm">{{ c.new or '-' }}</td><td class="text-sm text-muted">{{ c.why }}</td></tr>
+                    <tr><td>{{ c.label }}</td><td class="monospace text-sm wrap-anywhere">{{ c.old or '-' }}</td><td class="monospace text-sm wrap-anywhere">{{ c.new or '-' }}</td><td class="text-sm text-muted">{{ c.why }}</td></tr>
                     {% endfor %}
                 </tbody>
             </table>
@@ -200,7 +203,7 @@
         {% if _cs.last_at %}
         <div class="text-sm text-muted" style="margin-top:10px;">
             Last reload {{ _cs.last_at }}{% if _cs.last_source %} ({{ _cs.last_source }}{% if _cs.last_user %}, {{ _cs.last_user }}{% endif %}){% endif %}:
-            {% if _cs.last_ok %}{{ _cs.last_summary }}{% else %}<span style="color:var(--color-danger);">{{ _cs.last_summary }}</span>{% endif %}
+            {% if _cs.last_ok %}<span class="wrap-anywhere">{{ _cs.last_summary }}</span>{% else %}<span class="wrap-anywhere" style="color:var(--color-danger-text, var(--color-danger));">{{ _cs.last_summary }}</span>{% endif %}
         </div>
         {% endif %}
     </div>
@@ -241,10 +244,10 @@
         {% if access_panel.rows %}
         <div class="table-container" style="border:none; margin-top:12px;">
             <table>
-                <thead><tr><th>Refused because of</th><th>Value sent</th><th>Requests</th><th>Last seen</th></tr></thead>
+                <thead><tr><th>Refused because of</th><th>Value sent</th><th class="num">Requests</th><th>Last seen</th></tr></thead>
                 <tbody>
                     {% for row in access_panel.rows %}
-                    <tr><td>{{ row.kind }}</td><td><code>{{ row.value }}</code></td><td>{{ row.count }}</td><td>{{ row.last }}</td></tr>
+                    <tr><td>{{ row.kind }}</td><td class="wrap-anywhere"><code>{{ row.value }}</code></td><td class="num">{{ row.count }}</td><td>{{ row.last }}</td></tr>
                     {% endfor %}
                 </tbody>
             </table>
@@ -258,19 +261,19 @@
 <div class="card" style="margin-top:1.5em;">
     <div class="card-header">
         <h2 class="card-title">Recent Activity</h2>
-        <span class="text-sm text-muted">Latest activity</span>
+        <span class="text-sm text-muted">Latest activity, in the time zone of the server</span>
     </div>
     <div class="card-body">
         <div class="table-container" style="border:none;">
             <table>
                 <thead>
                     <tr>
-                        {% set _arrows %}<span class="sort-arrows"><span class="sort-arrow sort-arrow-up">&#x2191;</span><span class="sort-arrow sort-arrow-down">&#x2193;</span></span>{% endset %}
-                        <th class="sortable">Timestamp{{ _arrows }}</th>
-                        <th class="sortable">Action{{ _arrows }}</th>
-                        <th class="sortable">User{{ _arrows }}</th>
-                        <th class="sortable">Target{{ _arrows }}</th>
-                        <th class="sortable">IP{{ _arrows }}</th>
+                        {% set _arrows %}<span class="sort-arrows" aria-hidden="true"><span class="sort-arrow sort-arrow-up">&#x2191;</span><span class="sort-arrow sort-arrow-down">&#x2193;</span></span>{% endset %}
+                        <th class="sortable" tabindex="0" aria-sort="none">Timestamp{{ _arrows }}</th>
+                        <th class="sortable" tabindex="0" aria-sort="none">Action{{ _arrows }}</th>
+                        <th class="sortable" tabindex="0" aria-sort="none">User{{ _arrows }}</th>
+                        <th class="sortable" tabindex="0" aria-sort="none">Target{{ _arrows }}</th>
+                        <th class="sortable" tabindex="0" aria-sort="none">IP{{ _arrows }}</th>
                     </tr>
                 </thead>
                 <tbody id="recent-activity-body">
@@ -280,12 +283,12 @@
                         <td class="text-sm text-muted">{{ entry.timestamp }}</td>
                         <td><span class="badge badge-primary">{{ entry.action }}</span></td>
                         <td>{{ entry.user }}</td>
-                        <td>{{ entry.target_type }}{% if entry.target_id %} {{ entry.target_id }}{% endif %}</td>
+                        <td class="wrap-anywhere">{{ entry.target_type }}{% if entry.target_id %} {{ entry.target_id }}{% endif %}</td>
                         <td class="monospace text-sm">{{ entry.ip }}</td>
                     </tr>
                     {% endfor %}
                     {% else %}
-                    <tr>
+                    <tr data-empty="true">
                         <td colspan="5" class="text-center text-muted" style="padding:24px;">No recent activity</td>
                     </tr>
                     {% endif %}
@@ -300,8 +303,15 @@
 <script>
 // Async check Zabbix server status — update dots from yellow/pulsing to green/red
 (function() {
+    var sessionEnded = false;
     fetch('/api/server-status')
-        .then(function(r) { return r.json(); })
+        .then(function(r) {
+            // An expired session answers 401 (or a login page): that says
+            // nothing about the servers, so do not read it as their state.
+            if (r.status === 401 || r.status === 403 || r.redirected) sessionEnded = true;
+            if (!r.ok || r.redirected) throw new Error('HTTP ' + r.status);
+            return r.json();
+        })
         .then(function(data) {
             document.querySelectorAll('.status-dot[data-server]').forEach(function(dot) {
                 var name = dot.dataset.server;
@@ -311,17 +321,17 @@
                 if (info && info.status === 'online') {
                     dot.classList.add('status-dot-green');
                     dot.dataset.tooltip = name + ': online (Zabbix ' + info.version + ')';
-                    if (label) label.textContent = name + ' — Zabbix ' + info.version;
+                    if (label) label.textContent = name + ' - Zabbix ' + info.version;
                 } else if (info && info.status === 'token_error') {
                     dot.classList.add('status-dot-yellow');
                     dot.dataset.tooltip = name + ': API online (Zabbix ' + info.version + ') but token invalid';
-                    if (label) { label.textContent = name + ' — Zabbix ' + info.version + ' '; var warn = document.createElement('span'); warn.style.color = 'var(--color-warning)'; warn.textContent = 'token invalid'; label.appendChild(warn); }
+                    if (label) { label.textContent = name + ' - Zabbix ' + info.version + ' '; var warn = document.createElement('span'); warn.style.color = 'var(--color-warning-text, var(--color-warning))'; warn.textContent = 'token invalid'; label.appendChild(warn); }
                 } else if (info && info.status === 'config_error') {
                     // Section skipped at boot - restarting cannot load it,
                     // the [zabbix.<name>] config has to be fixed (issue #61).
                     dot.classList.add('status-dot-red');
                     dot.dataset.tooltip = name + ': config error - ' + info.error + ' (fix the [zabbix.' + name + '] section; it is applied when saved)';
-                    if (label) { label.title = info.error; label.textContent = name + ' — '; var err = document.createElement('span'); err.style.color = 'var(--color-danger)'; err.textContent = 'config error'; label.appendChild(err); }
+                    if (label) { label.title = info.error; label.textContent = name + ' - '; var err = document.createElement('span'); err.style.color = 'var(--color-danger-text, var(--color-danger))'; err.textContent = 'config error'; label.appendChild(err); }
                 } else {
                     dot.classList.add('status-dot-red');
                     var errMsg = info ? info.error || 'error' : 'not configured';
@@ -329,9 +339,9 @@
                     // summary because the card is narrow and python traceback strings
                     // (urlopen errors, etc.) will wrap and blow the card height out.
                     var shortMsg = errMsg.split(':')[0].substring(0, 40);
-                    if (errMsg.length > shortMsg.length) shortMsg += '...';
+                    if (errMsg.length > shortMsg.length) shortMsg += '…';
                     dot.dataset.tooltip = name + ': ' + errMsg;
-                    if (label) { label.title = errMsg; label.textContent = name + ' — ' + shortMsg; }
+                    if (label) { label.title = errMsg; label.textContent = name + ' - ' + shortMsg; }
                 }
             });
         })
@@ -339,10 +349,11 @@
             document.querySelectorAll('.status-dot[data-server]').forEach(function(dot) {
                 var name = dot.dataset.server;
                 dot.classList.remove('status-dot-yellow', 'status-dot-pulse');
-                dot.classList.add('status-dot-red');
-                dot.dataset.tooltip = name + ': check failed';
+                var why = sessionEnded ? 'session ended, sign in again' : 'check failed';
+                dot.classList.add(sessionEnded ? 'status-dot-yellow' : 'status-dot-red');
+                dot.dataset.tooltip = name + ': ' + why;
                 var label = document.querySelector('[data-server-label="' + name + '"]');
-                if (label) label.textContent = name + ' — check failed';
+                if (label) label.textContent = name + ' - ' + why;
             });
         });
 })();

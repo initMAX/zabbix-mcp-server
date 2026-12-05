@@ -16,6 +16,8 @@
 #}
 {% extends "base.html" %}
 
+{% block title %}Availability Report{% endblock %}
+
 {% block content %}
 <div class="header">
     <div class="header-left">
@@ -23,47 +25,47 @@
     </div>
     {% if logo_base64 %}
     <div class="header-right">
-        <img src="{{ logo_base64 }}" alt="Logo">
+        <img src="{{ logo_base64 }}" alt="{{ company or 'Company' }} logo">
     </div>
     {% endif %}
 </div>
 
-<h1>{{ company }} / Availability Report</h1>
+<h1>{% if company %}{{ company }} / {% endif %}Availability Report</h1>
 
 <h2>General Information</h2>
 <table class="info-table">
     <tr>
-        <th>Company</th>
+        <th scope="row">Company</th>
         <td>{{ company }}</td>
     </tr>
     <tr>
-        <th>Report Type</th>
+        <th scope="row">Report Type</th>
         <td>Availability</td>
     </tr>
     <tr>
-        <th>Report Period</th>
-        <td>{{ period_from }} &mdash; {{ period_to }}</td>
+        <th scope="row">Report Period</th>
+        <td>{{ period_from }} - {{ period_to }}</td>
     </tr>
     <tr>
-        <th>Service Hours</th>
+        <th scope="row">Service Hours</th>
         <td>{{ service_hours | default("24x7", true) }}</td>
     </tr>
     <tr>
-        <th>Operational Hours</th>
+        <th scope="row">Operational Hours</th>
         <td>{{ operational_hours | default("24x7", true) }}</td>
     </tr>
 </table>
 
 <h2>Overall Availability</h2>
 <div class="gauge-container">
-    <svg width="200" height="120" viewBox="0 0 200 120">
+    <svg width="200" height="120" viewBox="0 0 200 120" role="img" aria-label="Overall availability {{ "%.2f"|format(availability_pct) }} percent">
         <!-- Background arc -->
         <path d="M 20 100 A 80 80 0 0 1 180 100" fill="none" stroke="#e0e0e0" stroke-width="12"/>
         <!-- Value arc -->
         {% if availability_pct > 0 %}
         <path d="{{ gauge_arc_path }}" fill="none" stroke="#4caf50" stroke-width="12" stroke-linecap="round"/>
         {% endif %}
-        <text x="100" y="90" text-anchor="middle" font-size="28" font-weight="600" fill="#333">{{ "%.2f"|format(availability_pct) }}%</text>
+        <text x="100" y="90" text-anchor="middle" font-size="28" font-weight="600" fill="#333">{{ "%.2f"|format(([availability_pct, 99.99] | min) if availability_pct < 100 else availability_pct) }}%</text>
         <text x="20" y="115" font-size="10" fill="#666">0</text>
         <text x="95" y="18" font-size="10" fill="#666">50</text>
         <text x="170" y="115" font-size="10" fill="#666">100</text>
@@ -83,22 +85,26 @@
 </div>
 
 <h2>Host Availability</h2>
+{% if not hosts %}
+<p class="empty-note">No hosts were found for this selection, so there is nothing to measure. The 100 % above is the empty result, not a measurement.</p>
+{% else %}
 <table>
     <thead>
         <tr>
-            <th>Host</th>
-            <th>Event Count</th>
-            <th>Average Availability</th>
+            <th scope="col">Host</th>
+            <th scope="col" class="num">Event Count</th>
+            <th scope="col" class="num">Average Availability</th>
         </tr>
     </thead>
     <tbody>
         {% for host in hosts %}
         <tr>
             <td>{{ host.name }}</td>
-            <td>{{ host.event_count }}</td>
-            <td>{{ "%.2f"|format(host.availability_pct) }}%</td>
+            <td class="num">{{ host.event_count }}</td>
+            <td class="num">{{ "%.2f"|format(([host.availability_pct, 99.99] | min) if host.availability_pct < 100 else host.availability_pct) }}%</td>
         </tr>
         {% endfor %}
     </tbody>
 </table>
+{% endif %}
 {% endblock %}

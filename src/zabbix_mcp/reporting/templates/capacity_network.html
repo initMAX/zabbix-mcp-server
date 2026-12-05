@@ -16,6 +16,8 @@
 #}
 {% extends "base.html" %}
 
+{% block title %}Network Capacity Report{% endblock %}
+
 {% block content %}
 <div class="header">
     <div class="header-left">
@@ -23,29 +25,29 @@
     </div>
     {% if logo_base64 %}
     <div class="header-right">
-        <img src="{{ logo_base64 }}" alt="Logo">
+        <img src="{{ logo_base64 }}" alt="{{ company or 'Company' }} logo">
     </div>
     {% endif %}
 </div>
 
-<h1>{{ company }} / Capacity Report</h1>
+<h1>{% if company %}{{ company }} / {% endif %}Capacity Report</h1>
 
 <h2>General Information</h2>
 <table class="info-table">
     <tr>
-        <th>Company</th>
+        <th scope="row">Company</th>
         <td>{{ company }}</td>
     </tr>
     <tr>
-        <th>Report Type</th>
+        <th scope="row">Report Type</th>
         <td>Network</td>
     </tr>
     <tr>
-        <th>Report Period</th>
-        <td>{{ period_from }} &mdash; {{ period_to }}</td>
+        <th scope="row">Report Period</th>
+        <td>{{ period_from }} - {{ period_to }}</td>
     </tr>
     <tr>
-        <th>Number of Landlines</th>
+        <th scope="row">Number of Hosts</th>
         <td>{{ landline_count | default(hosts | length, true) }}</td>
     </tr>
 </table>
@@ -57,10 +59,10 @@
 <table>
     <thead>
         <tr>
-            <th style="width: 30%;">Endpoint</th>
-            <th style="width: 30%;">Avg. CPU Usage</th>
-            <th style="width: 20%;">Min. CPU Usage</th>
-            <th style="width: 20%;">Max. CPU Usage</th>
+            <th scope="col" style="width: 30%;">Endpoint</th>
+            <th scope="col" style="width: 30%;">Avg. CPU Usage</th>
+            <th scope="col" class="num" style="width: 20%;">Min. CPU Usage</th>
+            <th scope="col" class="num" style="width: 20%;">Max. CPU Usage</th>
         </tr>
     </thead>
     <tbody>
@@ -71,50 +73,63 @@
                 <div style="display: flex; align-items: center; gap: 8px;">
                     <div class="bar" style="flex: 1;">
                         <div class="bar-fill {% if row.avg < 60 %}green{% elif row.avg < 85 %}yellow{% else %}red{% endif %}"
-                             style="width: {{ row.avg }}%;"></div>
+                             style="width: {{ [[row.avg, 0] | max, 100] | min }}%;"></div>
                     </div>
                     <span>{{ "%.1f"|format(row.avg) }}%</span>
                 </div>
             </td>
-            <td>{{ "%.1f"|format(row.min) }}%</td>
-            <td>{{ "%.1f"|format(row.max) }}%</td>
+            <td class="num">{{ "%.1f"|format(row.min) }}%</td>
+            <td class="num">{{ "%.1f"|format(row.max) }}%</td>
         </tr>
         {% endfor %}
     </tbody>
 </table>
 {% endif %}
 
+{% if not hosts %}
+<p class="empty-note">No hosts with network interface data were found for this selection.</p>
+{% endif %}
 {% for host in hosts %}
-<h3>{{ host.name }} &mdash; Network Interfaces</h3>
+<h3>{{ host.name }} - Network Interfaces</h3>
+{% if not host.interfaces %}
+<p class="empty-note">No interface with traffic data in the period.</p>
+{% else %}
 <table>
     <thead>
         <tr>
-            <th style="width: 25%;">Endpoint</th>
-            <th style="width: 20%;">Bandwidth (Mbit/s)</th>
-            <th style="width: 25%;">Avg. CPU Usage</th>
-            <th style="width: 15%;">Min. CPU Usage</th>
-            <th style="width: 15%;">Max. CPU Usage</th>
+            <th scope="col" style="width: 25%;">Endpoint</th>
+            <th scope="col" class="num" style="width: 20%;">Bandwidth (Mbit/s)</th>
+            <th scope="col" style="width: 25%;">Avg. CPU Usage</th>
+            <th scope="col" class="num" style="width: 15%;">Min. CPU Usage</th>
+            <th scope="col" class="num" style="width: 15%;">Max. CPU Usage</th>
         </tr>
     </thead>
     <tbody>
         {% for iface in host.interfaces %}
         <tr>
-            <td>{{ iface.name }}</td>
-            <td>{{ "%.2f"|format(iface.bandwidth_mbps) }}</td>
+            <th scope="row" style="background:none; color:#333; font-weight:400;">{{ iface.name }}</th>
+            <td class="num">{{ "%.2f"|format(iface.bandwidth_mbps) }}</td>
+            {% if iface.cpu_known is defined and not iface.cpu_known %}
+            <td colspan="3" class="nodata">n/a - no CPU data for this host in the period</td>
+            {% else %}
             <td>
                 <div style="display: flex; align-items: center; gap: 8px;">
                     <div class="bar" style="flex: 1;">
                         <div class="bar-fill {% if iface.cpu_avg < 60 %}green{% elif iface.cpu_avg < 85 %}yellow{% else %}red{% endif %}"
-                             style="width: {{ iface.cpu_avg }}%;"></div>
+                             style="width: {{ [[iface.cpu_avg, 0] | max, 100] | min }}%;"></div>
                     </div>
-                    <span>{{ "%.1f"|format(iface.cpu_avg) }}%</span>
+                    <span class="num">{{ "%.1f"|format(iface.cpu_avg) }}%</span>
                 </div>
             </td>
-            <td>{{ "%.1f"|format(iface.cpu_min) }}%</td>
-            <td>{{ "%.1f"|format(iface.cpu_max) }}%</td>
+            <td class="num">{{ "%.1f"|format(iface.cpu_min) }}%</td>
+            <td class="num">{{ "%.1f"|format(iface.cpu_max) }}%</td>
+            {% endif %}
         </tr>
         {% endfor %}
     </tbody>
 </table>
+{% endif %}
 {% endfor %}
+{% if hosts or cpu_rows %}<p class="legend">Bar colour: green below 60&nbsp;%, orange from 60&nbsp;%, red from 85&nbsp;% average usage.</p>
+{% endif %}
 {% endblock %}

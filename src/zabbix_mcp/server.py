@@ -2156,6 +2156,8 @@ def _make_request_context_middleware(inner_app, trusted_proxies: list[str]):
         current_client_ip as _cip_var,
         current_request_base as _rb_var,
         current_token_info as _cti_var,
+        current_zabbix_tokens as _zt_var,
+        parse_zabbix_token_header,
     )
 
     # held in a dict so that a reload can put a new list in (set_trusted below)
@@ -2190,14 +2192,24 @@ def _make_request_context_middleware(inner_app, trusted_proxies: list[str]):
                     peer = None
             elif scope["type"] == "http":
                 base = _forwarded_base_from_headers(dict(scope.get("headers", [])))
+        # the caller's own Zabbix token(s), for servers with user_token on; a
+        # dict (maybe empty) marks "this is an MCP request" for ClientManager
+        zabbix_tokens: dict[str, str] | None = None
+        if scope["type"] == "http":
+            zabbix_tokens = {}
+            for name, value in scope.get("headers", []):
+                if name == b"x-zabbix-token":
+                    zabbix_tokens.update(parse_zabbix_token_header(value.decode("latin-1")))
         _cip_var.set(peer)
         _rb_var.set(base)
+        _zt_var.set(zabbix_tokens)
         try:
             await inner_app(scope, receive, send)
         finally:
             _cti_var.set(None)
             _cip_var.set(None)
             _rb_var.set(None)
+            _zt_var.set(None)
 
     _middleware.set_trusted = set_trusted
     return _middleware
@@ -2745,6 +2757,45 @@ def _unknown_arguments_message(
     return f"{' '.join(parts)} Nothing was sent to Zabbix. Parameters of {tool_name}: {listed}."
 
 
+_INPUT_VALUE_RE = re.compile(r"\s*\[?type=[a-z_]+, input_value=.*?, input_type=[A-Za-z_.]+\]?", re.S)
+
+
+def _argument_strings(value: Any, out: list[str], depth: int = 0) -> None:
+    """Every string and number in the arguments of a call, as text (bounded)."""
+    if depth > 6 or len(out) > 400:
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _argument_strings(item, out, depth + 1)
+    elif isinstance(value, (list, tuple, set)):
+        for item in value:
+            _argument_strings(item, out, depth + 1)
+    elif isinstance(value, str):
+        if value:
+            out.append(value)
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        out.append(str(value))
+
+
+def _audit_error_text(error: BaseException, arguments: Any, keep: set[str]) -> str:
+    """Why a tool call failed, for the audit log, with nothing of its arguments in it.
+
+    The log is read by every portal role, and an error message quotes input:
+    pydantic prints ``input_value='...'``, "Unknown Zabbix server 'x'" names
+    the argument, Zabbix quotes the object name. So the validator's quoted
+    input is cut out, and every argument value that still occurs in the text
+    is replaced by ``[argument]`` (names of configured Zabbix servers stay).
+    """
+    text = _INPUT_VALUE_RE.sub("", str(error))
+    values: list[str] = []
+    _argument_strings(arguments, values)
+    for value in sorted({v for v in values if len(v) >= 3 and v not in keep}, key=len, reverse=True):
+        if value in text:
+            text = text.replace(value, "[argument]")
+    text = " ".join(text.split())
+    return text if len(text) <= 300 else text[:297] + "..."
+
+
 class ZabbixMCPServer(MCPServer):
     """``MCPServer`` that refuses a call carrying an argument its tool does
     not have, instead of dropping the argument and running the rest
@@ -2754,10 +2805,70 @@ class ZabbixMCPServer(MCPServer):
     #: zabbix_mcp.usage.UsageStats, or None: every call that comes through here
     #: is counted for its caller and its tool (issue #116)
     usage: Any = None
+    #: the AppConfig and the ClientManager, for the audit row of a tool call
+    #: ([server].audit_tool_calls); None over stdio and in tests
+    audit_config: Any = None
+    audit_clients: Any = None
+
+    def _audit_tool_call(self, name: str, arguments: dict[str, Any], ok: bool, error: BaseException | None,
+                         seconds: float, record: dict | None = None) -> None:
+        """One row in the portal's audit log for a tool call.
+
+        Until v1.46 the audit log knew only what was done in the portal, so on
+        a server that is used through MCP all day it stayed nearly empty.
+        Written: who (the MCP token or OAuth client), which tool, which Zabbix
+        server, under whose Zabbix identity, whether it worked and if not why,
+        how long it took. Never the arguments or the answer: they can hold
+        anything, credentials included.
+        """
+        config = self.audit_config
+        if config is None:
+            return
+        mode = getattr(config.server, "audit_tool_calls", "writes")
+        if mode == "off":
+            return
+        tool = self._tool_manager.get_tool(name)
+        if tool is None:
+            return
+        annotations = getattr(tool, "annotations", None)
+        reads_only = bool(getattr(annotations, "readOnlyHint", getattr(annotations, "read_only_hint", False)))
+        if reads_only and mode != "all":
+            return
+        from zabbix_mcp.admin.audit_writer import write_audit
+        from zabbix_mcp.token_store import current_client_ip, current_token_info
+        from zabbix_mcp.usage import caller_of
+        _caller, label, kind = caller_of(current_token_info.get())
+        details: dict[str, Any] = {"result": "ok" if ok else "failed", "ms": int(seconds * 1000),
+                                   "kind": "write" if not reads_only else "read", "caller": kind}
+        clients = self.audit_clients
+        known = set(getattr(clients, "server_names", None) or []) if clients is not None else set()
+        if record and record.get("server"):
+            # what ClientManager.call really used for this tool call
+            details["zabbix_server"] = str(record["server"])[:64]
+            details["zabbix_identity"] = record.get("identity", "shared token")
+        else:
+            # no Zabbix call was made (refused before it, or a tool that makes
+            # none): the server is named only when the argument is a configured
+            # name - anything else is an argument value and stays out of the log
+            server = arguments.get("server") if isinstance(arguments, dict) else None
+            if isinstance(server, str) and server in known:
+                details["zabbix_server"] = server
+        if not ok and error is not None:
+            # argument NAMES the tool does not have are the caller's text as well
+            schema = getattr(tool, "parameters", None) or {}
+            declared = set((schema.get("properties") or {}).keys()) if isinstance(schema, dict) else set()
+            stray = [k for k in arguments if isinstance(k, str) and k not in declared] if isinstance(arguments, dict) else []
+            details["error"] = _audit_error_text(error, [arguments, stray], known)
+        write_audit(action="tool_call", user=label, target_type="tool", target_id=name, details=details,
+                    ip=current_client_ip.get() or "")
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
         started = time.monotonic()
         ok = False
+        failure: BaseException | None = None
+        from zabbix_mcp.client import current_call_record
+        call_record: dict = {}
+        current_call_record.set(call_record)
         try:
             if self.reject_unknown_arguments:
                 tool = self._tool_manager.get_tool(name)
@@ -2769,7 +2880,14 @@ class ZabbixMCPServer(MCPServer):
             result = await super().call_tool(name, arguments, context)
             ok = not bool(getattr(result, "is_error", getattr(result, "isError", False)))
             return result
+        except Exception as exc:
+            failure = exc
+            raise
         finally:
+            try:
+                self._audit_tool_call(name, arguments, ok, failure, time.monotonic() - started, call_record)
+            except Exception:  # noqa: BLE001 - the audit row must never fail a call
+                logger.debug("Audit: tool call not written", exc_info=True)
             usage = self.usage
             if usage is not None:
                 try:
@@ -3997,12 +4115,34 @@ def _register_tools(
                     # of the backup matrix, "generated at" stamp).
                     tz = await asyncio.to_thread(resolve_zone, client_manager, srv)
 
+                    if not str(hostgroupid).strip().isdigit():
+                        raise ToolError(
+                            "hostgroupid must be the numeric id of a host group (hostgroup_get returns it "
+                            "as groupid), not its name.")
+                    # one tool call, counted once: the dozens of Zabbix calls a
+                    # report makes for its hosts are not counted one by one
+                    from zabbix_mcp.client import _calling_client, rate_limit_counted
+                    try:
+                        client_manager._rate_limiter.check(_calling_client())
+                    except RateLimitError as exc:
+                        raise ToolError(str(exc) or "Rate limit exceeded. Try again in a minute.")
                     fetcher = getattr(data_fetcher, f"fetch_{report_type}_data")
-                    context = await asyncio.to_thread(
-                        fetcher, client_manager, srv,
-                        {"hostgroupid": hostgroupid, "period": period, "period_from": _period_from, "period_to": _period_to, "company": company or report_engine.company_name},
-                        tz=tz,
-                    )
+                    _counted = rate_limit_counted.set(True)
+                    try:
+                        context = await asyncio.to_thread(
+                            fetcher, client_manager, srv,
+                            {"hostgroupid": hostgroupid, "period": period, "period_from": _period_from, "period_to": _period_to, "company": company or report_engine.company_name},
+                            tz=tz,
+                        )
+                    finally:
+                        # whatever happens in the fetch, the next call of this
+                        # caller is counted again
+                        rate_limit_counted.reset(_counted)
+                    if company:
+                        # the caller's company name for this one report; it was
+                        # handed to the fetcher only, which has no use for it,
+                        # so the document kept the configured name
+                        context["company"] = company
                     pdf_bytes = await asyncio.to_thread(
                         report_engine.generate_report, report_type, context, template=template or None, tz=tz,
                     )
@@ -4021,7 +4161,7 @@ def _register_tools(
 
                     summary: dict[str, Any] = {
                         "report_type": report_type,
-                        "pages": len(pdf_bytes) // 3000 + 1,
+                        "pages": getattr(pdf_bytes, "pages", 0) or (len(pdf_bytes) // 3000 + 1),
                         "size_kb": round(len(pdf_bytes) / 1024, 1),
                     }
 
@@ -4151,6 +4291,14 @@ def _register_tools(
                     return json.dumps(summary)
                 except ToolError:
                     raise
+                except (RateLimitError, ValueError) as exc:
+                    # the caller's to read and act on: the rate limit, a server that
+                    # takes only the caller's own Zabbix token, an unknown server
+                    from zabbix_mcp.client import CallerTokenRequired
+                    if isinstance(exc, (RateLimitError, CallerTokenRequired)):
+                        raise ToolError(str(exc) or "Rate limit exceeded. Try again in a minute.")
+                    logger.exception("Report generation failed for type '%s'", report_type)
+                    raise ToolError("Report generation failed - see server logs.")
                 except Exception as exc:
                     logger.exception("Report generation failed for type '%s'", report_type)
                     # Do NOT echo the raw exception - WeasyPrint /
@@ -4570,6 +4718,7 @@ def _serve(asgi_app: Any, uvicorn_kwargs: dict[str, Any], streams: "_StopNotific
 _CORS_REQUEST_HEADERS = [
     "Authorization", "Content-Type", "Accept",
     "Mcp-Session-Id", "Mcp-Protocol-Version", "Last-Event-ID", "Mcp-Method", "Mcp-Name",
+    "X-Zabbix-Token",
 ]
 _CORS_EXPOSED_HEADERS = ["Mcp-Session-Id", "Mcp-Protocol-Version", "WWW-Authenticate"]
 
@@ -4770,6 +4919,77 @@ class _LiveCORS:
         await self._handler(scope, receive, send)
 
 
+class _McpBodyLimit:
+    """Refuse a request body larger than its route can use (HTTP 413), on the MCP port.
+
+    The admin portal has had this since v1.42 (``admin.app._BodyLimitMiddleware``),
+    the MCP port had not: the OAuth sign-in form is served here, and it is
+    parsed before the credentials are looked at and before the throttle
+    counts the attempt, so one unauthenticated POST of a few hundred
+    megabytes was held in memory. ``/mcp``, ``/token`` and ``/register`` are
+    capped by the MCP SDK itself from 2.2 on (4 MiB); the same figure here
+    makes that hold for SDK 2.0 and 2.1 as well and for every other path.
+
+    The body is read up to the limit before the app sees the request, so an
+    oversized one is never parsed, with or without a Content-Length. Only
+    the request is read here: a response stream (SSE) is not touched.
+    """
+
+    LOGIN = 64 * 1024                 # a sign-in form is a few hundred bytes
+    DEFAULT = 4 * 1024 * 1024         # mcp.server.transport_security.DEFAULT_MAX_REQUEST_BODY_SIZE
+
+    def __init__(self, app: Any, login_path: str = "/oauth/login") -> None:
+        self.app = app
+        self._login_paths = {login_path, "/oauth/login"}
+
+    def _limit(self, path: str) -> int:
+        return self.LOGIN if path in self._login_paths else self.DEFAULT
+
+    @staticmethod
+    async def _refuse(send: Any) -> None:
+        body = b'{"error": "request_too_large", "error_description": "Request body too large"}'
+        await send({"type": "http.response.start", "status": 413, "headers": [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body)).encode()),
+            (b"connection", b"close"),
+        ]})
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http" or scope.get("method") not in ("POST", "PUT", "PATCH"):
+            await self.app(scope, receive, send)
+            return
+        limit = self._limit(scope.get("path", ""))
+        for name, value in scope.get("headers", []):
+            if name == b"content-length":
+                try:
+                    if int(value) > limit:
+                        await self._refuse(send)
+                        return
+                except ValueError:
+                    pass
+        pending: list[Any] = []
+        size = 0
+        while True:
+            message = await receive()
+            pending.append(message)
+            if message["type"] != "http.request":
+                break                  # the client went away; the app is told so
+            size += len(message.get("body", b""))
+            if size > limit:
+                await self._refuse(send)
+                return
+            if not message.get("more_body", False):
+                break
+
+        async def replay() -> Any:
+            if pending:
+                return pending.pop(0)
+            return await receive()
+
+        await self.app(scope, replay, send)
+
+
 class _AccessLayers:
     """The layers around the MCP app, innermost first, as one object.
 
@@ -4787,8 +5007,11 @@ class _AccessLayers:
     or over to a new list while the server runs (a configuration reload).
     """
 
-    def __init__(self, asgi_app: Any, server_config: Any, origin_only: list[str] | None = None) -> None:
-        self.origin = _OriginCheckMiddleware(asgi_app, origin_only)
+    def __init__(self, asgi_app: Any, server_config: Any, origin_only: list[str] | None = None,
+                 login_path: str = "/oauth/login") -> None:
+        # innermost: a request the layers further out refuse is not read at all
+        self.body_limit = _McpBodyLimit(asgi_app, login_path)
+        self.origin = _OriginCheckMiddleware(self.body_limit, origin_only)
         self.ip = _IPAllowlistMiddleware(self.origin, list(server_config.allowed_hosts or []))
         self.cors = _LiveCORS(self.ip, server_config.cors_origins)
         self.app = _make_request_context_middleware(self.cors, server_config.trusted_proxies or [])
@@ -5379,6 +5602,10 @@ def run_server(
     # file when one is configured, else next to the audit log.
     usage_stats = None
     if transport in ("http", "sse"):
+        from zabbix_mcp.admin import audit_writer as _audit_writer
+        _audit_path = _audit_writer.configure(config.server.log_file)
+        if str(_audit_path) != str(_audit_writer._DEFAULT_AUDIT_LOG_PATH):
+            logger.info("Audit log: %s", _audit_path)
         from zabbix_mcp.usage import UsageStats
         import os.path as _osp
         if config.server.log_file:
@@ -5754,6 +5981,10 @@ def run_server(
     # with stale PDF payloads; the periodic sweeper is started below.
     object.__setattr__(config, "_task_store", _task_store)
     mcp.usage = usage_stats
+    if config.server.transport != "stdio":
+        # over stdio there is one local caller and usually no writable log directory
+        mcp.audit_config = config
+        mcp.audit_clients = client_manager
     logger.info(
         "Tasks extension enabled (default TTL %ds, ceiling %dh, max %d live tasks)",
         _task_store._default_ttl_ms // 1000,
@@ -6003,7 +6234,8 @@ def run_server(
 
                 asgi_app.router.lifespan_context = _lifespan_with_cleanup
 
-            layers = _AccessLayers(asgi_app, config.server, origin_only=_origin_only_list(transport_security))
+            layers = _AccessLayers(asgi_app, config.server, origin_only=_origin_only_list(transport_security),
+                                   login_path=config.oauth.login_path)
             access_layers["layers"] = layers
             asgi_app = layers.app
             # outermost: what a restart must not wait for (see the class)

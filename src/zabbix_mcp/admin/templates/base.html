@@ -8,10 +8,24 @@
 <html lang="en" data-theme="dark">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     {# Expose per-session CSRF token to inline JS (fetch/htmx requests). #}
     <meta name="csrf-token" content="{{ csrf_token }}">
     <title>{% block title %}Zabbix MCP Server{% endblock %} — Admin</title>
+    <meta name="theme-color" id="meta-theme-color" content="#1e293b">
+    <script>
+      // Resolve the theme before the first paint, so a light-theme user
+      // does not get a dark flash on every page load.
+      (function () {
+        try {
+          var t = localStorage.getItem('theme') || 'auto';
+          if (t === 'auto') t = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+          document.documentElement.setAttribute('data-theme', t);
+          var m = document.getElementById('meta-theme-color');
+          if (m) m.setAttribute('content', t === 'light' ? '#ffffff' : '#1e293b');
+        } catch (_) {}
+      })();
+    </script>
     {# Append the running version as a cache-buster to our own assets so
        returning users do not get the previous release's CSS / JS from
        the browser cache. Vendor libraries (flatpickr, grapes, htmx)
@@ -19,7 +33,7 @@
        change - they can keep relying on regular cache. #}
     <link rel="stylesheet" href="/static/style.css?v={{ version }}">
     <link rel="stylesheet" href="/static/flatpickr.min.css">
-    <link rel="stylesheet" href="/static/grapes.min.css">
+    {% block head %}{% endblock %}
     <script src="/static/htmx.min.js"></script>
     <script src="/static/flatpickr.min.js"></script>
     <script>
@@ -33,72 +47,81 @@
     </script>
 </head>
 <body hx-indicator="#loader">
+    <a href="#main-content" class="skip-link">Skip to content</a>
     <!-- Sidebar -->
-    <nav class="sidebar" id="sidebar">
+    <nav class="sidebar" id="sidebar" aria-label="Main">
         <div class="sidebar-header">
             <a href="/" class="logo" style="text-decoration:none;">
-                <img src="/static/logo-symbol-white.svg" alt="initMAX" class="logo-dark-theme" style="height: 28px;">
-                <img src="/static/logo-symbol-color.svg" alt="initMAX" class="logo-light-theme" style="height: 28px;">
+                <img src="/static/logo-symbol-white.svg" alt="initMAX" class="logo-dark-theme" width="30" height="28" style="height: 28px; width: auto;">
+                <img src="/static/logo-symbol-color.svg" alt="initMAX" class="logo-light-theme" width="30" height="28" style="height: 28px; width: auto;">
                 <span class="logo-text">Zabbix MCP</span>
             </a>
         </div>
         <ul class="nav-menu">
-            <li><a href="/" class="nav-item {% if active == 'dashboard' %}active{% endif %}">
-                <span class="nav-icon">&#x1F4CA;</span> Dashboard</a></li>
-            <li><a href="/tokens" class="nav-item {% if active == 'tokens' %}active{% endif %}">
-                <span class="nav-icon">&#x1F511;</span> MCP Tokens</a></li>
-            <li><a href="/oauth-clients" class="nav-item {% if active == 'oauth-clients' %}active{% endif %}">
-                <span class="nav-icon">&#x1F510;</span> OAuth Clients</a></li>
-            <li><a href="/servers" class="nav-item {% if active == 'servers' %}active{% endif %}">
-                <span class="nav-icon">&#x1F5A5;</span> Zabbix Servers</a></li>
-            <li><a href="/wizard" class="nav-item {% if active == 'wizard' %}active{% endif %}">
-                <span class="nav-icon">&#x1FA84;</span> Client MCP Wizard</a></li>
-            <li><a href="/users" class="nav-item {% if active == 'users' %}active{% endif %}">
-                <span class="nav-icon">&#x1F465;</span> Admin Users</a></li>
-            <li><a href="/templates" class="nav-item {% if active == 'templates' %}active{% endif %}">
-                <span class="nav-icon">&#x1F4C4;</span> Report Templates</a></li>
-            <li><a href="/settings" class="nav-item {% if active == 'settings' %}active{% endif %}">
-                <span class="nav-icon">&#x2699;&#xFE0F;</span> Settings</a></li>
-            <li><a href="/usage" class="nav-item {% if active == 'usage' %}active{% endif %}">
-                <span class="nav-icon">&#x1F4C8;</span> Usage</a></li>
-            <li><a href="/audit" class="nav-item {% if active == 'audit' %}active{% endif %}">
-                <span class="nav-icon">&#x1F4CB;</span> Audit Log</a></li>
+            <li><a href="/" class="nav-item {% if active == 'dashboard' %}active{% endif %}"{% if active == 'dashboard' %} aria-current="page"{% endif %}>
+                <span class="nav-icon" aria-hidden="true">&#x1F4CA;</span> Dashboard</a></li>
+            <li><a href="/tokens" class="nav-item {% if active == 'tokens' %}active{% endif %}"{% if active == 'tokens' %} aria-current="page"{% endif %}>
+                <span class="nav-icon" aria-hidden="true">&#x1F511;</span> MCP Tokens</a></li>
+            <li><a href="/oauth-clients" class="nav-item {% if active == 'oauth-clients' %}active{% endif %}"{% if active == 'oauth-clients' %} aria-current="page"{% endif %}>
+                <span class="nav-icon" aria-hidden="true">&#x1F510;</span> OAuth Clients</a></li>
+            <li><a href="/servers" class="nav-item {% if active == 'servers' %}active{% endif %}"{% if active == 'servers' %} aria-current="page"{% endif %}>
+                <span class="nav-icon" aria-hidden="true">&#x1F5A5;</span> Zabbix Servers</a></li>
+            <li><a href="/wizard" class="nav-item {% if active == 'wizard' %}active{% endif %}"{% if active == 'wizard' %} aria-current="page"{% endif %}>
+                <span class="nav-icon" aria-hidden="true">&#x1FA84;</span> Client MCP Wizard</a></li>
+            <li><a href="/users" class="nav-item {% if active == 'users' %}active{% endif %}"{% if active == 'users' %} aria-current="page"{% endif %}>
+                <span class="nav-icon" aria-hidden="true">&#x1F465;</span> Admin Users</a></li>
+            <li><a href="/templates" class="nav-item {% if active == 'templates' %}active{% endif %}"{% if active == 'templates' %} aria-current="page"{% endif %}>
+                <span class="nav-icon" aria-hidden="true">&#x1F4C4;</span> Report Templates</a></li>
+            <li><a href="/settings" class="nav-item {% if active == 'settings' %}active{% endif %}"{% if active == 'settings' %} aria-current="page"{% endif %}>
+                <span class="nav-icon" aria-hidden="true">&#x2699;&#xFE0F;</span> Settings</a></li>
+            <li><a href="/usage" class="nav-item {% if active == 'usage' %}active{% endif %}"{% if active == 'usage' %} aria-current="page"{% endif %}>
+                <span class="nav-icon" aria-hidden="true">&#x1F4C8;</span> Usage</a></li>
+            <li><a href="/audit" class="nav-item {% if active == 'audit' %}active{% endif %}"{% if active == 'audit' %} aria-current="page"{% endif %}>
+                <span class="nav-icon" aria-hidden="true">&#x1F4CB;</span> Audit Log</a></li>
         </ul>
         <div class="sidebar-footer">
-            <span class="version">v{{ version }} &middot; <a href="https://github.com/initMAX/zabbix-mcp-server" target="_blank">Documentation</a></span>
-            <span class="copyright"><a href="https://www.initmax.com" target="_blank">&copy; initMAX s.r.o.</a></span>
+            <span class="version">v{{ version }} &middot; <a href="https://github.com/initMAX/zabbix-mcp-server" target="_blank" rel="noopener">Documentation</a></span>
+            <span class="copyright"><a href="https://www.initmax.com" target="_blank" rel="noopener">&copy; initMAX s.r.o.</a></span>
         </div>
     </nav>
 
     <!-- Header -->
     <header class="header">
-        <button class="hamburger" onclick="toggleSidebar()" aria-label="Toggle sidebar">&#9776;</button>
+        <button type="button" class="hamburger" onclick="toggleSidebar()" aria-label="Toggle sidebar" aria-controls="sidebar" aria-expanded="false">&#9776;</button>
         <div class="header-center">
-            <span class="mcp-status-dot checking tooltip-right" id="mcp-status-dot" data-tooltip="Checking MCP..."></span>
+            <span class="mcp-status-dot checking tooltip-right" id="mcp-status-dot" role="img" tabindex="0" aria-label="MCP status: checking" data-tooltip="Checking MCP…"></span>
             <span class="text-sm text-muted">MCP available at</span>
             <code class="monospace" style="font-size: 0.85rem; margin-left: 6px;">{{ server_name }}</code>
             {% if restart_needed %}
-            <span class="restart-badge" style="cursor:pointer;" onclick="triggerRestart()" title="Waiting for a restart: {% for c in config_state.pending %}{{ c.label }}{% if not loop.last %}, {% endif %}{% endfor %}. Click to restart the MCP server.">&#x26A0;&#xFE0F; Restart needed</span>
+            {% if current_user_role == 'admin' %}
+            <button type="button" class="restart-badge" onclick="triggerRestart()" title="Waiting for a restart: {% for c in config_state.pending %}{{ c.label }}{% if not loop.last %}, {% endif %}{% endfor %}. Click to restart the MCP server."><span aria-hidden="true">&#x26A0;&#xFE0F;</span> Restart needed</button>
+            {% else %}
+            <span class="restart-badge" title="Waiting for a restart: {% for c in config_state.pending %}{{ c.label }}{% if not loop.last %}, {% endif %}{% endfor %}. An administrator can restart the MCP server."><span aria-hidden="true">&#x26A0;&#xFE0F;</span> Restart needed</span>
+            {% endif %}
             {% endif %}
             {% if config_state and config_state.file_error %}
-            <a href="/" class="restart-badge" style="text-decoration:none;" title="{{ config_state.file_error }}">&#x26A0;&#xFE0F; config.toml does not load</a>
+            <a href="/" class="restart-badge" style="text-decoration:none;" title="{{ config_state.file_error }}"><span aria-hidden="true">&#x26A0;&#xFE0F;</span> config.toml does not load</a>
             {% elif config_state and config_state.file_changed %}
-            <span class="restart-badge" style="cursor:pointer;" onclick="applyConfig()" title="config.toml was changed outside the portal. Click to apply it to the running server.">&#x21BB; Apply config.toml</span>
+            {% if current_user_role == 'admin' %}
+            <button type="button" class="restart-badge" onclick="applyConfig(this)" title="config.toml was changed outside the portal. Click to apply it to the running server."><span aria-hidden="true">&#x21BB;</span> Apply config.toml</button>
+            {% else %}
+            <span class="restart-badge" title="config.toml was changed outside the portal. An administrator can apply it to the running server."><span aria-hidden="true">&#x21BB;</span> config.toml not applied</span>
+            {% endif %}
             {% endif %}
             {% if update_info and update_info.available %}
             <a href="{{ update_info.release_url | default('https://github.com/initMAX/zabbix-mcp-server/releases/latest', true) }}"
                target="_blank" rel="noopener"
                class="update-badge"
                id="update-pill"
-               style="margin-left:12px; padding:2px 10px; border-radius:999px; background:rgba(245,158,11,0.15); border:1px solid var(--color-warning); color:var(--color-warning); font-size:0.78rem; text-decoration:none; white-space:nowrap;"
-               title="Click to view release notes">&#x2B06;&#xFE0F; Update v{{ update_info.latest }} available</a>
+               style="margin-left:12px; padding:2px 10px; border-radius:999px; background:rgba(245,158,11,0.15); border:1px solid var(--color-warning); color:var(--color-warning-text, var(--color-warning)); font-size:0.78rem; text-decoration:none; white-space:nowrap;"
+               title="Click to view release notes"><span aria-hidden="true">&#x2B06;&#xFE0F;</span> Update v{{ update_info.latest }} available</a>
             {% endif %}
         </div>
         <div class="header-right">
             <div class="theme-switcher">
-                <button class="theme-btn" onclick="setTheme('light')" title="Light">&#x2600;&#xFE0F;</button>
-                <button class="theme-btn" onclick="setTheme('auto')" title="Auto">&#x1F5A5;&#xFE0F;</button>
-                <button class="theme-btn" onclick="setTheme('dark')" title="Dark">&#x1F319;</button>
+                <button type="button" class="theme-btn" onclick="setTheme('light')" title="Light" aria-label="Light theme" aria-pressed="false">&#x2600;&#xFE0F;</button>
+                <button type="button" class="theme-btn" onclick="setTheme('auto')" title="Auto" aria-label="System theme" aria-pressed="false">&#x1F5A5;&#xFE0F;</button>
+                <button type="button" class="theme-btn" onclick="setTheme('dark')" title="Dark" aria-label="Dark theme" aria-pressed="false">&#x1F319;</button>
             </div>
             <div class="user-menu">
                 <span class="user-name">{{ current_user }}</span>
@@ -111,32 +134,32 @@
     </header>
 
     <!-- Main content -->
-    <main class="content">
+    <main class="content" id="main-content" tabindex="-1">
         {% if flash_message %}
-        <div class="toast toast-{{ flash_type }}" id="toast">
+        <div class="toast toast-{{ flash_type }}" id="toast" role="{{ 'alert' if flash_type in ('danger', 'error', 'warning') else 'status' }}">
             {{ flash_message }}
-            <button onclick="this.parentElement.remove()" aria-label="Dismiss">&times;</button>
+            <button type="button" onclick="this.parentElement.remove()" aria-label="Dismiss">&times;</button>
         </div>
         {% endif %}
 
         {% if config_state and config_state.file_error %}
-        <div class="alert alert-warning config-error-banner" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(239,68,68,0.1); border:1px solid var(--color-danger); color:var(--color-danger);">
-            &#x26A0;&#xFE0F; <strong>config.toml on disk does not load.</strong> The server keeps running with the configuration it has;
+        <div class="alert alert-warning config-error-banner" role="alert" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(239,68,68,0.1); border:1px solid var(--color-danger); color:var(--color-danger-text, var(--color-danger));">
+            <span aria-hidden="true">&#x26A0;&#xFE0F;</span> <strong>config.toml on disk does not load.</strong> The server keeps running with the configuration it has;
             a restart would fail. Fix the file: {{ config_state.file_error }}
         </div>
         {% elif config_state and config_state.file_changed %}
-        <div class="alert alert-warning config-changed-banner" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); color:var(--color-warning); display:flex; align-items:center; justify-content:space-between; gap:12px;">
-            <span>&#x21BB; config.toml was changed outside the portal and is not applied yet. The server runs with the configuration it had.</span>
+        <div class="alert alert-warning config-changed-banner" role="status" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); color:var(--color-warning-text, var(--color-warning)); display:flex; align-items:center; justify-content:space-between; gap:12px;">
+            <span><span aria-hidden="true">&#x21BB;</span> config.toml was changed outside the portal and is not applied yet. The server runs with the configuration it had.</span>
             {% if current_user_role == 'admin' %}
-            <button type="button" class="btn btn-warning btn-sm" onclick="applyConfig()" style="white-space:nowrap;">Apply now</button>
+            <button type="button" class="btn btn-warning btn-sm" onclick="applyConfig(this)" style="white-space:nowrap;">Apply now</button>
             {% endif %}
         </div>
         {% endif %}
 
         {% if restart_needed %}
-        <div class="alert alert-warning restart-banner" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); color:var(--color-warning); display:flex; align-items:center; justify-content:space-between; gap:12px;">
-            <span>&#x26A0;&#xFE0F; Saved, and waiting for a restart of the MCP server (everything else is already in effect):
-                {% for c in config_state.pending %}<strong>{{ c.label }}</strong>{% if c.old or c.new %} ({{ c.old }} &rarr; {{ c.new }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.
+        <div class="alert alert-warning restart-banner" role="status" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); color:var(--color-warning-text, var(--color-warning)); display:flex; align-items:center; justify-content:space-between; gap:12px;">
+            <span><span aria-hidden="true">&#x26A0;&#xFE0F;</span> Saved, and waiting for a restart of the MCP server (everything else is already in effect):
+                {% for c in config_state.pending %}<strong>{{ c.label }}</strong>{% if c.old or c.new %} ({{ c.old or '-' }} &rarr; {{ c.new or '-' }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.
                 {% set _whys = config_state.pending | map(attribute='why') | select | unique | list %}
                 {% if _whys %}<span class="text-sm" style="display:block; margin-top:4px; opacity:0.85;">Why: {{ _whys | join('; ') }}.</span>{% endif %}
             </span>
@@ -147,11 +170,11 @@
         {% endif %}
 
         {% if public_url_missing %}
-        <div class="alert alert-warning" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); color:var(--color-warning); display:flex; align-items:flex-start; justify-content:space-between; gap:12px;">
+        <div class="alert alert-warning" role="status" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); color:var(--color-warning-text, var(--color-warning)); display:flex; align-items:flex-start; justify-content:space-between; gap:12px;">
             <span style="flex:1;">
-                &#x26A0;&#xFE0F; <strong>Public URL not set.</strong>
+                <span aria-hidden="true">&#x26A0;&#xFE0F;</span> <strong>Public URL not set.</strong>
                 The MCP server is bound to all interfaces but does not know what URL to advertise to clients.
-                Remote MCP clients (Claude Desktop, mcp-remote, ...) will fail at OAuth discovery because the server hands them <code style="font-size:0.9em;">{{ public_url_missing_advertised }}</code> which they cannot reach.
+                Remote MCP clients (Claude Desktop, mcp-remote, …) will fail at OAuth discovery because the server hands them <code style="font-size:0.9em;">{{ public_url_missing_advertised }}</code> which they cannot reach.
                 {% if current_user_role == 'admin' %}
                 Set <strong>Public URL</strong> in Settings to fix.
                 {% endif %}
@@ -168,34 +191,75 @@
         {% block content %}{% endblock %}
     </main>
 
+    {# Announcements for assistive technology (copied, sorted, ...). #}
+    <div id="zmcp-live" class="sr-only" role="status" aria-live="polite"></div>
+
     <!-- Global confirm modal -->
     <div class="modal-overlay" id="confirm-modal" style="display:none;" onclick="if(event.target===this)closeModal();">
-        <div class="modal-card">
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
             <div class="modal-header">
                 <h3 id="confirm-title">Confirm</h3>
             </div>
             <div class="modal-body">
                 <p id="confirm-message">Are you sure?</p>
                 <div id="confirm-type-block" style="display:none; margin-top:12px;">
-                    <p class="text-sm text-muted" style="margin:0 0 6px;">Type <strong id="confirm-type-target"></strong> to confirm:</p>
-                    <input type="text" id="confirm-type-input" class="form-input" autocomplete="off" oninput="_onConfirmTypeInput()">
+                    <p class="text-sm text-muted" id="confirm-type-hint" style="margin:0 0 6px;">Type <strong id="confirm-type-target"></strong> to confirm:</p>
+                    <input type="text" id="confirm-type-input" class="form-input" autocomplete="off" spellcheck="false" aria-labelledby="confirm-type-hint" oninput="_onConfirmTypeInput()" onkeydown="if (event.key === 'Enter') { event.preventDefault(); var b = document.getElementById('confirm-action-btn'); if (!b.disabled) b.click(); }">
                 </div>
                 <div id="confirm-progress" style="display:none;">
                     <div class="progress-bar"><div class="progress-fill" id="confirm-progress-fill"></div></div>
-                    <p class="text-sm text-muted" id="confirm-status">Processing...</p>
+                    <p class="text-sm text-muted" id="confirm-status" role="status" aria-live="polite">Processing…</p>
                 </div>
             </div>
             <div class="modal-footer" id="confirm-buttons">
-                <button class="btn btn-ghost" onclick="closeModal()">Cancel</button>
-                <button class="btn btn-danger" id="confirm-action-btn" onclick="executeConfirm()">Confirm</button>
+                <button type="button" class="btn btn-ghost" id="confirm-cancel-btn" onclick="closeModal()">Cancel</button>
+                <button type="button" class="btn btn-danger" id="confirm-action-btn" onclick="executeConfirm()">Confirm</button>
+            </div>
+            <div class="modal-footer" id="confirm-close-row" style="display:none;">
+                <button type="button" class="btn btn-ghost" id="confirm-close-btn" onclick="_modalLocked = false; closeModal()">Close</button>
             </div>
         </div>
     </div>
 
     <script>
     var _confirmCallback = null;
+    var _modalReturnFocus = null;
+
+    function _modalIsOpen() {
+        var m = document.getElementById('confirm-modal');
+        return !!m && m.style.display !== 'none';
+    }
+    // Remember where the keyboard was, so closing the modal puts it back.
+    function _modalRemember() {
+        if (!_modalIsOpen()) _modalReturnFocus = document.activeElement;
+    }
+    // Focus goes to the safe control: the type-to-confirm field when there
+    // is one, otherwise Cancel (Enter must not fire a destructive action).
+    function _modalFocus() {
+        var typeBlock = document.getElementById('confirm-type-block');
+        var target = (typeBlock && typeBlock.style.display !== 'none')
+            ? document.getElementById('confirm-type-input')
+            : document.getElementById('confirm-cancel-btn');
+        if (document.getElementById('confirm-close-row').style.display !== 'none') {
+            target = document.getElementById('confirm-close-btn');
+        }
+        if (target) { try { target.focus(); } catch (_) {} }
+    }
+    // A step that failed: say why and offer a way out of the modal.
+    function showModalFailure(message, title) {
+        if (title) document.getElementById('confirm-title').textContent = title;
+        var status = document.getElementById('confirm-status');
+        status.textContent = message;
+        status.style.color = 'var(--color-danger-text, var(--color-danger))';
+        document.getElementById('confirm-close-row').style.display = 'flex';
+        // A result, not progress any more: the bar goes away.
+        document.getElementById('confirm-progress-fill').parentElement.style.display = 'none';
+        _modalFocus();
+    }
 
     function showConfirm(title, message, btnText, btnClass, callback) {
+        _modalLocked = false;
+        _modalRemember();
         document.getElementById('confirm-title').textContent = title;
         document.getElementById('confirm-message').textContent = message;
         var btn = document.getElementById('confirm-action-btn');
@@ -203,16 +267,23 @@
         btn.className = 'btn ' + (btnClass || 'btn-danger');
         document.getElementById('confirm-progress').style.display = 'none';
         document.getElementById('confirm-buttons').style.display = 'flex';
+        document.getElementById('confirm-close-row').style.display = 'none';
+        document.getElementById('confirm-status').style.color = '';
         document.getElementById('confirm-modal').style.display = 'flex';
         _confirmCallback = callback;
+        _modalFocus();
     }
 
     function showProgress(title, message) {
+        _modalRemember();
         document.getElementById('confirm-title').textContent = title;
+        document.getElementById('confirm-close-row').style.display = 'none';
+        document.getElementById('confirm-status').style.color = '';
         document.getElementById('confirm-message').style.display = 'none';
         document.getElementById('confirm-buttons').style.display = 'none';
         document.getElementById('confirm-progress').style.display = 'block';
         document.getElementById('confirm-status').textContent = message;
+        document.getElementById('confirm-progress-fill').parentElement.style.display = '';
         document.getElementById('confirm-progress-fill').style.width = '0%';
         document.getElementById('confirm-modal').style.display = 'flex';
         // Animate progress
@@ -221,8 +292,16 @@
         setTimeout(function() { fill.style.width = '80%'; }, 50);
     }
 
+    // While a restart is in progress, and while its result is on screen,
+    // the modal closes by its Close button only: Escape or a click on the
+    // backdrop must not make "did not come back" disappear unread.
+    var _modalLocked = false;
     function closeModal() {
+        if (_modalLocked) return;
+        var wasOpen = _modalIsOpen();
         document.getElementById('confirm-modal').style.display = 'none';
+        document.getElementById('confirm-close-row').style.display = 'none';
+        document.getElementById('confirm-status').style.color = '';
         document.getElementById('confirm-message').style.display = 'block';
         document.getElementById('confirm-buttons').style.display = 'flex';
         document.getElementById('confirm-progress').style.display = 'none';
@@ -232,10 +311,167 @@
         _confirmTypeTarget = null;
         var btn = document.getElementById('confirm-action-btn');
         if (btn) btn.disabled = false;
+        if (wasOpen && _modalReturnFocus && document.contains(_modalReturnFocus)) {
+            try { _modalReturnFocus.focus(); } catch (_) {}
+        }
+        if (wasOpen) _modalReturnFocus = null;
     }
 
     document.addEventListener('keydown', function(e) {
-        if (e.key === 'Escape') closeModal();
+        if (e.key === 'Escape') {
+            // Escape also puts away an open tooltip.
+            document.querySelectorAll('[data-tooltip]:hover, [data-tooltip]:focus').forEach(function(el) {
+                el.classList.add('tooltip-dismissed');
+            });
+            // A page's own modal closes the way its close button does, so
+            // whatever that button cleans up (a preview frame) is cleaned up.
+            var own = _zmcpOpenOverlay();
+            if (own && own.id !== 'confirm-modal') {
+                var closer = own.querySelector('.modal-close, .modal-header button');
+                if (closer) closer.click(); else own.hidden = true;
+                return;
+            }
+            closeModal();
+            return;
+        }
+        // Keep Tab inside the modal that is open (the confirm modal, or
+        // one of a page's own: delete token, preview, AI generator).
+        var card = e.key === 'Tab' ? _zmcpOpenCard() : null;
+        if (card) {
+            var items = Array.prototype.filter.call(
+                card.querySelectorAll('button, input, select, textarea, a[href], iframe[tabindex="0"], [tabindex]:not([tabindex="-1"])'),
+                function(el) { return !el.disabled && el.offsetParent !== null; });
+            if (!items.length) { e.preventDefault(); return; }
+            var first = items[0], last = items[items.length - 1];
+            if (!card.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+            else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+            else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+        }
+    });
+    // ---- A page's own modals (.modal-overlay other than #confirm-modal) ----
+    // They are opened and closed in several ways (the hidden attribute,
+    // style.display), so watch them instead of patching every call site:
+    // when one opens it gets dialog semantics and the focus, when it
+    // closes the focus goes back where it was.
+    function _zmcpOverlayVisible(o) {
+        return !o.hidden && o.style.display !== 'none';
+    }
+    function _zmcpOpenOverlay() {
+        var open = Array.prototype.filter.call(document.querySelectorAll('.modal-overlay'), _zmcpOverlayVisible);
+        return open.length ? open[open.length - 1] : null;
+    }
+    function _zmcpOpenCard() {
+        var o = _zmcpOpenOverlay();
+        return o ? o.querySelector('.modal-card, .modal') : null;
+    }
+    function _zmcpOverlayChanged(o) {
+        if (o.id === 'confirm-modal') return;
+        var visible = _zmcpOverlayVisible(o);
+        if (visible && !o._zmcpOpen) {
+            o._zmcpOpen = true;
+            o._zmcpReturn = document.activeElement;
+            var card = o.querySelector('.modal-card, .modal');
+            if (!card) return;
+            card.setAttribute('role', 'dialog');
+            card.setAttribute('aria-modal', 'true');
+            var title = card.querySelector('h1, h2, h3, .modal-title');
+            if (title) {
+                if (!title.id) title.id = (o.id || 'modal') + '-title';
+                card.setAttribute('aria-labelledby', title.id);
+            }
+            card.querySelectorAll('.modal-close, .modal-header button').forEach(function(b) {
+                if (!b.getAttribute('aria-label') && (b.textContent || '').trim().length <= 1) b.setAttribute('aria-label', 'Close');
+                if (!b.getAttribute('type')) b.setAttribute('type', 'button');
+            });
+            // First field when there is one, otherwise the safe button.
+            var target = card.querySelector('input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled])')
+                || card.querySelector('.modal-footer .btn-ghost')
+                || card.querySelector('button, a[href]');
+            if (target) { try { target.focus(); } catch (_) {} }
+        } else if (!visible && o._zmcpOpen) {
+            o._zmcpOpen = false;
+            var back = o._zmcpReturn;
+            o._zmcpReturn = null;
+            if (back && document.contains(back)) { try { back.focus(); } catch (_) {} }
+        }
+    }
+    document.addEventListener('DOMContentLoaded', function() {
+        if (!window.MutationObserver) return;
+        var watcher = new MutationObserver(function(records) {
+            records.forEach(function(r) { _zmcpOverlayChanged(r.target); });
+        });
+        document.querySelectorAll('.modal-overlay').forEach(function(o) {
+            if (o.id === 'confirm-modal') return;
+            watcher.observe(o, {attributes: true, attributeFilter: ['hidden', 'style']});
+        });
+    });
+
+    // ---- Bubble zones: one tab stop per zone, arrow keys inside ----
+    // A zone holds up to a couple of hundred bubbles; with every one of
+    // them a tab stop the Save button is hundreds of key presses away.
+    function _zmcpBubbleShown(b) { return b.style.display !== 'none'; }
+    function _zmcpRovingSync() {
+        var groups = [];
+        document.querySelectorAll('.tool-bubble[role="button"]').forEach(function(b) {
+            var parent = b.parentElement, g = null;
+            for (var i = 0; i < groups.length; i++) { if (groups[i].parent === parent) { g = groups[i]; break; } }
+            if (!g) { g = {parent: parent, items: []}; groups.push(g); }
+            g.items.push(b);
+        });
+        groups.forEach(function(g) {
+            var shown = g.items.filter(_zmcpBubbleShown);
+            var keep = shown.indexOf(document.activeElement) !== -1 ? document.activeElement
+                : (shown.filter(function(b) { return b.getAttribute('data-roving') === '1'; })[0] || shown[0]);
+            g.items.forEach(function(b) {
+                var want = b === keep ? '0' : '-1';
+                if (b.getAttribute('tabindex') !== want) b.setAttribute('tabindex', want);
+            });
+        });
+    }
+    function _zmcpRovingMove(from, step) {
+        var shown = Array.prototype.filter.call(
+            from.parentElement.querySelectorAll('.tool-bubble[role="button"]'),
+            function(b) { return b.parentElement === from.parentElement && _zmcpBubbleShown(b); });
+        var i = shown.indexOf(from);
+        var next = step === 'first' ? shown[0] : step === 'last' ? shown[shown.length - 1] : shown[i + step];
+        if (next) next.focus();
+    }
+    document.addEventListener('keydown', function(e) {
+        var b = e.target && e.target.matches && e.target.matches('.tool-bubble[role="button"]') ? e.target : null;
+        if (!b) return;
+        var step = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1, Home: 'first', End: 'last'}[e.key];
+        if (step === undefined) return;
+        e.preventDefault();
+        _zmcpRovingMove(b, step);
+    });
+    document.addEventListener('focusin', function(e) {
+        var b = e.target && e.target.matches && e.target.matches('.tool-bubble[role="button"]') ? e.target : null;
+        if (!b) return;
+        Array.prototype.forEach.call(b.parentElement.children, function(x) { x.removeAttribute('data-roving'); });
+        b.setAttribute('data-roving', '1');
+        _zmcpRovingSync();
+    });
+    document.addEventListener('DOMContentLoaded', function() {
+        setTimeout(function() {
+            if (!document.querySelector('.tool-bubble') || !window.MutationObserver) return;
+            _zmcpRovingSync();
+            var pending = false;
+            // The zones are rebuilt on every toggle and bubbles are hidden
+            // by the search field: bring the tab stops back in step.
+            new MutationObserver(function() {
+                if (pending) return;
+                pending = true;
+                setTimeout(function() { pending = false; _zmcpRovingSync(); }, 0);
+            }).observe(document.querySelector('main') || document.body,
+                       {childList: true, subtree: true, attributes: true, attributeFilter: ['style']});
+        }, 0);
+    });
+
+    ['mouseout', 'focusout'].forEach(function(type) {
+        document.addEventListener(type, function(e) {
+            var el = e.target && e.target.closest ? e.target.closest('.tooltip-dismissed') : null;
+            if (el) el.classList.remove('tooltip-dismissed');
+        }, true);
     });
 
     function executeConfirm() {
@@ -250,17 +486,61 @@
     // 2026-04-27 ("session timeout uprostred form-fill = ztracena
     // data"). Forms opt in via class="form-autosave" on the <form>
     // element; submit clears the cache.
+    // Unsaved changes, opt in with <form data-unsaved-guard>: the form is
+    // compared with what it held when the page was loaded, and the
+    // browser asks before a change is lost (Back, reload, a link).
+    document.addEventListener("DOMContentLoaded", function() {
+        var forms = Array.prototype.slice.call(document.querySelectorAll("form[data-unsaved-guard]"));
+        if (!forms.length) return;
+        function state(form) {
+            var parts = [];
+            new FormData(form).forEach(function(v, k) {
+                if (k === "csrf_token") return;
+                parts.push(k + "=" + (typeof v === "string" ? v : (v && v.name) || ""));
+            });
+            return parts.join("&");
+        }
+        var initial = null, leaving = false;
+        window.addEventListener("load", function() {
+            setTimeout(function() { initial = forms.map(state); }, 0);
+        });
+        document.addEventListener("submit", function() {
+            leaving = true;
+            setTimeout(function() { leaving = false; }, 2000);
+        }, true);
+        // A page that submits from script says so (form.submit() fires no event).
+        window.zmcpLeaving = function() { leaving = true; };
+        window.addEventListener("beforeunload", function(e) {
+            if (!initial || leaving) return;
+            var lost = forms.some(function(form, i) { return state(form) !== initial[i]; });
+            if (lost) { e.preventDefault(); e.returnValue = ""; }
+        });
+    });
+
+    // Hidden fields that are part of what the operator chose (the rest,
+    // CSRF and bookkeeping, is never stored).
+    var _zmcpDraftHidden = { scopes: true, allowed_servers: true };
+    function _zmcpDraftKey(form) {
+        return "zmcp_form_" + (form.id || form.action || location.pathname);
+    }
+    // form.submit() fires no "submit" event: a page that submits from
+    // script calls this first, or the draft of what was just saved is
+    // offered again.
+    window.zmcpClearDraft = function(form) {
+        try { localStorage.removeItem(_zmcpDraftKey(form)); } catch (_) {}
+    };
     document.addEventListener("DOMContentLoaded", function() {
         var debounceTimers = {};
         document.querySelectorAll("form.form-autosave").forEach(function(form) {
-            var key = "zmcp_form_" + (form.id || form.action || location.pathname);
+            var key = _zmcpDraftKey(form);
             // Restore offer on page load if we have a draft.
             try {
                 var draft = JSON.parse(localStorage.getItem(key) || "null");
                 if (draft && draft._ts && (Date.now() - draft._ts) < 24 * 3600 * 1000) {
                     var notice = document.createElement("div");
-                    notice.style.cssText = "padding:8px 12px;margin:0 0 12px;border-radius:4px;background:rgba(245,158,11,0.10);border:1px solid var(--color-warning);color:var(--color-warning);font-size:0.85rem;display:flex;justify-content:space-between;align-items:center;gap:12px;";
-                    notice.innerHTML = '<span>&#x267B;&#xFE0F; Draft from ' + new Date(draft._ts).toLocaleString() + ' available.</span>';
+                    notice.setAttribute("role", "status");
+                    notice.style.cssText = "padding:8px 12px;margin:0 0 12px;border-radius:4px;background:rgba(245,158,11,0.10);border:1px solid var(--color-warning);color:var(--color-warning-text, var(--color-warning));font-size:0.85rem;display:flex;justify-content:space-between;align-items:center;gap:12px;";
+                    notice.innerHTML = '<span><span aria-hidden="true">&#x267B;&#xFE0F;</span> Draft from ' + new Date(draft._ts).toLocaleString() + ' available.</span>';
                     var btnGroup = document.createElement("span");
                     var btnRestore = document.createElement("button");
                     btnRestore.type = "button";
@@ -268,14 +548,31 @@
                     btnRestore.textContent = "Restore";
                     btnRestore.style.marginRight = "6px";
                     btnRestore.onclick = function() {
-                        Object.keys(draft).forEach(function(name) {
-                            if (name === "_ts") return;
-                            var el = form.querySelector('[name="' + name + '"]');
-                            if (el && el.type !== "password" && el.type !== "hidden") {
-                                if (el.type === "checkbox") el.checked = !!draft[name];
-                                else el.value = draft[name];
-                            }
+                        // Checkboxes first (an unticked one is restored as
+                        // unticked, and its change handler may enable or
+                        // reveal other fields), then the values.
+                        var touched = [];
+                        [true, false].forEach(function(boxes) {
+                            Object.keys(draft).forEach(function(name) {
+                                if (name === "_ts") return;
+                                form.querySelectorAll('[name="' + name + '"]').forEach(function(el) {
+                                    var isBox = el.type === "checkbox" || el.type === "radio";
+                                    if (isBox !== boxes) return;
+                                    if (el.type === "password" || el.type === "file") return;
+                                    if (el.type === "hidden" && !_zmcpDraftHidden[name]) return;
+                                    if (el.type === "checkbox") el.checked = !!draft[name];
+                                    else if (el.type === "radio") el.checked = (el.value === draft[name]);
+                                    else el.value = draft[name];
+                                    touched.push(el);
+                                });
+                            });
                         });
+                        touched.forEach(function(el) {
+                            el.dispatchEvent(new Event("change", { bubbles: true }));
+                        });
+                        // Pages that keep state next to the form (tool
+                        // bubbles, server chips) rebuild it from here.
+                        document.dispatchEvent(new CustomEvent("zmcp:draft-restored", { detail: { form: form } }));
                         notice.remove();
                     };
                     var btnDiscard = document.createElement("button");
@@ -293,18 +590,27 @@
                 clearTimeout(debounceTimers[key]);
                 debounceTimers[key] = setTimeout(function() {
                     var data = { _ts: Date.now() };
-                    new FormData(form).forEach(function(v, k) {
-                        // Skip CSRF + password fields - never persist them.
+                    // form.elements, not FormData: FormData leaves out
+                    // unticked checkboxes and disabled fields, so a restore
+                    // would bring back a wider token than the draft held.
+                    Array.prototype.forEach.call(form.elements, function(el) {
+                        var k = el.name;
+                        if (!k) return;
+                        // Never persist CSRF, passwords or other secrets.
                         if (k === "csrf_token" || k === "password" || k === "current_password" || k === "confirm_password" || k === "api_key" || k === "api_token") return;
-                        var el = form.querySelector('[name="' + k + '"]');
-                        if (el && el.type === "checkbox") data[k] = el.checked;
-                        else data[k] = v;
+                        if (el.type === "password" || el.type === "file" || el.type === "submit" || el.type === "button") return;
+                        if (el.type === "hidden" && !_zmcpDraftHidden[k]) return;
+                        if (el.type === "checkbox") data[k] = el.checked;
+                        else if (el.type === "radio") { if (el.checked) data[k] = el.value; }
+                        else data[k] = el.value;
                     });
                     try { localStorage.setItem(key, JSON.stringify(data)); } catch (_) {}
                 }, 400);
             });
-            // Clear cache on successful submit.
+            // Clear cache on successful submit (and the pending save, or
+            // the draft is written again 400 ms after it was removed).
             form.addEventListener("submit", function() {
+                clearTimeout(debounceTimers[key]);
                 try { localStorage.removeItem(key); } catch (_) {}
             });
         });
@@ -328,24 +634,43 @@
                 if (existing) existing.remove();
                 var span = document.createElement("div");
                 span.className = "form-invalid-msg";
-                span.style.cssText = "color:var(--color-danger);font-size:0.78rem;margin-top:4px;";
+                span.style.cssText = "color:var(--color-danger-text, var(--color-danger));font-size:0.78rem;margin-top:4px;";
                 span.textContent = msg;
+                span.id = (el.id || el.name || 'field') + '-invalid-msg';
                 el.parentElement.appendChild(span);
+                el.setAttribute('aria-invalid', 'true');
+                el.setAttribute('aria-describedby', span.id);
                 // Auto-scroll to the FIRST invalid field on this submit
                 // attempt. Only the first one because chained scrolls
                 // would jump back and forth.
                 if (!form.dataset.scrolledForInvalid) {
                     form.dataset.scrolledForInvalid = "1";
-                    el.scrollIntoView({ behavior: "smooth", block: "center" });
+                    var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                    el.scrollIntoView({ behavior: calm ? "auto" : "smooth", block: "center" });
                     el.focus({ preventScroll: true });
                     setTimeout(function() { delete form.dataset.scrolledForInvalid; }, 800);
                 }
             }, true);
+            // A corrected field loses its message at once; "submit" does
+            // not fire while any field is still invalid.
+            form.addEventListener("input", function(ev) {
+                var el = ev.target;
+                if (!el || !el.classList || !el.classList.contains("input-invalid")) return;
+                if (el.validity && !el.validity.valid) return;
+                if (el.dataset && el.dataset.existingNames !== undefined) return;   // the duplicate check owns this one
+                el.classList.remove("input-invalid");
+                el.removeAttribute("aria-invalid");
+                if ((el.getAttribute("aria-describedby") || "").slice(-12) === "-invalid-msg") el.removeAttribute("aria-describedby");
+                var old = el.parentElement.querySelector(".form-invalid-msg");
+                if (old) old.remove();
+            });
             form.addEventListener("submit", function() {
                 // Clean up inline messages from a previous failed submit.
                 form.querySelectorAll(".form-invalid-msg").forEach(function(s) { s.remove(); });
                 form.querySelectorAll(".input-invalid").forEach(function(i) {
                     i.classList.remove("input-invalid");
+                    i.removeAttribute("aria-invalid");
+                    if ((i.getAttribute("aria-describedby") || "").slice(-12) === "-invalid-msg") i.removeAttribute("aria-describedby");
                 });
             });
         });
@@ -390,6 +715,7 @@
 
     function confirmDelete(name, formId) {
         showConfirm('Delete ' + name, 'This action cannot be undone. Are you sure?', 'Delete', 'btn-danger', function() {
+            if (window.zmcpLeaving) window.zmcpLeaving();
             document.getElementById(formId).submit();
             closeModal();
         });
@@ -407,6 +733,7 @@
         document.getElementById('confirm-type-input').value = '';
         document.getElementById('confirm-type-block').style.display = 'block';
         showConfirm('Delete ' + target, message, 'Delete', 'btn-danger', function() {
+            if (window.zmcpLeaving) window.zmcpLeaving();
             document.getElementById(formId).submit();
             closeModal();
         });
@@ -464,13 +791,153 @@
             var bv = (b.cells[idx] ? b.cells[idx].innerText : '').trim();
             // Try numeric comparison first; fall back to localeCompare
             // so accented usernames sort the way operators expect.
-            var an = parseFloat(av);
-            var bn = parseFloat(bv);
-            if (!isNaN(an) && !isNaN(bn)) return asc ? an - bn : bn - an;
+            // data-sort-value wins when a cell carries one. A cell is a
+            // number only when all of it is: parseFloat alone read every
+            // timestamp as "2026" and an IP address as its first octets.
+            var ac = a.cells[idx], bc = b.cells[idx];
+            if (ac && ac.hasAttribute('data-sort-value')) av = ac.getAttribute('data-sort-value');
+            if (bc && bc.hasAttribute('data-sort-value')) bv = bc.getAttribute('data-sort-value');
+            var ip = /^\d{1,3}(\.\d{1,3}){3}$/;
+            if (ip.test(av) && ip.test(bv)) {
+                var ap = av.split('.'), bp = bv.split('.');
+                for (var i = 0; i < 4; i++) {
+                    if (ap[i] !== bp[i]) return asc ? ap[i] - bp[i] : bp[i] - ap[i];
+                }
+                return 0;
+            }
+            var num = /^-?\d[\d\s.,]*(\s?(%|ms|s|m|h|d))?$/;
+            if (num.test(av) && num.test(bv)) {
+                var an = parseFloat(av.replace(/[\s,]/g, ''));
+                var bn = parseFloat(bv.replace(/[\s,]/g, ''));
+                if (!isNaN(an) && !isNaN(bn)) return asc ? an - bn : bn - an;
+            }
             return asc ? av.localeCompare(bv) : bv.localeCompare(av);
         });
         rows.forEach(function(r) { tbody.appendChild(r); });
+        _zmcpSay('Sorted by ' + (th.textContent || '').replace(/[\u2191\u2193]/g, '').trim() + ', ' + (asc ? 'ascending' : 'descending'));
     }
+    function _zmcpSay(text) {
+        var live = document.getElementById('zmcp-live');
+        if (!live) return;
+        live.textContent = '';
+        setTimeout(function() { live.textContent = text; }, 30);
+    }
+    // One reader for every server time: "2026-12-05 00:50:00.123456+00:00"
+    // and "2026-12-05T00:50:00Z" both. A space for the T and microseconds
+    // are not ISO for every browser, so they are normalised first.
+    function _zmcpParseTime(raw) {
+        var text = String(raw || '').trim().replace(' ', 'T').replace(/(\.\d{3})\d+/, '$1');
+        return new Date(text);
+    }
+    // A wide table scrolls inside its container: mark the side where more
+    // is waiting, so the stylesheet can fade that edge.
+    function _zmcpScrollHints(root) {
+        (root || document).querySelectorAll('.table-container').forEach(function(box) {
+            function mark() {
+                var more = box.scrollWidth - box.clientWidth;
+                box.classList.toggle('has-more-right', more > 4 && box.scrollLeft < more - 4);
+                box.classList.toggle('has-more-left', more > 4 && box.scrollLeft > 4);
+            }
+            if (!box._zmcpHint) {
+                box._zmcpHint = true;
+                box.addEventListener('scroll', mark, { passive: true });
+                window.addEventListener('resize', mark);
+            }
+            mark();
+        });
+    }
+    // Dates and times: the server sends ISO text; show it the way this
+    // browser's locale writes dates, and keep the exact value in a title.
+    function _zmcpLocalTimes(root) {
+        if (!window.Intl || !Intl.DateTimeFormat) return;
+        (root || document).querySelectorAll('time.js-local-time').forEach(function(el) {
+            if (el.getAttribute('data-done')) return;
+            // datetime="<ISO>", or data-epoch="<Unix seconds>" where the
+            // server only has a number.
+            var epoch = el.getAttribute('data-epoch');
+            var raw = el.getAttribute('datetime') || '';
+            var d = epoch ? new Date(Number(epoch) * 1000) : _zmcpParseTime(raw);
+            if (epoch && !isNaN(d.getTime())) { raw = d.toISOString(); el.setAttribute('datetime', raw); }
+            if (isNaN(d.getTime())) return;
+            var dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(raw);
+            try {
+                el.textContent = new Intl.DateTimeFormat(undefined, dateOnly
+                    ? { dateStyle: 'medium', timeZone: 'UTC' }
+                    : { dateStyle: 'medium', timeStyle: 'short' }).format(d);
+                if (!el.getAttribute('title')) el.setAttribute('title', raw);
+                el.setAttribute('data-done', '1');
+            } catch (_) {}
+        });
+    }
+    // Sortable headers are reachable and operable from the keyboard, and
+    // say which way the column is sorted. Works for the client-side sort
+    // here and for the headers that sort on the server (audit log).
+    function _zmcpSyncSortable(root) {
+        (root || document).querySelectorAll('th.sortable').forEach(function(th) {
+            if (!th.hasAttribute('tabindex')) th.setAttribute('tabindex', '0');
+            th.setAttribute('aria-sort', th.classList.contains('sort-asc') ? 'ascending'
+                : (th.classList.contains('sort-desc') ? 'descending' : 'none'));
+            th.querySelectorAll('.sort-arrows').forEach(function(a) { a.setAttribute('aria-hidden', 'true'); });
+        });
+    }
+    // The help text of an icon lives in a CSS pseudo-element, which a
+    // screen reader does not read: give the icon a role and a name.
+    function _zmcpNameTooltips(root) {
+        (root || document).querySelectorAll('.tooltip-icon[data-tooltip], .warning-icon[data-tooltip], .badge[data-tooltip]').forEach(function(el) {
+            var text = el.getAttribute('data-tooltip') || '';
+            if (el.classList.contains('badge')) {
+                // A badge keeps its visible text as the start of the name
+                // ("RO: read-only token ..."), the explanation follows.
+                if (el.getAttribute('role') === 'button') return;
+                el.setAttribute('role', 'note');
+                el.setAttribute('aria-label', (el.textContent || '').trim() + ': ' + text);
+            } else {
+                el.setAttribute('role', 'img');
+                el.setAttribute('aria-label', (el.classList.contains('warning-icon') ? 'Warning: ' : 'Help: ') + text);
+            }
+        });
+    }
+    // A time inside a tooltip: data-tooltip-time="<ISO>" and
+    // data-tooltip-template="Expired at {time}" become the tooltip text.
+    function _zmcpTooltipTimes(root) {
+        if (!window.Intl || !Intl.DateTimeFormat) return;
+        (root || document).querySelectorAll('[data-tooltip-time]').forEach(function(el) {
+            var d = _zmcpParseTime(el.getAttribute('data-tooltip-time'));
+            if (isNaN(d.getTime())) return;
+            try {
+                var text = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(d);
+                el.setAttribute('data-tooltip', (el.getAttribute('data-tooltip-template') || '{time}').replace('{time}', text));
+            } catch (_) {}
+        });
+    }
+    // Counts: digit grouping the way this browser's locale writes numbers
+    // (the server sends plain digits).
+    function _zmcpLocalNumbers(root) {
+        if (!window.Intl || !Intl.NumberFormat) return;
+        (root || document).querySelectorAll('.js-num').forEach(function(el) {
+            if (el.getAttribute('data-done')) return;
+            var text = (el.textContent || '').trim();
+            if (!/^-?\d+$/.test(text)) return;
+            try {
+                el.textContent = new Intl.NumberFormat().format(Number(text));
+                el.setAttribute('data-done', '1');
+            } catch (_) {}
+        });
+    }
+    function _zmcpEnhance(root) { _zmcpSyncSortable(root); _zmcpTooltipTimes(root); _zmcpNameTooltips(root); _zmcpLocalTimes(root); _zmcpLocalNumbers(root); _zmcpScrollHints(root); }
+    document.addEventListener('DOMContentLoaded', function() { _zmcpEnhance(document); });
+    window.addEventListener('load', function() { _zmcpScrollHints(document); });
+    document.addEventListener('htmx:afterSettle', function() { _zmcpEnhance(document); });
+    document.addEventListener('keydown', function(e) {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        var th = e.target && e.target.matches && e.target.matches('th.sortable') ? e.target : null;
+        if (!th) return;
+        e.preventDefault();
+        th.click();
+    });
+    document.addEventListener('click', function(e) {
+        if (e.target.closest && e.target.closest('th.sortable')) setTimeout(function() { _zmcpSyncSortable(document); }, 0);
+    });
     document.addEventListener('click', function(e) {
         var th = e.target.closest && e.target.closest('th.sortable');
         // Skip when the header carries hx-get (server-side sort wired
@@ -518,7 +985,7 @@
             hint = document.createElement('div');
             hint.id = hintId;
             hint.className = 'form-hint dup-hint';
-            hint.style.color = 'var(--color-danger)';
+            hint.style.color = 'var(--color-danger-text, var(--color-danger))';
             hint.style.marginTop = '4px';
             input.parentNode.appendChild(hint);
         }
@@ -597,6 +1064,7 @@
         document.getElementById('confirm-type-input').value = '';
         document.getElementById('confirm-type-block').style.display = 'block';
         showConfirm(title, msg, 'Delete', 'btn-danger', function() {
+            if (window.zmcpLeaving) window.zmcpLeaving();
             form.submit();
             closeModal();
         });
@@ -605,7 +1073,15 @@
 
     function triggerRestart() { confirmRestart(); }
     // config.toml was edited outside the portal: take it over without a restart
-    function applyConfig() {
+    var _applyConfigSent = false;
+    function applyConfig(btn) {
+        if (_applyConfigSent) return;
+        _applyConfigSent = true;
+        document.querySelectorAll('[onclick^="applyConfig"]').forEach(function(b) {
+            b.disabled = true;
+            b.setAttribute('aria-busy', 'true');
+        });
+        if (btn && btn.textContent) btn.textContent = 'Applying…';
         var csrf = document.querySelector('meta[name="csrf-token"]');
         var form = document.createElement('form');
         form.method = 'post';
@@ -620,7 +1096,8 @@
     }
     function confirmRestart() {
         showConfirm('Restart MCP Server', 'The MCP server will be restarted. Active connections will be interrupted.', 'Restart Now', 'btn-warning', function() {
-            showProgress('Restarting...', 'Sending restart signal...');
+            showProgress('Restarting…', 'Sending restart signal…');
+            _modalLocked = true;
             var fill = document.getElementById('confirm-progress-fill');
             var status = document.getElementById('confirm-status');
             fill.style.transition = 'width 1s ease';
@@ -629,12 +1106,32 @@
             var _csrf = document.querySelector('meta[name="csrf-token"]');
             fetch('/servers/restart', {
                 method: 'POST',
-                headers: _csrf ? {'X-CSRF-Token': _csrf.content} : {},
+                headers: _csrf
+                    ? {'X-CSRF-Token': _csrf.content, 'Accept': 'application/json'}
+                    : {'Accept': 'application/json'},
             }).then(function(r) {
-                return r.json();
-            }).then(function(data) {
+                // A refusal (not an administrator, config.toml does not
+                // load) comes back as 403 / 409 with {"error": "<reason>"}.
+                // An answer that is not JSON (a redirect to a page) is a
+                // refusal too: nothing was restarted.
+                return r.json().then(
+                    function(data) { return {ok: r.ok && !r.redirected, data: data || {}}; },
+                    function() { return {ok: false, data: {}}; }
+                );
+            }).then(function(res) {
+                if (!res.ok || res.data.error) {
+                    fill.style.transition = 'none';
+                    fill.style.width = '0%';
+                    // The server's own message already starts with "Not restarted".
+                    var why = String(res.data.error || '').trim();
+                    showModalFailure(why
+                        ? (/^not restarted/i.test(why) ? why : 'Not restarted: ' + why)
+                        : 'Not restarted: the server refused the request. Reload the page and check that you are signed in as an administrator.',
+                        'Restart refused');
+                    return;
+                }
                 fill.style.width = '40%';
-                status.textContent = 'Restart signal sent. Waiting for MCP to come back...';
+                status.textContent = 'Restart signal sent. Waiting for MCP to come back…';
                 // Poll the unauthenticated /health endpoint. We cannot use
                 // /api/mcp-status here: that requires an admin session, but
                 // sessions live in process memory and are wiped on restart,
@@ -646,37 +1143,35 @@
                     attempts++;
                     var pct = 40 + Math.min(attempts * 2, 50);
                     fill.style.width = pct + '%';
-                    status.textContent = 'Waiting for MCP... (' + attempts + '/' + maxAttempts + ')';
+                    status.textContent = 'Waiting for MCP… (' + attempts + '/' + maxAttempts + ')';
                     fetch('/health', {cache: 'no-store'}).then(function(r) {
                         if (!r.ok) throw new Error('HTTP ' + r.status);
                         return r.json();
                     }).then(function(d) {
                         if (d.status === 'ok') {
                             fill.style.width = '100%';
-                            status.textContent = 'MCP is back online! Reloading...';
-                            status.style.color = 'var(--color-success)';
+                            document.getElementById('confirm-title').textContent = 'Restarted';
+                            status.textContent = 'MCP is back online! Reloading…';
+                            status.style.color = 'var(--color-success-text, var(--color-success))';
                             // Session was wiped during restart — reload will
                             // bounce the user through /login, which is expected.
                             setTimeout(function() { window.location.reload(); }, 1000);
                         } else if (attempts < maxAttempts) {
                             setTimeout(pollHealth, 2000);
                         } else {
-                            status.textContent = 'MCP did not come back. Check server logs.';
-                            status.style.color = 'var(--color-danger)';
+                            showModalFailure('MCP did not come back. Check the server log, then reload this page.', 'Restart failed');
                         }
                     }).catch(function() {
                         if (attempts < maxAttempts) {
                             setTimeout(pollHealth, 2000);
                         } else {
-                            status.textContent = 'MCP did not come back. Check server logs.';
-                            status.style.color = 'var(--color-danger)';
+                            showModalFailure('MCP did not come back. Check the server log, then reload this page.', 'Restart failed');
                         }
                     });
                 }
                 setTimeout(pollHealth, 3000);
             }).catch(function() {
-                status.textContent = 'Failed to send restart signal.';
-                status.style.color = 'var(--color-danger)';
+                showModalFailure('The restart request did not reach the server. Check the connection and try again.', 'Restart failed');
             });
         });
     }
@@ -694,7 +1189,12 @@
             resolved = saved;
         }
         document.documentElement.setAttribute('data-theme', resolved);
-        document.querySelectorAll('.theme-btn').forEach(function(btn) { btn.classList.remove('active'); });
+        var themeMeta = document.getElementById('meta-theme-color');
+        if (themeMeta) themeMeta.setAttribute('content', resolved === 'light' ? '#ffffff' : '#1e293b');
+        document.querySelectorAll('.theme-btn').forEach(function(btn) {
+            btn.classList.remove('active');
+            btn.setAttribute('aria-pressed', 'false');
+        });
         var idx = {light: 0, auto: 1, dark: 2}[saved];
         if (idx !== undefined) {
             document.querySelectorAll('.theme-switcher .theme-btn, .theme-switcher-login .theme-btn').forEach(function(group) {
@@ -702,7 +1202,9 @@
             });
             var btns = document.querySelectorAll('.theme-btn');
             // Mark active across all switcher instances
-            btns.forEach(function(btn, i) { if (i % 3 === idx) btn.classList.add('active'); });
+            btns.forEach(function(btn, i) {
+                if (i % 3 === idx) { btn.classList.add('active'); btn.setAttribute('aria-pressed', 'true'); }
+            });
         }
     }
     applyTheme();
@@ -713,12 +1215,31 @@
     // Sidebar toggle (mobile)
     function toggleSidebar() {
         var sb = document.getElementById('sidebar');
+        var open;
         if (window.innerWidth <= 768) {
-            sb.classList.toggle('open');
+            open = sb.classList.toggle('open');
         } else {
-            sb.classList.toggle('collapsed');
+            open = !sb.classList.toggle('collapsed');
+        }
+        var hb = document.querySelector('.hamburger');
+        if (hb) hb.setAttribute('aria-expanded', open ? 'true' : 'false');
+        // On a phone the drawer covers the page: put the focus into it.
+        if (open && window.innerWidth <= 768) {
+            var firstLink = sb.querySelector('.nav-item.active') || sb.querySelector('.nav-item');
+            if (firstLink) setTimeout(function() { firstLink.focus(); }, 50);
         }
     }
+
+    // Escape closes the menu drawer on a phone and hands focus back to its button
+    document.addEventListener('keydown', function(e) {
+        if (e.key !== 'Escape' || window.innerWidth > 768) return;
+        var sb = document.getElementById('sidebar');
+        if (!sb || !sb.classList.contains('open')) return;
+        if (document.querySelector('.modal-overlay[style*="display: flex"], .modal-overlay[style*="display:flex"]')) return;
+        sb.classList.remove('open');
+        var hb = document.querySelector('.hamburger');
+        if (hb) { hb.setAttribute('aria-expanded', 'false'); hb.focus(); }
+    });
 
     // Close sidebar on outside click (mobile)
     document.addEventListener('click', function(e) {
@@ -726,6 +1247,8 @@
             var sb = document.getElementById('sidebar');
             if (sb.classList.contains('open') && !sb.contains(e.target) && !e.target.classList.contains('hamburger')) {
                 sb.classList.remove('open');
+                var hb = document.querySelector('.hamburger');
+                if (hb) hb.setAttribute('aria-expanded', 'false');
             }
         }
     });
@@ -745,10 +1268,17 @@
     // and works in any context.
     function copyToClipboard(text, btn) {
         var done = function (ok) {
+            _zmcpSay(ok ? 'Copied to the clipboard' : 'Copying failed: select the text and copy it by hand');
             if (!btn) return;
-            var orig = btn.innerHTML;
+            // A second click while the mark shows must not take the mark
+            // for the button's own label.
+            if (btn._zmcpCopyTimer) { clearTimeout(btn._zmcpCopyTimer); }
+            else { btn._zmcpCopyLabel = btn.innerHTML; }
             btn.textContent = ok ? '\u2713' : '\u2717';
-            setTimeout(function () { btn.innerHTML = orig; }, 2000);
+            btn._zmcpCopyTimer = setTimeout(function () {
+                btn.innerHTML = btn._zmcpCopyLabel;
+                btn._zmcpCopyTimer = null;
+            }, 2000);
         };
         if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(text).then(
@@ -765,7 +1295,7 @@
         if (!btn) return;
         var orig = btn.innerHTML;
         btn.disabled = true;
-        btn.innerHTML = '↻ Checking...';
+        btn.innerHTML = '↻ Checking…';
         // CSRF: read the token from any form on the page (every admin
         // page injects it via hidden input, e.g. the logout form).
         var csrf = '';
@@ -781,10 +1311,10 @@
                 btn.disabled = false;
                 if (data && data.ok && data.available) {
                     // Update available - reload to render the pill.
-                    btn.innerHTML = '✓ v' + data.latest + ' available - reloading';
+                    btn.textContent = '✓ v' + data.latest + ' available - reloading…';
                     setTimeout(function () { window.location.reload(); }, 800);
                 } else if (data && data.ok) {
-                    btn.innerHTML = '✓ Up to date (v' + (data.current || '') + ')';
+                    btn.textContent = '✓ Up to date (v' + (data.current || '') + ')';
                     setTimeout(function () { btn.innerHTML = orig; }, 4000);
                 } else if (data && data.reason === 'disabled') {
                     btn.innerHTML = '✗ Disabled in settings';
@@ -856,7 +1386,9 @@
     // Auto-dismiss toasts
     setTimeout(function() {
         var toast = document.getElementById('toast');
-        if (toast) toast.remove();
+        // An error stays until it is dismissed: five seconds are not
+        // enough to read why a save was refused.
+        if (toast && toast.getAttribute('role') !== 'alert') toast.remove();
     }, 5000);
 
     // Modal helpers (for non-confirm modals like delete confirmations on detail pages)
@@ -883,11 +1415,11 @@
     (function() {
         var dot = document.getElementById('mcp-status-dot');
         if (!dot) return;
-        var GRACE_MS = 5000;
         var STORAGE_KEY = 'zmcp_mcp_status';
         function paint(state, tooltip) {
             dot.className = 'mcp-status-dot ' + state + ' tooltip-right';
             dot.dataset.tooltip = tooltip;
+            dot.setAttribute('aria-label', 'MCP status: ' + (tooltip || state));
         }
         // 1. Initial paint from cache - skips the visible flicker.
         try {
@@ -896,31 +1428,47 @@
                 paint(cached.state, cached.tooltip || '');
             }
         } catch (_) {}
-        // 2. Poll for fresh state.
-        fetch('/api/mcp-status')
-            .then(function(r) { return r.json(); })
-            .then(function(data) {
-                var state, tooltip;
-                if (data.status === 'ok') {
-                    state = 'ok';
-                    tooltip = 'MCP is running | Uptime: ' + (data.uptime || '?');
-                } else {
-                    state = 'error';
-                    tooltip = 'MCP is not responding: ' + (data.error || 'unknown');
-                }
-                paint(state, tooltip);
-                sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ state: state, tooltip: tooltip, ts: Date.now() }));
-            })
-            .catch(function() {
-                // Only flip to error if we don't already have a recent
-                // successful cache entry inside the grace window.
-                var cached = null;
-                try { cached = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || 'null'); } catch (_) {}
-                if (!cached || cached.state !== 'ok' || (Date.now() - (cached.ts || 0)) > GRACE_MS) {
-                    paint('error', 'MCP health check failed');
-                    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ state: 'error', tooltip: 'MCP health check failed', ts: Date.now() }));
-                }
-            });
+        // 2. Poll for fresh state, now and every 15 seconds: a page left
+        // open must not keep saying "running" after the server stopped.
+        // A poll that fails or gets no answer in 6 seconds shows the
+        // error state at once.
+        var leaving = false;
+        window.addEventListener('pagehide', function() { leaving = true; });
+        window.addEventListener('beforeunload', function() { leaving = true; setTimeout(function() { leaving = false; }, 3000); });
+        function remember(state, tooltip) {
+            paint(state, tooltip);
+            try { sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ state: state, tooltip: tooltip, ts: Date.now() })); } catch (_) {}
+        }
+        function poll() {
+            var ctl = window.AbortController ? new AbortController() : null;
+            var timer = setTimeout(function() { if (ctl) ctl.abort(); }, 6000);
+            fetch('/api/mcp-status', ctl ? { signal: ctl.signal, cache: 'no-store' } : { cache: 'no-store' })
+                .then(function(r) {
+                    if (r.status === 401 || r.status === 403) {
+                        clearTimeout(timer);
+                        remember('error', 'Session ended: sign in again to see the MCP status');
+                        return null;
+                    }
+                    if (!r.ok) throw new Error('HTTP ' + r.status);
+                    return r.json();
+                })
+                .then(function(data) {
+                    clearTimeout(timer);
+                    if (!data) return;
+                    if (data.status === 'ok') remember('ok', 'MCP is running | Uptime: ' + (data.uptime || '?'));
+                    else remember('error', 'MCP is not responding: ' + (data.error || 'unknown'));
+                })
+                .catch(function() {
+                    clearTimeout(timer);
+                    // A request cut off because the page is being left is
+                    // not a failed check.
+                    if (leaving) return;
+                    remember('error', 'MCP is not responding: the status check failed or timed out');
+                });
+        }
+        poll();
+        setInterval(function() { if (!document.hidden) poll(); }, 15000);
+        document.addEventListener('visibilitychange', function() { if (!document.hidden) poll(); });
     })();
     </script>
 
@@ -936,15 +1484,31 @@
     (function () {
         var MAX = 380, PAD = 12;
         function place(el) {
+            // At or below 480px the stylesheet pins every tooltip to the
+            // viewport edges; nothing to flip.
+            if (window.innerWidth <= 480) {
+                el.classList.remove('tooltip-end', 'tooltip-start', 'tooltip-below');
+                // ... and takes its vertical place from here: under the
+                // element, or above it in the lower part of the screen.
+                var box = el.getBoundingClientRect();
+                var above = box.bottom > window.innerHeight * 0.6;
+                el.style.setProperty('--tt-top', above ? 'auto' : Math.round(box.bottom + 8) + 'px');
+                el.style.setProperty('--tt-bottom', above ? Math.round(window.innerHeight - box.top + 8) + 'px' : 'auto');
+                return;
+            }
             // An explicit side placement (tooltip-right) was chosen by hand;
-            // leave it alone.
+            // leave it alone (above 480px only: on a phone the stylesheet
+            // pins it like every other tooltip).
             if (el.classList.contains('tooltip-right')) { return; }
             var r = el.getBoundingClientRect();
             var mid = r.left + r.width / 2;
             var w = Math.min(MAX, Math.max(160, (el.getAttribute('data-tooltip') || '').length * 7));
             el.classList.toggle('tooltip-end', mid + w / 2 > window.innerWidth - PAD);
             el.classList.toggle('tooltip-start', mid - w / 2 < PAD);
-            el.classList.toggle('tooltip-below', r.top < 140);
+            // Height from the text: about 7.2px a character, 21px a line.
+            var lines = Math.ceil(((el.getAttribute('data-tooltip') || '').length * 7.2) / (w - 28));
+            var tall = lines * 21 + 30;
+            el.classList.toggle('tooltip-below', r.top < Math.max(140, tall + 16) && (window.innerHeight - r.bottom) > r.top);
         }
         function handler(e) {
             var el = e.target && e.target.closest ? e.target.closest('[data-tooltip]') : null;

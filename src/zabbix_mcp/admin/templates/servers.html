@@ -13,47 +13,49 @@
         <h1 class="page-title">Zabbix Servers</h1>
         <p class="page-subtitle">Configured Zabbix server connections</p>
     </div>
-    {% if current_user_role != 'viewer' %}
-    <button class="btn btn-primary" onclick="document.getElementById('add-server-form').style.display = document.getElementById('add-server-form').style.display === 'none' ? 'block' : 'none'">&#x2B; Add Server</button>
+    {# Adding, editing and deleting a server is for administrators only
+       (the handlers refuse everybody else). #}
+    {% if current_user_role == 'admin' %}
+    <button type="button" class="btn btn-primary" id="add-server-toggle" aria-controls="add-server-form" aria-expanded="{{ 'true' if add_form_open else 'false' }}" onclick="toggleAddServer()"><span aria-hidden="true">&#x2B;</span> Add Server</button>
     {% endif %}
 </div>
 
-{% if current_user_role != 'viewer' %}
+{% if current_user_role == 'admin' %}
 {# Add Server form: hidden until "+ Add Server" is clicked, OR re-opened
    when the create handler bounced back with an `add_form_error` so the
    operator does not lose what they typed (especially the API token). #}
 <div id="add-server-form" class="card mb-4" style="display:{% if add_form_open %}block{% else %}none{% endif %}; max-width:640px;">
-    <h3 style="margin-top:0;">Add Zabbix Server</h3>
+    <h2 style="margin-top:0; font-size:1.17em;">Add Zabbix Server</h2>
     {% if add_form_error %}
-    <div class="alert alert-danger" role="alert" style="padding:12px 16px;margin-bottom:16px;border-radius:var(--radius-md);background:rgba(239,68,68,0.10);border:1px solid var(--color-danger);color:var(--color-danger);">
-        &#x26A0;&#xFE0F; {{ add_form_error }}
+    <div class="alert alert-danger" role="alert" style="padding:12px 16px;margin-bottom:16px;border-radius:var(--radius-md);background:rgba(239,68,68,0.10);border:1px solid var(--color-danger);color:var(--color-danger-text, var(--color-danger));">
+        <span aria-hidden="true">&#x26A0;&#xFE0F;</span> {{ add_form_error }}
     </div>
     {% endif %}
-    <form method="post" action="/servers/create" class="form-autosave" id="form-server-create">
+    <form method="post" action="/servers/create" class="form-autosave" id="form-server-create" onsubmit="event.preventDefault(); testAndAddServer();">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="form-group">
-            <label class="form-label">Server Name <span class="tooltip-icon" tabindex="0" data-tooltip="Identifier used as the `server` argument in MCP tool calls. Letters, digits, dashes, underscores. Must start with a letter. Can be renamed later (token allowed_servers references update automatically).">&#x1F6C8;</span></label>
-            <input type="text" name="name" class="form-input" placeholder="e.g. production, staging" required pattern="[a-zA-Z][a-zA-Z0-9_\-]*" value="{{ form_name | default('') }}"
+            <label class="form-label" for="add-name">Server Name <span class="tooltip-icon" tabindex="0" data-tooltip="Identifier used as the `server` argument in MCP tool calls. Letters, digits, dashes, underscores. Must start with a letter. Can be renamed later (token allowed_servers references update automatically).">&#x1F6C8;</span></label>
+            <input type="text" name="name" id="add-name" class="form-input" placeholder="e.g. production, staging" autocomplete="off" autocapitalize="none" spellcheck="false" required pattern="[a-zA-Z][a-zA-Z0-9_\-]*" value="{{ form_name | default('') }}"
                    data-existing-names='{{ existing_server_names | default([]) | tojson }}'>
             <small class="text-muted">Identifier used in MCP tool calls (letters, numbers, dashes)</small>
         </div>
         <div class="form-group">
-            <label class="form-label">Zabbix URL <span class="tooltip-icon" tabindex="0" data-tooltip="Full https://host[:port]/zabbix path to the Zabbix frontend. The MCP server appends /api_jsonrpc.php for API calls. Test Connection probes this URL.">&#x1F6C8;</span></label>
-            <input type="url" name="url" class="form-input" placeholder="https://zabbix.example.com" required value="{{ form_url | default('') }}">
+            <label class="form-label" for="add-url">Zabbix URL <span class="tooltip-icon" tabindex="0" data-tooltip="Full https://host[:port]/zabbix path to the Zabbix frontend. The MCP server appends /api_jsonrpc.php for API calls. Test Connection probes this URL.">&#x1F6C8;</span></label>
+            <input type="url" name="url" id="add-url" class="form-input" placeholder="https://zabbix.example.com" required value="{{ form_url | default('') }}">
         </div>
         <div class="form-group" id="add-token-group">
-            <label class="form-label">API Token <span class="tooltip-icon" tabindex="0" data-tooltip="Zabbix API token (User settings -> API tokens in the Zabbix UI). Must have permissions for the actions the AI client will perform. Required unless Legacy auth is enabled below.">&#x1F6C8;</span></label>
-            <input type="text" name="api_token" id="add-token" class="form-input" placeholder="Zabbix API token" value="{{ form_api_token | default('') }}">
-            <small id="add-token-hint" class="text-muted" style="display:none; color:var(--color-danger);">&#x26A0;&#xFE0F; Not used &mdash; Legacy auth is enabled; the server signs in with the username and password below.</small>
+            <label class="form-label" for="add-token">API Token <span class="tooltip-icon" tabindex="0" data-tooltip="Zabbix API token (User settings -> API tokens in the Zabbix UI). Must have permissions for the actions the AI client will perform. Required unless Legacy auth is enabled below.">&#x1F6C8;</span></label>
+            <input type="password" name="api_token" id="add-token" class="form-input" placeholder="Zabbix API token" autocomplete="new-password" spellcheck="false" value="{{ form_api_token | default('') }}">
+            <small id="add-token-hint" class="text-muted" style="display:none; color:var(--color-danger-text, var(--color-danger));"><span aria-hidden="true">&#x26A0;&#xFE0F;</span> Not used &mdash; Legacy auth is enabled; the server signs in with the username and password below.</small>
             <small id="add-token-help" class="text-muted">Create in Zabbix: User settings &rarr; API tokens.</small>
         </div>
         <div class="form-group">
-            <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-                <input type="checkbox" name="legacy_auth" id="add-legacy" onchange="_toggleLegacy('add')" {% if form_legacy_auth %}checked{% endif %}> Legacy auth (Zabbix 5.0 / 5.2 only) <span class="tooltip-icon" tabindex="0" data-tooltip="Only for Zabbix 5.0 and 5.2, which have no API tokens. Refused against Zabbix 5.4 or newer, and refused together with an API token.">&#x1F6C8;</span>
-            </label>
+            <span class="label-with-help"><label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                <input type="checkbox" name="legacy_auth" id="add-legacy" onchange="_toggleLegacy('add')" {% if form_legacy_auth %}checked{% endif %}> Legacy auth (Zabbix 5.0 / 5.2 only)
+            </label> <span class="tooltip-icon" tabindex="0" data-tooltip="Only for Zabbix 5.0 and 5.2, which have no API tokens. Refused against Zabbix 5.4 or newer, and refused together with an API token.">&#x1F6C8;</span></span>
         </div>
         <div id="add-legacy-box" style="{% if not form_legacy_auth %}display:none;{% endif %} border:2px solid var(--color-danger); border-radius:var(--radius-md); background:rgba(239,68,68,0.08); padding:12px 16px; margin-bottom:12px;">
-            <div style="color:var(--color-danger); font-weight:600; margin-bottom:6px;">&#x26A0;&#xFE0F; Unsupported Zabbix version &middot; security risk</div>
+            <div style="color:var(--color-danger-text, var(--color-danger)); font-weight:600; margin-bottom:6px;"><span aria-hidden="true">&#x26A0;&#xFE0F;</span> Unsupported Zabbix version &middot; security risk</div>
             <div class="text-sm" style="margin-bottom:10px;">
                 Zabbix 5.0 and 5.2 are <strong>out of upstream support</strong> and have no API tokens. With this enabled the MCP server stores a
                 <strong>user password</strong> instead of a revocable, scoped token. This path is best effort and outside our test matrix.
@@ -61,29 +63,29 @@
                 <code>${ENV_VAR}</code> for the password. The server refuses this login against Zabbix 5.4 or newer.
             </div>
             <div class="form-group">
-                <label class="form-label">Username</label>
-                <input type="text" name="username" id="add-user" class="form-input" placeholder="e.g. zabbix-mcp" value="{{ form_username | default('') }}" autocomplete="off">
+                <label class="form-label" for="add-user">Username</label>
+                <input type="text" name="username" id="add-user" class="form-input" placeholder="e.g. zabbix-mcp" value="{{ form_username | default('') }}" autocomplete="off" autocapitalize="none" spellcheck="false">
             </div>
             <div class="form-group" style="margin-bottom:0;">
-                <label class="form-label">Password</label>
+                <label class="form-label" for="add-pass">Password</label>
                 <input type="password" name="password" id="add-pass" class="form-input" placeholder="Password or ${ENV_VAR}" value="" autocomplete="new-password">
                 <small class="text-muted">Not shown again after saving. If the form reloads with an error, type it again.</small>
             </div>
         </div>
         <div class="form-group" style="display:flex; gap:24px;">
-            <label style="display:flex; align-items:center; gap:8px; cursor:pointer;" tabindex="0" data-tooltip="When checked, MCP tools that mutate Zabbix data (host_create, item_update, ...) are blocked at the server level. Recommended for production: leave checked and grant per-token write scope only when needed.">
-                <input type="checkbox" name="read_only" {% if add_form_open %}{% if form_read_only %}checked{% endif %}{% else %}checked{% endif %}> Read-only <span class="tooltip-icon">&#x1F6C8;</span>
-            </label>
-            <label style="display:flex; align-items:center; gap:8px; cursor:pointer;" tabindex="0" data-tooltip="Verify the Zabbix frontend's TLS certificate against the system trust store. Uncheck only for self-signed certs in dev / lab environments. Off in production = MITM risk.">
-                <input type="checkbox" name="verify_ssl" {% if add_form_open %}{% if form_verify_ssl %}checked{% endif %}{% else %}checked{% endif %}> Verify SSL <span class="tooltip-icon">&#x1F6C8;</span>
-            </label>
+            <span class="label-with-help"><label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                <input type="checkbox" name="read_only" {% if add_form_open %}{% if form_read_only %}checked{% endif %}{% else %}checked{% endif %}> Read-only
+            </label> <span class="tooltip-icon" tabindex="0" data-tooltip="When checked, MCP tools that mutate Zabbix data (host_create, item_update, ...) are blocked at the server level. Recommended for production: leave checked and grant per-token write scope only when needed.">&#x1F6C8;</span></span>
+            <span class="label-with-help"><label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                <input type="checkbox" name="verify_ssl" {% if add_form_open %}{% if form_verify_ssl %}checked{% endif %}{% else %}checked{% endif %}> Verify SSL
+            </label> <span class="tooltip-icon" tabindex="0" data-tooltip="Verify the Zabbix frontend's TLS certificate against the system trust store. Uncheck only for self-signed certs in dev / lab environments. Off in production = MITM risk.">&#x1F6C8;</span></span>
         </div>
         <div class="form-group">
             <label class="form-label" for="add-timezone">Time zone <span class="tooltip-icon" tabindex="0" data-tooltip="Zone for *_local timestamps and for dates sent without a zone. Empty = the Zabbix user's zone, then the frontend default, then this host. A token's own zone wins.">&#x1F6C8;</span></label>
             <input type="text" name="timezone" id="add-timezone" class="form-input" placeholder="Europe/London" value="{{ form_timezone | default('') }}" autocomplete="off" style="max-width:260px;">
             <small class="text-muted">Zone for *_local timestamps and for dates sent without a zone. Empty = the Zabbix user's zone, then the frontend default, then this host. A token's own zone wins.</small>
         </div>
-        <div id="add-test-result" style="margin-bottom:12px;"></div>
+        <div id="add-test-result" role="status" aria-live="polite" style="margin-bottom:12px;"></div>
         <div style="display:flex; gap:8px;">
             {# One primary action: test then save in a single click. The
                separate "Test Connection" + "Add Server" pair was reported
@@ -91,11 +93,22 @@
                until Test passed and assumed the form was broken. The
                handler below fires test-new, and only POSTs the create
                form when the probe came back green. #}
-            <button type="button" class="btn btn-primary" id="add-save-btn" onclick="testAndAddServer()">&#x2795; Test &amp; Add Server</button>
-            <button type="button" class="btn btn-ghost" onclick="document.getElementById('add-server-form').style.display='none'">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="add-save-btn"><span aria-hidden="true">&#x2795;</span> Test &amp; Add Server</button>
+            <button type="button" class="btn btn-ghost" onclick="toggleAddServer(false)">Cancel</button>
         </div>
     </form>
     <script>
+    // Show or hide the Add Server form; the focus goes into the form when
+    // it opens and back to the button when it closes.
+    function toggleAddServer(show) {
+        var box = document.getElementById('add-server-form');
+        var btn = document.getElementById('add-server-toggle');
+        var open = show === undefined ? box.style.display === 'none' : !!show;
+        box.style.display = open ? 'block' : 'none';
+        if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (open) { var first = document.getElementById('add-name'); if (first) first.focus(); }
+        else if (btn) btn.focus();
+    }
     function _toggleLegacy(prefix) {
         var on = document.getElementById(prefix + '-legacy').checked;
         document.getElementById(prefix + '-legacy-box').style.display = on ? '' : 'none';
@@ -109,6 +122,22 @@
         var help = document.getElementById(prefix + '-token-help');
         if (help) { help.style.display = on ? 'none' : ''; }
         if (wrap) { wrap.style.opacity = on ? '0.5' : ''; }
+        // Username and password belong to Legacy auth only. Hidden but
+        // still filled in, they were sent and the save was refused
+        // ("requires the Legacy auth checkbox"): empty and disable them
+        // while it is off, and put the typed values back when it is on.
+        ['-user', '-pass'].forEach(function(suffix) {
+            var field = document.getElementById(prefix + suffix);
+            if (!field) return;
+            if (on) {
+                if (field.disabled && field.dataset.kept !== undefined) { field.value = field.dataset.kept; }
+                delete field.dataset.kept;
+            } else if (!field.disabled) {
+                field.dataset.kept = field.value;
+                field.value = '';
+            }
+            field.disabled = !on;
+        });
     }
     document.addEventListener('DOMContentLoaded', function () { _toggleLegacy('add'); });
     function _setTestResult(container, dotClass, text) {
@@ -128,18 +157,30 @@
         // DOMParser decodes HTML entities (&#x27; etc.) so the user
         // does not see raw "URL can&#x27;t contain control characters".
         var doc = new DOMParser().parseFromString(responseText, 'text/html');
+        // An expired session is not a verdict about Zabbix: say so, with
+        // the way back in, before any dot is read.
+        if (doc.querySelector('.test-session-ended, [data-state="session"]')) {
+            _setTestResult(container, 'status-dot-yellow', 'Session ended - ');
+            var signIn = document.createElement('a');
+            signIn.href = '/login';
+            signIn.textContent = 'sign in again';
+            container.appendChild(signIn);
+            return false;
+        }
         if (doc.querySelector('.status-dot-green')) {
             var versionMatch = (doc.body.textContent || '').match(/Zabbix\s+([\d.]+)/);
             var ver = versionMatch ? versionMatch[1] : '';
             _setTestResult(container, 'status-dot-green', 'Connected' + (ver ? ' — Zabbix ' + ver : ''));
             return true;
         } else if (doc.querySelector('.status-dot-yellow')) {
-            _setTestResult(container, 'status-dot-yellow', 'API online — Invalid credentials');
+            _setTestResult(container, 'status-dot-yellow', 'API online, but Zabbix refused the credentials. Check the API token (or the username and password) and try again.');
             return false;
         } else if (doc.querySelector('.status-dot-red')) {
-            var errSpan = doc.querySelector('span[style*="color:var(--color-danger)"]');
-            var msg = errSpan ? errSpan.textContent.trim() : doc.body.textContent.trim();
-            _setTestResult(container, 'status-dot-red', 'Error: ' + msg);
+            // The reason is the element the server marks as such; it is never
+            // matched by its inline colour, which is free to change.
+            var errSpan = doc.querySelector('.test-reason');
+            var msg = (errSpan ? errSpan.textContent : doc.body.textContent).trim().replace(/^Error:?\s*/i, '');
+            _setTestResult(container, 'status-dot-red', 'Error: ' + (msg || 'the test failed, no reason was given'));
             return false;
         } else {
             var fallback = (doc.body && doc.body.textContent) || responseText;
@@ -165,7 +206,9 @@
         var ssl = form.querySelector('[name=verify_ssl]').checked;
         var result = document.getElementById('add-test-result');
         var btn = document.getElementById('add-save-btn');
-        _setTestResult(result, '', 'Testing connection...');
+        if (btn.disabled) return;
+        if (!form.reportValidity()) return;
+        _setTestResult(result, '', 'Testing connection…');
         btn.disabled = true;
         var _csrf = document.querySelector('meta[name="csrf-token"]');
         var _headers = {'Content-Type': 'application/x-www-form-urlencoded'};
@@ -184,13 +227,16 @@
         .then(function(html) {
             var success = _parseTestResponse(result, html);
             if (success) {
+                // form.submit() fires no "submit" event: drop the saved
+                // draft here, or it is offered again for the server just added.
+                if (window.zmcpClearDraft) window.zmcpClearDraft(form);
                 form.submit();  // re-enables itself on POST
             } else {
                 btn.disabled = false;  // let the operator fix and retry
             }
         })
         .catch(function() {
-            _setTestResult(result, '', 'Test failed - check the URL and try again.');
+            _setTestResult(result, 'status-dot-red', 'Test failed: this portal did not answer. Check that you are still signed in (reload the page) and try again.');
             btn.disabled = false;
         });
     }
@@ -208,7 +254,11 @@
                 {% if server.read_only %}
                 <span class="badge badge-warning">Read-only</span>
                 {% endif %}
-                {% if server.verify_ssl %}
+                {# "SSL verified" only where there is TLS to verify. #}
+                {% set _url = (server.url or '') | lower | trim %}
+                {% if _url[:7] == 'http://' %}
+                <span class="badge badge-warning" tabindex="0" data-tooltip="This server is reached over plain http://: the API token and the data travel unencrypted. Use an https:// URL.">No TLS (http)</span>
+                {% elif server.verify_ssl %}
                 <span class="badge badge-success">SSL verified</span>
                 {% endif %}
                 {% if server.config_changed %}
@@ -217,8 +267,15 @@
                 {% if server.config_error %}
                 <span class="badge badge-danger">✖ Config error</span>
                 {% endif %}
+                {% if server.user_token in ('allowed', 'required') and not allow_user_token %}
+                <span class="badge {{ 'badge-danger' if server.user_token == 'required' else 'badge-warning' }}" tabindex="0" data-tooltip="This server is set to take the caller's own Zabbix API token ({{ server.user_token }}), but that is switched off for this MCP server as a whole (Settings - TLS &amp; Network Security - Caller's Zabbix token). {% if server.user_token == 'required' %}Until it is allowed there, this server takes no tool calls.{% else %}Until it is allowed there, every call uses the shared API token.{% endif %}">Caller's token: off globally</span>
+                {% elif server.user_token == 'required' %}
+                <span class="badge badge-success" tabindex="0" data-tooltip="Tool calls run in Zabbix under the caller's own API token (header X-Zabbix-Token). Calls without one are refused.">Caller's token required</span>
+                {% elif server.user_token == 'allowed' %}
+                <span class="badge badge-success" tabindex="0" data-tooltip="A caller that sends its own Zabbix API token (header X-Zabbix-Token) is served under that token; others under the shared API token.">Caller's token allowed</span>
+                {% endif %}
                 {% if server.legacy_auth %}
-                <span class="badge badge-danger" tabindex="0" data-tooltip="Legacy password login for Zabbix 5.0 / 5.2 - unsupported Zabbix version, security risk. The MCP server holds a user password instead of a revocable token. Best effort, not in our test matrix. Plan the upgrade.">&#x26A0;&#xFE0F; Legacy auth</span>
+                <span class="badge badge-danger" tabindex="0" data-tooltip="Legacy password login for Zabbix 5.0 / 5.2 - unsupported Zabbix version, security risk. The MCP server holds a user password instead of a revocable token. Best effort, not in our test matrix. Plan the upgrade."><span aria-hidden="true">&#x26A0;&#xFE0F;</span> Legacy auth</span>
                 {% endif %}
             </div>
         </div>
@@ -240,7 +297,7 @@
                 <span class="text-muted">Not applied yet</span>
                 {% else %}
                 <span class="status-dot status-dot-pulse"></span>
-                <span class="text-muted">Checking...</span>
+                <span class="text-muted">Checking…</span>
                 {% endif %}
             </span>
         </div>
@@ -262,16 +319,17 @@
 
         <div class="server-card-footer" style="margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-color);">
             <div class="actions">
-                {% if current_user_role != 'viewer' %}
-                <a href="/servers/{{ server.name }}/edit" class="btn btn-ghost btn-sm">Edit</a>
+                {% if current_user_role == 'admin' %}
+                <a href="/servers/{{ server.name | urlencode }}/edit" class="btn btn-ghost btn-sm">Edit</a>
                 {% endif %}
-                <button class="btn btn-ghost btn-sm"
+                <button type="button" class="btn btn-ghost btn-sm"
                         hx-post="/servers/{{ server.name }}/test"
                         hx-target="#server-status-{{ server.name }}"
+                        hx-disabled-elt="this"
                         hx-swap="innerHTML">
                 Test Connection
             </button>
-                {% if current_user_role != 'viewer' %}
+                {% if current_user_role == 'admin' %}
                 <form method="post" action="/servers/{{ server.name }}/delete" style="display:inline;" id="del-srv-{{ server.name }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                     <button type="button" class="btn btn-danger btn-sm" onclick="confirmDelete('server ' + {{ server.name | tojson | forceescape }}, 'del-srv-' + {{ server.name | tojson | forceescape }})">Delete</button>
@@ -285,9 +343,9 @@
 {% else %}
 <div class="card">
     <div class="empty-state">
-        <div class="empty-state-icon">&#x1F5A5;</div>
+        <div class="empty-state-icon" aria-hidden="true">&#x1F5A5;</div>
         <div class="empty-state-text">No Zabbix servers configured</div>
-        <p class="text-muted">Add server connections in the configuration file.</p>
+        <p class="text-muted">{% if current_user_role == 'admin' %}Use <strong>Add Server</strong> above, or add a <code>[zabbix.&lt;name&gt;]</code> section to config.toml.{% else %}An administrator adds them here or in config.toml.{% endif %}</p>
     </div>
 </div>
 {% endif %}

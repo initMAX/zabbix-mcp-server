@@ -11,44 +11,53 @@
 <div class="page-header">
     <div>
         <h1 class="page-title">Audit Log</h1>
-        <p class="page-subtitle">Track all admin and API activity</p>
+        <p class="page-subtitle">Track all admin and API activity. Times are in the time zone of the server.</p>
     </div>
-    <a href="/audit/export?format=csv" class="btn btn-ghost">&#x1F4E5; Export CSV</a>
+    <div style="text-align:right;">
+        {# The export takes the same filters and sort as the page; the
+           script below keeps the link in step after every change. #}
+        <a href="/audit/export?format=csv{% if filters.date_from %}&amp;date_from={{ filters.date_from | urlencode }}{% endif %}{% if filters.date_to %}&amp;date_to={{ filters.date_to | urlencode }}{% endif %}{% if filters.action %}&amp;action={{ filters.action | urlencode }}{% endif %}{% if filters.search %}&amp;search={{ filters.search | urlencode }}{% endif %}&amp;sort={{ sort_by | urlencode }}&amp;order={{ sort_order | urlencode }}" class="btn btn-ghost" id="audit-export"><span aria-hidden="true">&#x1F4E5;</span> Export CSV</a>
+        <div class="form-hint" style="margin-top:4px;">What the filters show, up to 10,000 rows</div>
+    </div>
 </div>
 
 <!-- Filters -->
 <div class="filters">
-    <input type="text" id="filter-from" name="date_from" class="form-input flatpickr-date" placeholder="From"
+    {# The sort travels with every filter change and with "Load more",
+       so a filtered or longer list keeps the order the header shows. #}
+    <input type="hidden" name="sort" id="audit-sort" value="{{ sort_by }}">
+    <input type="hidden" name="order" id="audit-order" value="{{ sort_order }}">
+    <input type="text" id="filter-from" name="date_from" class="form-input flatpickr-date" placeholder="From" aria-label="From date" autocomplete="off" spellcheck="false"
            value="{{ filters.date_from | default('') }}"
            hx-get="/audit"
            hx-trigger="change"
            hx-target="#audit-table"
-           hx-include="[name='date_to'], [name='action'], [name='search']"
+           hx-include="[name='date_to'], [name='action'], [name='search'], [name='sort'], [name='order']"
            hx-swap="innerHTML">
-    <input type="text" id="filter-to" name="date_to" class="form-input flatpickr-date" placeholder="To"
+    <input type="text" id="filter-to" name="date_to" class="form-input flatpickr-date" placeholder="To" aria-label="To date" autocomplete="off" spellcheck="false"
            value="{{ filters.date_to | default('') }}"
            hx-get="/audit"
            hx-trigger="change"
            hx-target="#audit-table"
-           hx-include="[name='date_from'], [name='action'], [name='search']"
+           hx-include="[name='date_from'], [name='action'], [name='search'], [name='sort'], [name='order']"
            hx-swap="innerHTML">
-    <select name="action" class="form-select"
+    <select name="action" id="filter-action" class="form-select" aria-label="Action"
             hx-get="/audit"
             hx-trigger="change"
             hx-target="#audit-table"
-            hx-include="[name='date_from'], [name='date_to'], [name='search']"
+            hx-include="[name='date_from'], [name='date_to'], [name='search'], [name='sort'], [name='order']"
             hx-swap="innerHTML">
         <option value="">All Actions</option>
         {% for action in action_types %}
         <option value="{{ action }}" {% if filters.action == action %}selected{% endif %}>{{ action }}</option>
         {% endfor %}
     </select>
-    <input type="search" name="search" class="form-input search-input" placeholder="Search user, target, details..."
+    <input type="search" name="search" id="filter-search" class="form-input search-input" placeholder="Search user, target, details…" aria-label="Search user, target, details" autocomplete="off"
            value="{{ filters.search | default('') }}"
            hx-get="/audit"
-           hx-trigger="keyup changed delay:300ms"
+           hx-trigger="input changed delay:300ms, search"
            hx-target="#audit-table"
-           hx-include="[name='date_from'], [name='date_to'], [name='action']"
+           hx-include="[name='date_from'], [name='date_to'], [name='action'], [name='sort'], [name='order']"
            hx-swap="innerHTML">
 </div>
 
@@ -86,23 +95,24 @@
             <tr>
                 <td class="text-sm text-muted" style="white-space:nowrap;">{{ entry.timestamp }}</td>
                 <td>
-                    {% if entry.action.startswith('token.') %}
-                    <span class="badge badge-warning">{{ entry.action }}</span>
-                    {% elif entry.action.startswith('user.') %}
-                    <span class="badge badge-primary">{{ entry.action }}</span>
-                    {% elif entry.action == 'login' %}
-                    <span class="badge badge-success">{{ entry.action }}</span>
-                    {% elif entry.action == 'logout' %}
-                    <span class="badge badge-muted">{{ entry.action }}</span>
-                    {% elif entry.action.startswith('settings.') %}
+                    {# Colour by what happened: a failure, refusal or removal is red, a
+                       sign-in or a grant green, a change amber, the rest neutral. #}
+                    {% set _a = entry.action | lower %}
+                    {% if 'fail' in _a or 'refus' in _a or 'reject' in _a or 'denied' in _a or 'delete' in _a or 'revok' in _a %}
                     <span class="badge badge-danger">{{ entry.action }}</span>
+                    {% elif 'success' in _a or 'granted' in _a %}
+                    <span class="badge badge-success">{{ entry.action }}</span>
+                    {% elif 'create' in _a or 'register' in _a %}
+                    <span class="badge badge-primary">{{ entry.action }}</span>
+                    {% elif 'edit' in _a or 'update' in _a or 'restart' in _a or 'reload' in _a or 'regenerate' in _a or 'upload' in _a %}
+                    <span class="badge badge-warning">{{ entry.action }}</span>
                     {% else %}
                     <span class="badge badge-muted">{{ entry.action }}</span>
                     {% endif %}
                 </td>
-                <td>{{ entry.user }}</td>
-                <td class="text-sm cell-truncate" title="{% if entry.target_type %}{{ entry.target_type }}: {{ entry.target_id }}{% endif %}">{% if entry.target_type %}{{ entry.target_type }}: {{ entry.target_id }}{% endif %}</td>
-                <td class="text-sm text-muted cell-truncate" tabindex="0" data-tooltip="{{ entry.details }}" title="{{ entry.details }}">{{ entry.details }}</td>
+                <td>{# An OAuth caller is "oauth:<client uuid>": show a short form, keep the whole value for hover and assistive technology. #}{% set _u = entry.user | string %}{% if _u[:6] == 'oauth:' and _u | length > 20 %}<span class="audit-user-id" title="{{ _u }}" aria-label="{{ _u }}">oauth:{{ _u[6:14] }}&hellip;</span>{% else %}{{ entry.user }}{% endif %}</td>
+                <td class="text-sm audit-cell">{% if entry.target_type %}{% set _target = entry.target_type ~ ': ' ~ entry.target_id %}{% if _target | length > 30 %}<details class="audit-more"><summary>{{ _target }}</summary></details>{% else %}{{ _target }}{% endif %}{% endif %}</td>
+                <td class="text-sm text-muted audit-cell">{% if entry.details %}{# "key: value; key: value", not the repr of a Python dict #}{% set _details %}{% if entry.details is mapping %}{% for k, v in entry.details.items() %}{{ k }}: {% if v is string or v is number %}{{ v }}{% elif v is none %}-{% elif v is sameas true %}yes{% elif v is sameas false %}no{% elif v is iterable and v is not mapping %}{{ v | map('string') | join(', ') }}{% else %}{{ v | tojson }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}{% else %}{{ entry.details }}{% endif %}{% endset %}{% if _details | striptags | length > 40 %}<details class="audit-more"><summary>{{ _details }}</summary></details>{% else %}{{ _details }}{% endif %}{% endif %}</td>
                 <td class="monospace text-sm">{{ entry.ip }}</td>
             </tr>
             {% endfor %}
@@ -111,21 +121,22 @@
                 <td colspan="6" class="text-center text-muted" style="padding:24px;">No audit log entries found</td>
             </tr>
             {% endif %}
+            <tr class="audit-next" hidden data-next-offset="{{ next_offset if has_more and next_offset is not none else '' }}" data-total="{{ total_entries | default('') }}"><td colspan="6"></td></tr>
         </tbody>
     </table>
 </div>
 
-{% if has_more %}
-<div class="load-more">
-    <button class="btn btn-ghost"
-            hx-get="/audit?offset={{ offset }}&limit=50"
+<div class="load-more" id="audit-load-more"{% if not has_more %} hidden{% endif %}>
+    <button type="button" class="btn btn-ghost" id="audit-load-more-btn"
+            hx-get="/audit?offset={{ next_offset if next_offset is not none else 0 }}&amp;limit=50"
             hx-target="#audit-table"
             hx-swap="beforeend"
-            hx-include="[name='date_from'], [name='date_to'], [name='action'], [name='search']">
+            hx-disabled-elt="this"
+            hx-include="[name='date_from'], [name='date_to'], [name='action'], [name='search'], [name='sort'], [name='order']">
         Load more entries
     </button>
 </div>
-{% endif %}
+<div class="text-sm text-muted" id="audit-count" style="margin-top:8px;"></div>
 
 <script>
 /* Audit log sort handler.
@@ -178,12 +189,87 @@
         }
         thead.dataset.sortBy = key;
         thead.dataset.sortOrder = nextOrder;
+        document.getElementById('audit-sort').value = key;
+        document.getElementById('audit-order').value = nextOrder;
         thead.querySelectorAll('th.sortable').forEach(function(t) {
             t.classList.remove('sort-asc', 'sort-desc');
         });
         const activeTh = thead.querySelector('th[data-sort-key="' + key + '"]');
         if (activeTh) activeTh.classList.add('sort-' + nextOrder);
     }
+
+    // Keep the address in step with the filters and the sort, so the view
+    // can be reloaded, bookmarked and sent to somebody, and Back / Forward
+    // step through the views. A change of filter or sort is a new history
+    // entry; typing in the search box only replaces the current one (a step
+    // per keystroke would bury everything else). Going back loads the page
+    // for that address, which the view renders with the same filters.
+    function syncUrl() {
+        const params = new URLSearchParams();
+        document.querySelectorAll(filterSelector).forEach(function(input) {
+            if (input.value) params.set(input.name, input.value);
+        });
+        if (thead.dataset.sortBy !== 'timestamp' || thead.dataset.sortOrder !== 'desc') {
+            params.set('sort', thead.dataset.sortBy);
+            params.set('order', thead.dataset.sortOrder);
+        }
+        const query = params.toString();
+        const url = '/audit' + (query ? '?' + query : '');
+        if (url === location.pathname + location.search) return;
+        const typing = document.activeElement && document.activeElement.name === 'search';
+        try {
+            if (typing) history.replaceState({audit: true}, '', url);
+            else history.pushState({audit: true}, '', url);
+        } catch (_) {}
+    }
+    window.addEventListener('popstate', function() { location.reload(); });
+    // After every swap (filter, sort, "Load more") the rows carry a hidden
+    // marker row that says where the list continues: point the button
+    // there, or take it away when the list is complete. Before, the
+    // button asked for the first page again, forever.
+    function syncMore() {
+        const body = document.getElementById('audit-table');
+        const marks = body.querySelectorAll('tr.audit-next');
+        if (!marks.length) return;
+        const last = marks[marks.length - 1];
+        const next = last.getAttribute('data-next-offset');
+        const total = last.getAttribute('data-total');
+        marks.forEach(function(m) { m.remove(); });
+        const box = document.getElementById('audit-load-more');
+        const btn = document.getElementById('audit-load-more-btn');
+        if (next) {
+            btn.setAttribute('hx-get', '/audit?offset=' + encodeURIComponent(next) + '&limit=50');
+            if (window.htmx) window.htmx.process(btn);
+            box.hidden = false;
+        } else {
+            box.hidden = true;
+        }
+        const shown = body.querySelectorAll('tr:not([data-empty])').length;
+        const text = shown
+            ? shown + (total && Number(total) > shown ? ' of ' + total : '') + (shown === 1 && !(Number(total) > 1) ? ' entry' : ' entries') + ' shown'
+            : 'No entries match';
+        document.getElementById('audit-count').textContent = text;
+        return text;
+    }
+    function syncExport() {
+        const params = new URLSearchParams();
+        params.set('format', 'csv');
+        document.querySelectorAll(filterSelector).forEach(function(input) {
+            if (input.value) params.set(input.name, input.value);
+        });
+        params.set('sort', thead.dataset.sortBy);
+        params.set('order', thead.dataset.sortOrder);
+        const link = document.getElementById('audit-export');
+        if (link) link.setAttribute('href', '/audit/export?' + params.toString());
+    }
+    document.body.addEventListener('htmx:afterSettle', function(e) {
+        if (!e.target || e.target.id !== 'audit-table') return;
+        syncUrl();
+        syncExport();
+        const text = syncMore();
+        if (text && typeof _zmcpSay === 'function') _zmcpSay(text);
+    });
+    syncMore();
 
     thead.querySelectorAll('th.sortable[data-sort-key]').forEach(function(th) {
         th.addEventListener('click', function() {

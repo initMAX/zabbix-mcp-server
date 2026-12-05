@@ -9,6 +9,20 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" id="meta-theme-color" content="#1a1a2e">
+    <script>
+      // Resolve the theme before the first paint, so a light-theme user
+      // does not get a dark flash on every page load.
+      (function () {
+        try {
+          var t = localStorage.getItem('theme') || 'auto';
+          if (t === 'auto') t = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+          document.documentElement.setAttribute('data-theme', t);
+          var m = document.getElementById('meta-theme-color');
+          if (m) m.setAttribute('content', t === 'light' ? '#f8fafc' : '#1a1a2e');
+        } catch (_) {}
+      })();
+    </script>
     <title>Authorize {{ client_name }} - Zabbix MCP</title>
     <link rel="stylesheet" href="/static/style.css?v={{ version }}">
     <style>
@@ -21,6 +35,7 @@
             margin-bottom: 18px;
             font-size: 0.85rem;
             color: var(--text-primary);
+            overflow-wrap: anywhere;
         }
         .consent-warning {
             background: var(--color-warning-light);
@@ -39,10 +54,10 @@
         }
         .consent-scope-row:hover { background: var(--bg-hover); }
         .consent-scope-row.wildcard { background: var(--color-warning-light); border-color: var(--color-warning); }
-        .consent-scope-row.disabled { opacity: 0.5; cursor: not-allowed; }
+        .consent-scope-row.disabled { opacity: 0.75; cursor: not-allowed; }
         .consent-scope-row.disabled:hover { background: var(--bg-input); }
         .consent-scope-row.superseded {
-            opacity: 0.45;
+            opacity: 0.75;
             cursor: not-allowed;
         }
         .consent-scope-row.superseded:hover { background: var(--bg-input); }
@@ -75,7 +90,7 @@
         }
         .consent-deny:hover {
             background: var(--bg-hover) !important;
-            color: var(--color-danger) !important;
+            color: var(--color-danger-text, var(--color-danger)) !important;
         }
         .consent-disclaimer {
             color: var(--text-muted); font-size: 0.78rem; text-align: center; margin-top: 16px;
@@ -83,16 +98,16 @@
     </style>
 </head>
 <body>
-    <div class="login-page">
+    <main class="login-page">
         <div class="theme-switcher-login">
-            <button class="theme-btn" onclick="setTheme('light')" title="Light mode">&#x2600;&#xFE0F;</button>
-            <button class="theme-btn" onclick="setTheme('auto')" title="Auto (system)">&#x1F5A5;&#xFE0F;</button>
-            <button class="theme-btn" onclick="setTheme('dark')" title="Dark mode">&#x1F319;</button>
+            <button type="button" class="theme-btn" onclick="setTheme('light')" title="Light mode" aria-label="Light theme" aria-pressed="false">&#x2600;&#xFE0F;</button>
+            <button type="button" class="theme-btn" onclick="setTheme('auto')" title="Auto (system)" aria-label="System theme" aria-pressed="false">&#x1F5A5;&#xFE0F;</button>
+            <button type="button" class="theme-btn" onclick="setTheme('dark')" title="Dark mode" aria-label="Dark theme" aria-pressed="false">&#x1F319;</button>
         </div>
         <div class="login-card consent-card">
             <div class="login-logo">
-                <img src="/static/logo-horizontal-dark.svg" alt="initMAX" class="logo-light-theme" style="height: 40px;">
-                <img src="/static/logo-horizontal-light.svg" alt="initMAX" class="logo-dark-theme" style="height: 40px;">
+                <img src="/static/logo-horizontal-dark.svg" alt="initMAX" class="logo-light-theme" width="146" height="40" style="height: 40px; width: auto;">
+                <img src="/static/logo-horizontal-light.svg" alt="initMAX" class="logo-dark-theme" width="146" height="40" style="height: 40px; width: auto;">
             </div>
             <h1 class="login-title">Allow access?</h1>
 
@@ -105,11 +120,21 @@
 
             {% if has_wildcard_request %}
             <div class="consent-warning">
-                <strong>&#x26A0;&#xFE0F; This client is asking for unlimited access.</strong>
+                <strong><span aria-hidden="true">&#x26A0;&#xFE0F;</span> This client is asking for unlimited access.</strong>
+                {# When the role may not grant "*", its box is disabled and
+                   unticked: telling the user to untick it would be wrong. #}
+                {% set _wild = (scopes | selectattr('id', 'equalto', '*') | list | first) %}
+                {% if _wild and _wild.disabled %}
+                Your role{% if subject_role %} ({{ subject_role }}){% endif %} cannot grant <code>*</code>, so it is switched off. Choose from the scopes below that your role can grant; the client gets only those.
+                {% else %}
                 Granting <code>*</code> lets the client invoke <strong>every</strong> tool, including write operations against Zabbix. Untick the box and choose specific scopes below if you want to narrow the grant.
+                {% endif %}
             </div>
             {% endif %}
 
+            {% if error %}
+            <div class="login-error" role="alert">{{ error }}</div>
+            {% endif %}
             <form method="post" autocomplete="off">
                 <input type="hidden" name="request_id" value="{{ request_id }}">
                 <input type="hidden" name="step" value="consent">
@@ -118,6 +143,8 @@
                    the issued tokens unless the portal user has a zone. #}
                 <input type="hidden" name="browser_timezone" id="browser_timezone" value="">
 
+                <fieldset style="border:none; margin:0; padding:0; min-width:0;">
+                <legend class="sr-only">What this client may do</legend>
                 {% for scope in scopes %}
                 <label class="consent-scope-row{% if scope.id == '*' %} wildcard{% endif %}{% if scope.disabled %} disabled{% endif %}{% if scope.id != '*' %} narrow-scope{% endif %}">
                     <input type="checkbox"
@@ -136,11 +163,15 @@
                     {% endif %}
                 </label>
                 {% endfor %}
+                </fieldset>
 
                 <div class="consent-button-row">
                     <button type="submit" name="action" value="deny" class="btn btn-lg consent-deny">Deny</button>
-                    <button type="submit" name="action" value="allow" class="btn btn-primary btn-lg">Allow</button>
+                    <button type="submit" name="action" value="allow" class="btn btn-primary btn-lg" id="consent-allow" aria-describedby="consent-allow-hint">Allow</button>
                 </div>
+                {# Allow with nothing ticked would grant nothing: the button is
+                   off until a scope is chosen, and this line says why. #}
+                <div id="consent-allow-hint" class="consent-disclaimer" role="status" style="display:none; color:var(--color-warning-text, var(--color-warning));">Tick at least one box above to allow access, or choose Deny.</div>
             </form>
 
             <div class="consent-disclaimer">
@@ -148,9 +179,9 @@
             </div>
         </div>
         <div class="login-footer">
-            <a href="https://www.initmax.com" target="_blank" style="color:inherit; text-decoration:none;">&copy; {{ year }} initMAX s.r.o.</a>
+            <a href="https://www.initmax.com" target="_blank" rel="noopener" style="color:inherit; text-decoration:none;">&copy; {{ year }} initMAX s.r.o.</a>
         </div>
-    </div>
+    </main>
 
     <script>
     // Report the browser's zone so the tokens this consent issues can
@@ -186,7 +217,20 @@
             var row = box.closest('.consent-scope-row');
             if (row) row.classList.toggle('superseded', wildcardOn);
         });
+        syncAllowButton();
     }
+    function syncAllowButton() {
+        var allow = document.getElementById('consent-allow');
+        var hint = document.getElementById('consent-allow-hint');
+        if (!allow) return;
+        var any = document.querySelectorAll('input[name="scope"]:checked:not(:disabled)').length > 0;
+        allow.disabled = !any;
+        if (hint) hint.style.display = any ? 'none' : '';
+    }
+    document.addEventListener('DOMContentLoaded', syncAllowButton);
+    document.addEventListener('change', function(e) {
+        if (e.target && e.target.name === 'scope') syncAllowButton();
+    });
     // Capture initial server-side disabled state so subsequent toggles
     // respect role cap.
     document.querySelectorAll('input[data-narrow]').forEach(function(box) {
@@ -204,14 +248,49 @@
             ? (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
             : saved;
         document.documentElement.setAttribute('data-theme', resolved);
-        document.querySelectorAll('.theme-btn').forEach(function(btn) { btn.classList.remove('active'); });
+        document.querySelectorAll('.theme-btn').forEach(function(btn) {
+            btn.classList.remove('active');
+            btn.setAttribute('aria-pressed', 'false');
+        });
+        var themeMeta = document.getElementById('meta-theme-color');
+        if (themeMeta) themeMeta.setAttribute('content', resolved === 'light' ? '#f8fafc' : '#1a1a2e');
         var idx = {light: 0, auto: 1, dark: 2}[saved];
-        if (idx !== undefined) document.querySelectorAll('.theme-btn')[idx].classList.add('active');
+        if (idx !== undefined) {
+            var activeBtn = document.querySelectorAll('.theme-btn')[idx];
+            if (activeBtn) { activeBtn.classList.add('active'); activeBtn.setAttribute('aria-pressed', 'true'); }
+        }
     }
     applyTheme();
     window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', function() {
-        if (localStorage.getItem('theme') === 'auto') applyTheme();
+        if ((localStorage.getItem('theme') || 'auto') === 'auto') applyTheme();
     });
+    </script>
+    <script>
+    // One submit, and a visible "working" state while the server answers.
+    (function() {
+        var form = document.querySelector('form[method="post"]');
+        if (!form) return;
+        var sent = false;
+        form.addEventListener('submit', function(e) {
+            if (sent) { e.preventDefault(); return; }
+            sent = true;
+            var btn = e.submitter || form.querySelector('button[type="submit"]');
+            if (btn) {
+                btn.setAttribute('aria-busy', 'true');
+                // Not disabled: a disabled submit button would drop its
+                // name=value from what the form sends.
+                btn.dataset.label = btn.textContent;
+                btn.textContent = btn.textContent.trim() + '…';
+            }
+        });
+        window.addEventListener('pageshow', function() {
+            sent = false;
+            form.querySelectorAll('button[aria-busy]').forEach(function(b) {
+                b.removeAttribute('aria-busy');
+                if (b.dataset.label) b.textContent = b.dataset.label;
+            });
+        });
+    })();
     </script>
 </body>
 </html>

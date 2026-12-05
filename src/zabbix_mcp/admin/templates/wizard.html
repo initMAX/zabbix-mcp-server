@@ -11,7 +11,7 @@
 <div class="page-header">
     <div>
         <h1 class="page-title">Client MCP Wizard</h1>
-        <p class="page-subtitle">Generate a copy-paste-ready config snippet for any AI client (Claude Desktop, Codex, Cursor, Cline, ...) - no manual JSON editing needed.</p>
+        <p class="page-subtitle">Generate a copy-paste-ready config snippet for any AI client (Claude Desktop, Codex, Cursor, Cline, …) - no manual JSON editing needed.</p>
     </div>
 </div>
 
@@ -42,10 +42,11 @@
   .wiz-step.active .wiz-step-num {
     background: var(--color-primary); color: #fff; border-color: var(--color-primary);
   }
+  /* Dark figure on the green: white on it is 2.3:1. */
   .wiz-step.done .wiz-step-num {
-    background: var(--color-success); color: #fff; border-color: var(--color-success);
+    background: var(--color-success); color: #0f172a; border-color: var(--color-success);
   }
-  .wiz-step-title { font-size: 1.1rem; font-weight: 600; color: var(--text-primary); }
+  .wiz-step-title { font-size: 1.1rem; font-weight: 600; color: var(--text-primary); margin: 0; line-height: 1.3; }
   .wiz-step-pick {
     margin-left: auto; font-size: 0.85rem; color: var(--text-muted);
   }
@@ -55,7 +56,8 @@
      stay consistent with the Zabbix Servers page. */
   .wiz-cards {
     display: grid; gap: 16px;
-    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    /* min(): a 360px phone has less than 320px between the paddings. */
+    grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
   }
   .wiz-card {
     background: var(--bg-card);
@@ -75,6 +77,13 @@
   }
   .wiz-card.disabled { opacity: 0.5; cursor: not-allowed; }
   .wiz-card.disabled:hover { border-color: var(--border-color); box-shadow: var(--shadow-card); }
+  a.wiz-card:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+  /* The chosen card says so in words too, not by its border alone. */
+  .wiz-card[aria-current="true"] .wiz-card-title::after {
+    content: "\2713  selected";
+    margin-left: auto; font-size: 0.75rem; font-weight: 600;
+    color: var(--color-link, var(--color-primary));
+  }
   .wiz-card-title {
     font-weight: 600; font-size: 1.05rem; color: var(--text-primary);
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
@@ -104,7 +113,7 @@
     background: var(--bg-secondary); color: var(--text-muted);
     border: 1px solid var(--border-color);
   }
-  .wiz-chip.scope { background: var(--color-primary-light); color: var(--color-primary); border-color: var(--color-primary); }
+  .wiz-chip.scope { background: var(--color-primary-light); color: var(--color-link, var(--color-primary)); border-color: var(--color-primary); }
   .wiz-chip.warn { background: var(--color-warning-light); color: var(--color-warning); border-color: var(--color-warning); }
 
   /* Grid tracks use minmax(0, 1fr) so a long non-wrapping code box
@@ -130,6 +139,7 @@
     font-size: 0.82rem; line-height: 1.5;
     overflow-x: auto; white-space: pre;
   }
+  .wiz-code-box:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
   .wiz-code-block { margin-top: 14px; }
   .wiz-code-block:first-child { margin-top: 0; }
   .wiz-code-header {
@@ -165,6 +175,8 @@
   .wiz-code-wrap:hover .wiz-code-copy,
   .wiz-code-wrap:focus-within .wiz-code-copy { opacity: 1; }
   .wiz-code-copy svg { width: 14px; height: 14px; display: block; }
+  /* No hover on a touch screen: the button is always there. */
+  @media (hover: none) { .wiz-code-copy { opacity: 1; } }
 
   .wiz-instructions {
     list-style: none; counter-reset: step;
@@ -183,6 +195,16 @@
     background: var(--color-primary); color: #fff;
     display: inline-flex; align-items: center; justify-content: center;
     font-weight: 600; font-size: 0.78rem;
+  }
+  .wiz-instructions li.wiz-substep {
+    counter-increment: none;
+    padding-left: 56px; padding-bottom: 8px; margin-top: -6px;
+  }
+  .wiz-instructions li.wiz-substep::before {
+    content: '\2022';
+    left: 36px; top: 0;
+    width: auto; height: auto;
+    background: none; color: var(--text-muted);
   }
   .wiz-instructions li code {
     font-size: 0.85rem; background: var(--bg-code); padding: 1px 6px; border-radius: 4px;
@@ -213,7 +235,11 @@
     color: var(--text-muted); text-decoration: none;
     border-bottom: 2px solid transparent;
   }
-  .wiz-os-tab.selected { color: var(--color-primary); border-bottom-color: var(--color-primary); }
+  .wiz-os-tab:hover { color: var(--text-primary); border-bottom-color: var(--border-hover); }
+  .wiz-os-tab.selected { color: var(--color-link, var(--color-primary)); border-bottom-color: var(--color-primary); font-weight: 600; }
+  /* Auth mode and transport choices: hover, and the current one in bold. */
+  .wiz-choice:hover { filter: brightness(1.15); }
+  .wiz-choice[aria-current="true"] { font-weight: 700; }
 
   .wiz-host-override {
     background: var(--color-warning-light); border: 1px solid var(--color-warning);
@@ -241,7 +267,9 @@
     border: 1px solid var(--border-color); border-radius: 12px;
     font-family: var(--font-mono); font-size: 0.78rem; text-decoration: none;
   }
+  .wiz-host-override .wiz-ip-pills a:hover { border-color: var(--color-primary); }
   .wiz-host-override .wiz-ip-pills a.selected { background: var(--color-primary); color: #fff; border-color: var(--color-primary); }
+  .wiz-host-override .wiz-host-msg { margin-top: 6px; color: var(--color-danger-text, var(--color-danger)); font-size: 0.82rem; }
 
   .wiz-tools-summary {
     margin-top: 14px; padding: 12px 14px;
@@ -255,6 +283,22 @@
     background: var(--color-primary-light); border: 1px solid var(--color-primary); border-radius: var(--radius-md);
     font-size: 0.85rem; color: var(--text-primary);
   }
+  /* Caller's own Zabbix API token (header X-Zabbix-Token): the box under
+     the snippet. Neutral when optional, the warning look when a server
+     requires it. */
+  .wiz-caller-token {
+    margin-top: 14px; padding: 12px 14px;
+    background: var(--color-primary-light); border: 1px solid var(--color-primary);
+    border-radius: var(--radius-md);
+    font-size: 0.85rem; line-height: 1.45; color: var(--text-primary);
+  }
+  .wiz-caller-token.required { background: var(--color-warning-light); border-color: var(--color-warning); }
+  .wiz-caller-token p { margin: 6px 0 10px 0; color: var(--text-secondary); }
+  .wiz-caller-token p:last-child { margin-bottom: 0; }
+  .wiz-caller-token p code { font-size: 0.82rem; background: var(--bg-code); padding: 1px 6px; border-radius: 4px; overflow-wrap: anywhere; }
+  .wiz-caller-token a { color: inherit; text-decoration: underline; }
+  /* One header line: wrap it, a long list of servers must stay readable. */
+  .wiz-caller-token .wiz-code-box { white-space: pre-wrap; overflow-wrap: anywhere; }
   .wiz-config-path {
     margin-bottom: 12px; padding: 8px 12px;
     background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: var(--radius-sm);
@@ -268,20 +312,20 @@
 <div id="wiz-step-1" class="wiz-step {% if not selected_server %}active{% else %}done{% endif %}">
   <div class="wiz-step-header">
     <span class="wiz-step-num">1</span>
-    <span class="wiz-step-title">Pick a Zabbix server</span>
+    <h2 class="wiz-step-title">Pick a Zabbix server</h2>
     <span class="tooltip-icon" tabindex="0" data-tooltip="Which Zabbix instance the MCP client will query through this server config. Picks here drive every following step (token allowlist, snippet URL).">&#x1F6C8;</span>
   </div>
 
   {% if servers %}
   <div class="wiz-cards">
     {% for s in servers %}
-      <a href="?server={{ s.name | urlencode }}#wiz-step-2" class="wiz-card {% if selected_server and selected_server.name == s.name %}selected{% endif %}">
+      <a href="?server={{ s.name | urlencode }}#wiz-step-2" class="wiz-card {% if selected_server and selected_server.name == s.name %}selected{% endif %}"{% if selected_server and selected_server.name == s.name %} aria-current="true"{% endif %}>
         <div class="wiz-card-title">
           {{ s.name }}
           {% if s.read_only %}
-            <span class="status-label status-label-warn" title="Read-only mode: tools that modify data are blocked.">&#x1F512; Read-only</span>
+            <span class="status-label status-label-warn" title="Read-only mode: tools that modify data are blocked."><span aria-hidden="true">&#x1F512;</span> Read-only<span class="sr-only">: tools that modify data are blocked</span></span>
           {% else %}
-            <span class="status-label status-label-danger" title="Write operations enabled - tools can modify your Zabbix data.">&#x26A0; Writes allowed</span>
+            <span class="status-label status-label-danger" title="Write operations enabled - tools can modify your Zabbix data."><span aria-hidden="true">&#x26A0;</span> Writes allowed<span class="sr-only">: tools can modify your Zabbix data</span></span>
           {% endif %}
         </div>
         <div class="wiz-card-meta">{{ s.url }}</div>
@@ -300,7 +344,7 @@
 <div id="wiz-step-2" class="wiz-step {% if not selected_token and not skip_auth %}active{% else %}done{% endif %}">
   <div class="wiz-step-header">
     <span class="wiz-step-num">2</span>
-    <span class="wiz-step-title">Pick an MCP token</span>
+    <h2 class="wiz-step-title">Pick an MCP token</h2>
     <span class="tooltip-icon" tabindex="0" data-tooltip="Token the MCP client will send as Bearer auth. Only tokens whose `allowed_servers` covers the chosen server show up. Create a new one if none fit.">&#x1F6C8;</span>
   </div>
 
@@ -320,7 +364,7 @@
        no-auth mode, so snippets and curl drop the Authorization header. #}
     {% if not auth_enabled %}
       <a href="?server={{ zabbix_server_name | urlencode }}&token=none{% if client_id %}&client={{ client_id | urlencode }}{% endif %}#wiz-step-3"
-         class="wiz-card {% if skip_auth %}selected{% endif %}" style="border-style: dashed;">
+         class="wiz-card {% if skip_auth %}selected{% endif %}"{% if skip_auth %} aria-current="true"{% endif %} style="border-style: dashed;">
         <div class="wiz-card-title">
           Continue without token
           <span class="badge badge-warning">No auth</span>
@@ -337,7 +381,7 @@
        URL param the view recognises as the OAuth path so step 3 unlocks. #}
     {% if oauth_enabled %}
       <a href="?server={{ zabbix_server_name | urlencode }}&token=none{% if client_id %}&client={{ client_id | urlencode }}{% endif %}&auth_mode=oauth#wiz-step-3"
-         class="wiz-card {% if skip_auth and effective_auth_mode == 'oauth' %}selected{% endif %}" style="border-style: dashed; border-color: var(--color-primary);">
+         class="wiz-card {% if skip_auth and effective_auth_mode == 'oauth' %}selected{% endif %}"{% if skip_auth and effective_auth_mode == 'oauth' %} aria-current="true"{% endif %} style="border-style: dashed; border-color: var(--color-primary);">
         <div class="wiz-card-title">
           Use OAuth (browser login)
           <span class="badge badge-success">OAuth</span>
@@ -349,8 +393,13 @@
     {% endif %}
 
     {% for t in tokens %}
+      {# A revoked token cannot be used: it is shown, greyed, and is not a link. #}
+      {% if t.revoked %}
+      <div class="wiz-card disabled" aria-disabled="true" title="This token is revoked and cannot be used">
+      {% else %}
       <a href="?server={{ zabbix_server_name | urlencode }}&token={{ t.id | urlencode }}{% if client_id %}&client={{ client_id | urlencode }}{% endif %}#wiz-step-3"
-         class="wiz-card {% if selected_token and selected_token.id == t.id %}selected{% endif %} {% if t.revoked %}disabled{% endif %}">
+         class="wiz-card {% if selected_token and selected_token.id == t.id %}selected{% endif %}"{% if selected_token and selected_token.id == t.id %} aria-current="true"{% endif %}>
+      {% endif %}
         <div class="wiz-card-title">
           {{ t.name }}
           {% if t.is_legacy %}<span class="badge badge-muted">Legacy</span>{% endif %}
@@ -362,10 +411,10 @@
           <div class="wiz-chips">
             {% for s in t.scope_chips %}<span class="wiz-chip scope">{{ s }}</span>{% endfor %}
             <span class="wiz-chip">{{ t.ip_summary }}</span>
-            {% if t.expires_at %}<span class="wiz-chip">expires {{ t.expires_at[:10] }}</span>{% endif %}
+            {% if t.expires_at %}<span class="wiz-chip">expires <time class="js-local-time" datetime="{{ t.expires_at }}">{{ t.expires_at[:10] }}</time></span>{% endif %}
           </div>
         </div>
-      </a>
+      {% if t.revoked %}</div>{% else %}</a>{% endif %}
     {% endfor %}
 
     {# "Create new token" card - links to /tokens/create with return_to so the wizard resumes #}
@@ -387,7 +436,7 @@
   {% if selected_token and selected_token_tools %}
   <div class="wiz-tools-summary">
     <div class="wiz-tools-summary-text">
-      This token can call <strong>{{ selected_token_tools | length }}</strong> tool prefixes (each prefix = several methods like <code>_get</code>, <code>_create</code>, <code>_update</code>, ...):
+      This token can call <strong>{{ selected_token_tools | length }}</strong> tool prefixes (each prefix = several methods like <code>_get</code>, <code>_create</code>, <code>_update</code>, …):
     </div>
     <div class="wiz-chips">
       {% for prefix in selected_token_tools[:60] %}<span class="wiz-chip scope">{{ prefix }}</span>{% endfor %}
@@ -405,14 +454,14 @@
 <div id="wiz-step-3" class="wiz-step {% if not selected_client %}active{% else %}done{% endif %}">
   <div class="wiz-step-header">
     <span class="wiz-step-num">3</span>
-    <span class="wiz-step-title">Pick your AI client</span>
+    <h2 class="wiz-step-title">Pick your AI client</h2>
     <span class="tooltip-icon" tabindex="0" data-tooltip="Each client wants its config in a different shape (Claude Desktop = JSON, Codex = TOML, Claude Code = CLI command). The wizard renders the snippet for the picked client.">&#x1F6C8;</span>
   </div>
 
   <div class="wiz-cards">
     {% for cid, c in clients %}
       <a href="?server={{ zabbix_server_name | urlencode }}&token={{ token_id | urlencode }}&client={{ cid | urlencode }}{% if effective_auth_mode %}&auth_mode={{ effective_auth_mode }}{% endif %}#wiz-step-4"
-         class="wiz-card {% if client_id == cid %}selected{% endif %}">
+         class="wiz-card {% if client_id == cid %}selected{% endif %}"{% if client_id == cid %} aria-current="true"{% endif %}>
         <div class="wiz-card-title">
           {{ c.name }}
           <span class="badge badge-muted">{{ c.format }}</span>
@@ -436,8 +485,8 @@
 <div id="wiz-step-4" class="wiz-step active">
   <div class="wiz-step-header">
     <span class="wiz-step-num">4</span>
-    <span class="wiz-step-title">Copy the config</span>
-    <span class="tooltip-icon" tabindex="0" data-tooltip="Paste this snippet into your client's config file (path shown to the right) and restart the client. The token is shown ONCE here - you must paste it now since old tokens cannot be retrieved later (only the hash is stored).">&#x1F6C8;</span>
+    <h2 class="wiz-step-title">Copy the config</h2>
+    <span class="tooltip-icon" tabindex="0" data-tooltip="Paste this snippet into your client's config file (its path is shown with the steps) and restart the client. Put your own token where the snippet says YOUR_TOKEN_HERE: the portal stores only a hash of a token, so it cannot show an existing one again.">&#x1F6C8;</span>
   </div>
 
   {# Auth mode picker if the client supports both AND the server has
@@ -451,7 +500,7 @@
     {% for mode in auth_mode_choices %}
       {% set is_active = (effective_auth_mode == mode) %}
       <a href="?server={{ zabbix_server_name | urlencode }}&token={{ token_id | urlencode }}&client={{ client_id | urlencode }}&transport={{ transport }}{% if os_choice %}&os={{ os_choice | urlencode }}{% endif %}{% if url_ctx.host and url_ctx.host != url_ctx.raw_host %}&override_host={{ url_ctx.host | urlencode }}{% endif %}&auth_mode={{ mode }}#wiz-step-4"
-         class="badge {% if is_active %}badge-success{% else %}badge-muted{% endif %}"
+         class="badge wiz-choice {% if is_active %}badge-success{% else %}badge-muted{% endif %}"{% if is_active %} aria-current="true"{% endif %}
          style="text-decoration: none; padding: 4px 10px;">
         {% if mode == "bearer" %}Bearer token{% else %}OAuth (browser login){% endif %}
       </a>
@@ -460,7 +509,7 @@
       {% if effective_auth_mode == "oauth" %}
         - the client opens <code>{{ url_ctx.url }}/oauth/login</code> in a browser, no token to paste.
       {% else %}
-        - paste a static <code>zmcp_...</code> token below; client sends it as <code>Authorization: Bearer</code>.
+        - paste a static <code>zmcp_…</code> token below; client sends it as <code>Authorization: Bearer</code>.
       {% endif %}
     </span>
   </div>
@@ -478,7 +527,7 @@
       {% set is_active = (transport == tr) %}
       {% set is_server_default = (server_transport == tr) %}
       <a href="?server={{ zabbix_server_name | urlencode }}&token={{ token_id | urlencode }}&client={{ client_id | urlencode }}&transport={{ tr }}{% if os_choice %}&os={{ os_choice | urlencode }}{% endif %}{% if url_ctx.host and url_ctx.host != url_ctx.raw_host %}&override_host={{ url_ctx.host | urlencode }}{% endif %}{% if effective_auth_mode %}&auth_mode={{ effective_auth_mode }}{% endif %}#wiz-step-4"
-         class="badge {% if is_active %}badge-success{% else %}badge-muted{% endif %}"
+         class="badge wiz-choice {% if is_active %}badge-success{% else %}badge-muted{% endif %}"{% if is_active %} aria-current="true"{% endif %}
          style="text-decoration: none; padding: 4px 10px;">
         {{ tr }}
         {% if is_server_default %}<strong style="margin-left: 4px;">&middot; detected</strong>{% endif %}
@@ -502,9 +551,9 @@
      is hidden behind a <details> as a last-resort hint. #}
   {% if url_ctx.public_url_locked %}
   <div class="wiz-host-override" style="border-left-color: var(--color-success);">
-    <strong>&#x1F512; Using <code>[server].public_url</code> from <a href="/settings#mcp-server" style="color:inherit; text-decoration:underline;">Settings</a></strong>
+    <strong>&#x1F512; Using <code>[server].public_url</code> from <a href="/settings#public-url" style="color:inherit; text-decoration:underline;">Settings</a></strong>
     <p class="wiz-host-help">
-      The snippet and curl test below use <code>{{ url_ctx.url }}</code>. To change it, update <code>[server].public_url</code> in Settings -> MCP Server -> Public URL. The host override picker is hidden because the canonical URL is already declared.
+      The snippet and curl test below use <code>{{ url_ctx.url }}</code>. To change it, update <code>[server].public_url</code> in Settings &rarr; MCP Server &rarr; Public URL. The host override picker is hidden because the canonical URL is already declared.
     </p>
   </div>
   {% endif %}
@@ -512,22 +561,24 @@
   <div class="wiz-host-override">
     <strong>&#x26A0;&#xFE0F; Server is listening on <code>{{ url_ctx.raw_host }}</code> (all interfaces) - you must tell clients which address to use.</strong>
     <p class="wiz-host-help">
-      Enter the host or URL your AI client will use to reach this MCP server. This is typically your <strong>public DNS name</strong>, <strong>public IP</strong>, or a <strong>reverse-proxy hostname</strong>. Auto-detected values (Docker container IPs, private ranges) are usually NOT reachable from the client machine - verify before using.
+      Enter the host name or IP address your AI client will use to reach this MCP server (no <code>http://</code>, no path, no port: the port and path are added for you). This is typically your <strong>public DNS name</strong>, <strong>public IP</strong>, or a <strong>reverse-proxy hostname</strong>. Auto-detected values (Docker container IPs, private ranges) are usually NOT reachable from the client machine - verify before using.
     </p>
+    <label for="wiz-custom-host" class="form-label" style="margin-top:8px;">Host name or IP address</label>
     <div class="wiz-host-row">
-      <input type="text" id="wiz-custom-host" class="form-input"
+      <input type="text" id="wiz-custom-host" class="form-input" aria-label="Host name or IP address clients use" aria-describedby="wiz-host-msg" autocapitalize="none"
              placeholder="e.g. mcp.example.com or 203.0.113.42"
              value="{{ url_ctx.host }}"
              autocomplete="off" spellcheck="false">
       <button type="button" class="btn btn-sm btn-primary" id="wiz-apply-host">Apply</button>
     </div>
+    <div class="wiz-host-msg" id="wiz-host-msg" role="alert" hidden></div>
     {% if url_ctx.detected_ips %}
     <details>
       <summary>Show auto-detected addresses ({{ url_ctx.detected_ips | length }}) - may not be reachable from clients</summary>
       <div class="wiz-ip-pills">
         {% for ip in url_ctx.detected_ips %}
           <a href="?server={{ zabbix_server_name | urlencode }}&token={{ token_id | urlencode }}&client={{ client_id | urlencode }}&transport={{ transport }}&override_host={{ ip | urlencode }}{% if os_choice %}&os={{ os_choice | urlencode }}{% endif %}{% if effective_auth_mode %}&auth_mode={{ effective_auth_mode }}{% endif %}#wiz-step-4"
-             class="{% if url_ctx.host == ip %}selected{% endif %}">{{ ip }}</a>
+             class="{% if url_ctx.host == ip %}selected{% endif %}"{% if url_ctx.host == ip %} aria-current="true"{% endif %}>{{ ip }}</a>
         {% endfor %}
       </div>
     </details>
@@ -550,9 +601,9 @@
   {% elif selected_token or auth_enabled %}
   <div class="wiz-token-box">
     <label for="wiz-token-field">Paste your bearer token here</label>
-    <input type="text" id="wiz-token-field" class="form-input" placeholder="zmcp_..." style="margin-top: 6px; width: 100%;" autocomplete="off" spellcheck="false">
+    <input type="text" id="wiz-token-field" class="form-input" placeholder="zmcp_…" style="margin-top: 6px; width: 100%;" autocomplete="off" spellcheck="false">
     <div class="wiz-token-help">
-      The examples below will be filled in with this value. We <strong>cannot</strong> show you an existing token - only a hash is stored - so paste the raw <code>zmcp_...</code> you copied when you created the token. Nothing is sent to the server; it lives only in this browser tab.
+      The examples below will be filled in with this value. We <strong>cannot</strong> show you an existing token - only a hash is stored - so paste the raw <code>zmcp_…</code> you copied when you created the token. Nothing is sent to the server; it lives only in this browser tab.
       {% if not selected_token and oauth_enabled %}
       <div style="margin-top: 8px;"><strong>Tip:</strong> you have not picked a token in step 2. Either go back and pick one, or switch to <a href="?server={{ zabbix_server_name | urlencode }}&token=none&client={{ client_id | urlencode }}&auth_mode=oauth#wiz-step-4" style="color: inherit; text-decoration: underline;">OAuth (browser login)</a> above.</div>
       {% endif %}
@@ -568,7 +619,7 @@
       <div class="wiz-os-tabs">
         {% for os_key in selected_client.config_paths.keys() %}
           <a href="?server={{ zabbix_server_name | urlencode }}&token={{ token_id | urlencode }}&client={{ client_id | urlencode }}&transport={{ transport }}&os={{ os_key | urlencode }}{% if url_ctx.host and url_ctx.host != url_ctx.raw_host %}&override_host={{ url_ctx.host | urlencode }}{% endif %}{% if effective_auth_mode %}&auth_mode={{ effective_auth_mode }}{% endif %}#wiz-step-4"
-             class="wiz-os-tab {% if (os_choice == os_key) or (not os_choice and loop.first) %}selected{% endif %}">{{ os_key }}</a>
+             class="wiz-os-tab {% if (os_choice == os_key) or (not os_choice and loop.first) %}selected{% endif %}"{% if (os_choice == os_key) or (not os_choice and loop.first) %} aria-current="true"{% endif %}>{{ os_key }}</a>
         {% endfor %}
       </div>
       {% endif %}
@@ -579,15 +630,17 @@
          numbered steps below; rendering it in a narrow monospace box
          just looks broken. #}
       {% if config_path_display and selected_client.format in ('json', 'toml', 'yaml') %}
-      <div class="wiz-config-path">{{ config_path_display }}</div>
+      <div class="wiz-config-path" translate="no">{{ config_path_display }}</div>
       {% endif %}
 
       {# Steps are plain text. Autoescape is ON (Jinja2 default) to
          prevent reflected XSS via `{server_key}` substitution from the
-         query-string `?server=...` param. Markdown-style backticks are
-         rendered as literal characters, which is fine for CLI snippets. #}
+         query-string `?server=...` param. #}
       <ol class="wiz-instructions">
-        {% for step in instructions %}<li>{{ step }}</li>{% endfor %}
+        {# `text` becomes <code>text</code>; a step that starts with "  - "
+           is a sub-item of the step above, not a numbered step. Every
+           piece still goes through autoescape. #}
+        {% for step in instructions %}{% set _sub = step.startswith('  - ') %}<li{% if _sub %} class="wiz-substep"{% endif %}>{% for part in (step[4:] if _sub else step).split('`') %}{% if loop.index0 % 2 %}<code>{{ part }}</code>{% else %}{{ part }}{% endif %}{% endfor %}</li>{% endfor %}
       </ol>
 
       {% if notes %}
@@ -608,7 +661,7 @@
           <button type="button" class="btn btn-sm btn-ghost" onclick="downloadSnippet()">Download</button>
         </div>
         <div class="wiz-code-wrap">
-          <div class="wiz-code-box" id="wiz-snippet-box">{{ snippet }}</div>
+          <div class="wiz-code-box" id="wiz-snippet-box" tabindex="0" translate="no" role="region" aria-label="Config snippet">{{ snippet }}</div>
           <button type="button" class="wiz-code-copy"
                   onclick="copyToClipboard(document.getElementById('wiz-snippet-box').textContent.trim(), this)"
                   title="Copy to clipboard" aria-label="Copy config snippet">
@@ -620,6 +673,41 @@
         </div>
       </div>
 
+      {# Caller's own Zabbix API token. Shown only when a Zabbix server
+         takes it (caller_token_servers from the view; empty or missing =
+         the wizard is as it always was) and not for stdio, which sends no
+         HTTP headers. The snippet above is left as the server rendered
+         it: every client format puts a custom header somewhere else, so
+         the header line is given once, to be added by hand. #}
+      {% set _cts = caller_token_servers | default([]) %}
+      {% if _cts and transport != 'stdio' %}
+      {% set _cts_required = _cts | selectattr('mode', 'equalto', 'required') | map(attribute='name') | list %}
+      <div class="wiz-caller-token{% if _cts_required %} required{% endif %}" id="wiz-caller-token">
+        <strong>{% if _cts_required %}<span aria-hidden="true">&#x26A0;&#xFE0F;</span> Your own Zabbix API token (required){% else %}Your own Zabbix API token (optional){% endif %}</strong>
+        <p>
+          {% if _cts | length == 1 %}The Zabbix server <code>{{ _cts[0].name }}</code> lets{% else %}The Zabbix servers {% for c in _cts %}<code>{{ c.name }}</code>{% if not loop.last %}, {% endif %}{% endfor %} let{% endif %}
+          a caller send its own Zabbix API token, so the calls run in Zabbix as that user.
+          {% if _cts_required %}Calls to {% for n in _cts_required %}<code>{{ n }}</code>{% if not loop.last %}, {% endif %}{% endfor %} without it are refused.{% endif %}
+        </p>
+        <div class="wiz-code-wrap">
+          <div class="wiz-code-box" id="wiz-caller-token-box" tabindex="0" translate="no" role="region" aria-label="X-Zabbix-Token header">X-Zabbix-Token: {{ (caller_token_header | default('')) or '<your Zabbix API token>' }}</div>
+          <button type="button" class="wiz-code-copy"
+                  onclick="copyToClipboard(document.getElementById('wiz-caller-token-box').textContent.trim(), this)"
+                  title="Copy to clipboard" aria-label="Copy X-Zabbix-Token header">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+              <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"></path>
+            </svg>
+          </button>
+        </div>
+        <p style="margin-top: 10px;">
+          Add it where this client takes custom headers, next to Authorization.
+          <a href="https://github.com/initMAX/zabbix-mcp-server#calls-under-the-callers-own-zabbix-user-optional" target="_blank" rel="noopener">How calls under your own Zabbix user work</a>.
+        </p>
+      </div>
+      {% endif %}
+
+      {% if transport != "stdio" %}
       {# Curl test - uses the same YOUR_TOKEN_HERE placeholder so the token
          input below substitutes into this block too. #}
       <div class="wiz-code-block">
@@ -627,7 +715,7 @@
           <span class="wiz-code-header-title">Quick test (<code>curl</code>)</span>
         </div>
         <div class="wiz-code-wrap">
-          <div class="wiz-code-box" id="wiz-curl-box">{% if skip_auth %}curl -i {{ url_ctx.url }}{% else %}curl -i -H "Authorization: Bearer YOUR_TOKEN_HERE" {{ url_ctx.url }}{% endif %}</div>
+          <div class="wiz-code-box" id="wiz-curl-box" tabindex="0" translate="no" role="region" aria-label="curl quick test">{% if skip_auth %}curl -i {{ url_ctx.url }}{% else %}curl -i -H "Authorization: Bearer YOUR_TOKEN_HERE" {{ url_ctx.url }}{% endif %}</div>
           <button type="button" class="wiz-code-copy"
                   onclick="copyToClipboard(document.getElementById('wiz-curl-box').textContent.trim(), this)"
                   title="Copy to clipboard" aria-label="Copy curl command">
@@ -638,9 +726,10 @@
           </button>
         </div>
         <div class="wiz-code-caption">
-          {% if skip_auth %}Expected: <code>HTTP/1.1 405</code> (GET not allowed on MCP endpoint). Anything other than 405 means the server path is wrong.{% else %}Expected: <code>HTTP/1.1 405</code> (auth OK, GET not allowed) with the token; <code>HTTP/1.1 401</code> without it.{% endif %}
+          {% if effective_auth_mode == "oauth" %}Expected: <code>HTTP/1.1 401</code> with a <code>WWW-Authenticate</code> header (OAuth: the client signs in on first use). A 404 means the server path is wrong.{% elif skip_auth %}Expected: <code>HTTP/1.1 405</code> (GET not allowed on MCP endpoint). Anything other than 405 means the server path is wrong.{% else %}Expected: <code>HTTP/1.1 405</code> (auth OK, GET not allowed) with the token; <code>HTTP/1.1 401</code> without it.{% endif %}
         </div>
       </div>
+      {% endif %}
     </div>
   </div>
 </div>
@@ -705,7 +794,23 @@
     function applyHost() {
       if (!hostInput) return;
       var val = hostInput.value.trim();
-      if (!val) return;
+      var msg = document.getElementById('wiz-host-msg');
+      if (!val) {
+        // Say why nothing happened instead of ignoring the click.
+        if (msg) { msg.textContent = 'Type the host name or IP address your client will use, then Apply.'; msg.hidden = false; }
+        hostInput.focus();
+        return;
+      }
+      // The same rule the server applies (it drops anything else without
+      // a word): a host name, an IPv4 address, or an IPv6 address.
+      if (!/^(?:[A-Za-z0-9.\-]{1,253}|\[[0-9a-fA-F:]{2,45}\]|[0-9a-fA-F:]{2,45})$/.test(val)) {
+        if (msg) { msg.textContent = 'Only a host name or an IP address, without http://, a path or a port.'; msg.hidden = false; }
+        hostInput.setAttribute('aria-invalid', 'true');
+        hostInput.focus();
+        return;
+      }
+      hostInput.removeAttribute('aria-invalid');
+      if (msg) { msg.hidden = true; msg.textContent = ''; }
       var params = new URLSearchParams(window.location.search);
       params.set('override_host', val);
       window.location.search = params.toString();
@@ -721,12 +826,12 @@
   function downloadSnippet() {
     var snippetBox = document.getElementById('wiz-snippet-box');
     if (!snippetBox) return;
-    var format = '{{ snippet_format }}';
+    var format = {{ snippet_format | tojson }};
     var ext = format === 'json' ? 'json'
             : format === 'toml' ? 'toml'
             : format === 'yaml' ? 'yaml'
             : 'txt';
-    var clientId = '{{ client_id }}';
+    var clientId = {{ client_id | tojson }};
     var filename = 'mcp-' + clientId + '.' + ext;
     var blob = new Blob([snippetBox.textContent], { type: 'text/plain;charset=utf-8' });
     var url = URL.createObjectURL(blob);

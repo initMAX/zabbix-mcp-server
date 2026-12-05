@@ -9,33 +9,49 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" id="meta-theme-color" content="#1a1a2e">
+    <script>
+      // Resolve the theme before the first paint, so a light-theme user
+      // does not get a dark flash on every page load.
+      (function () {
+        try {
+          var t = localStorage.getItem('theme') || 'auto';
+          if (t === 'auto') t = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+          document.documentElement.setAttribute('data-theme', t);
+          var m = document.getElementById('meta-theme-color');
+          if (m) m.setAttribute('content', t === 'light' ? '#f8fafc' : '#1a1a2e');
+        } catch (_) {}
+      })();
+    </script>
     <title>Authorization error - Zabbix MCP</title>
     <link rel="stylesheet" href="/static/style.css?v={{ version }}">
 </head>
 <body>
-    <div class="login-page">
+    <main class="login-page">
         <div class="theme-switcher-login">
-            <button class="theme-btn" onclick="setTheme('light')" title="Light mode">&#x2600;&#xFE0F;</button>
-            <button class="theme-btn" onclick="setTheme('auto')" title="Auto (system)">&#x1F5A5;&#xFE0F;</button>
-            <button class="theme-btn" onclick="setTheme('dark')" title="Dark mode">&#x1F319;</button>
+            <button type="button" class="theme-btn" onclick="setTheme('light')" title="Light mode" aria-label="Light theme" aria-pressed="false">&#x2600;&#xFE0F;</button>
+            <button type="button" class="theme-btn" onclick="setTheme('auto')" title="Auto (system)" aria-label="System theme" aria-pressed="false">&#x1F5A5;&#xFE0F;</button>
+            <button type="button" class="theme-btn" onclick="setTheme('dark')" title="Dark mode" aria-label="Dark theme" aria-pressed="false">&#x1F319;</button>
         </div>
         <div class="login-card">
             <div class="login-logo">
-                <img src="/static/logo-horizontal-dark.svg" alt="initMAX" class="logo-light-theme" style="height: 48px;">
-                <img src="/static/logo-horizontal-light.svg" alt="initMAX" class="logo-dark-theme" style="height: 48px;">
+                <img src="/static/logo-horizontal-dark.svg" alt="initMAX" class="logo-light-theme" width="176" height="48" style="height: 48px; width: auto;">
+                <img src="/static/logo-horizontal-light.svg" alt="initMAX" class="logo-dark-theme" width="176" height="48" style="height: 48px; width: auto;">
             </div>
-            <h1 class="login-title">Authorization request invalid</h1>
+            {# title and hint are optional: the caller can name the kind of error
+               and the way out; without them the general wording is used. #}
+            <h1 class="login-title">{{ title | default('Authorization request invalid', true) }}</h1>
 
-            <div class="login-error">{{ message }}</div>
+            <div class="login-error" role="alert">{{ message }}</div>
 
             <p style="text-align: center; color: var(--text-muted); font-size: 0.85rem; margin-top: 16px;">
-                Close this window and start again from your MCP client.
+                {{ hint | default('Close this window and start again from your MCP client.', true) }}
             </p>
         </div>
         <div class="login-footer">
-            <a href="https://www.initmax.com" target="_blank" style="color:inherit; text-decoration:none;">&copy; {{ year }} initMAX s.r.o.</a>
+            <a href="https://www.initmax.com" target="_blank" rel="noopener" style="color:inherit; text-decoration:none;">&copy; {{ year }} initMAX s.r.o.</a>
         </div>
-    </div>
+    </main>
 
     <script>
     function setTheme(mode) {
@@ -48,11 +64,22 @@
             ? (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
             : saved;
         document.documentElement.setAttribute('data-theme', resolved);
-        document.querySelectorAll('.theme-btn').forEach(function(btn) { btn.classList.remove('active'); });
+        document.querySelectorAll('.theme-btn').forEach(function(btn) {
+            btn.classList.remove('active');
+            btn.setAttribute('aria-pressed', 'false');
+        });
+        var themeMeta = document.getElementById('meta-theme-color');
+        if (themeMeta) themeMeta.setAttribute('content', resolved === 'light' ? '#f8fafc' : '#1a1a2e');
         var idx = {light: 0, auto: 1, dark: 2}[saved];
-        if (idx !== undefined) document.querySelectorAll('.theme-btn')[idx].classList.add('active');
+        if (idx !== undefined) {
+            var activeBtn = document.querySelectorAll('.theme-btn')[idx];
+            if (activeBtn) { activeBtn.classList.add('active'); activeBtn.setAttribute('aria-pressed', 'true'); }
+        }
     }
     applyTheme();
+    window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', function() {
+        if ((localStorage.getItem('theme') || 'auto') === 'auto') applyTheme();
+    });
     </script>
 </body>
 </html>

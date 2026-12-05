@@ -16,7 +16,7 @@
             {% if token.revoked %}
             <span class="badge badge-danger" style="margin-left:8px;">Revoked</span>
             {% elif token.is_expired %}
-            <span class="badge badge-warning" style="margin-left:8px;" title="Expired at {{ token.expires_at }}">Expired</span>
+            <span class="badge badge-warning" style="margin-left:8px;" tabindex="0" data-tooltip="Expired at {{ token.expires_at }}" data-tooltip-time="{{ token.expires_at }}" data-tooltip-template="Expired at {time}">Expired</span>
             {% else %}
             <span class="badge badge-success" style="margin-left:8px;">Active</span>
             {% endif %}
@@ -31,92 +31,109 @@
         <div class="card-header">
             <h2 class="card-title">Token Settings</h2>
         </div>
-        <form method="post" action="/tokens/{{ token.id }}">
+        <form method="post" action="/tokens/{{ token.id }}" autocomplete="off" id="form-token-edit">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="_cfg_mtime" value="{{ config_mtime | default('') }}">
+            {# A viewer may look, not change: the whole form is disabled, so
+               nothing looks editable and nothing can be typed and then lost. #}
+            {# can_manage: false for a viewer, and for an operator on a token
+               whose scopes are above the role (the handlers refuse both). #}
+            {% set _manage = can_manage | default(current_user_role != 'viewer') %}
+            <fieldset {% if not _manage %}disabled{% endif %} style="border:0; padding:0; margin:0; min-width:0;">
+            {% if not _manage and current_user_role != 'viewer' %}
+            <div class="form-hint" role="note" style="margin-bottom:12px;">This token has scopes your role cannot hand out; only an admin can change it.</div>
+            {% endif %}
+            {% if current_user_role == 'viewer' %}
+            <div class="form-hint" role="note" style="margin-bottom:12px;">Read-only view: your role (viewer) cannot change a token.</div>
+            {% endif %}
             <div class="form-group">
-                <label class="form-label" for="name">Token Name <span class="text-muted" style="font-weight:400; font-size:0.78rem;">(<span id="name-counter">{{ token.name|length }}</span>/100)</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Free-form label shown in the token list and audit log. Renaming does not affect the token id used in MCP client configs.">&#x1F6C8;</span></label>
-                <input type="text" id="name" name="name" class="form-input" value="{{ token.name }}" required maxlength="100"
+                <div class="form-label"><label for="name">Token Name</label> <span class="text-muted" style="font-weight:400; font-size:0.78rem;">(<span id="name-counter">{{ token.name|length }}</span>/100)</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Free-form label shown in the token list and audit log. Renaming does not affect the token id used in MCP client configs.">&#x1F6C8;</span></div>
+                <input type="text" id="name" name="name" class="form-input" value="{{ token.name }}" required maxlength="100" autocomplete="off"
                        data-existing-names='{{ existing_token_names | default([]) | tojson }}'
                        data-current-name="{{ token.name }}"
                        oninput="document.getElementById('name-counter').textContent = this.value.length; this.classList.toggle('input-near-limit', this.value.length >= 90);">
             </div>
 
+            </fieldset>
+            {# Outside the fieldset on purpose: searching and reading the tool
+               list works in a read-only view too. The bubbles themselves do
+               nothing there (CAN_EDIT in the script below). #}
             <div class="form-group">
-                <label class="form-label">Scopes <span class="tooltip-icon" tabindex="0" data-tooltip="Tool groups this token may call. Drag tools between Allowed and Denied to fine-tune. Reducing scopes blocks pending calls immediately - no restart needed. From v1.28, denied tools are also hidden from the client's tools/list response, so the LLM never receives schemas for tools it cannot call.">&#x1F6C8;</span></label>
+                <div class="form-label"><span id="scopes-label">Scopes</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Tool groups this token may call. Drag tools between Allowed and Denied to fine-tune. Reducing scopes blocks pending calls immediately - no restart needed. From v1.28, denied tools are also hidden from the client's tools/list response, so the LLM never receives schemas for tools it cannot call.">&#x1F6C8;</span></div>
                 <input type="hidden" name="scopes" id="scopes-input" value="{{ token.scopes | join(',') }}">
                 <div class="form-hint" style="margin-bottom:8px;">Click groups or individual tools to toggle access. Drag between zones or click to toggle.</div>
-                <input type="text" class="form-input" placeholder="Search tools and groups..."
+                <input type="text" class="form-input" id="tool-search" placeholder="Search tools and groups…" aria-label="Search tools and groups" autocomplete="off" spellcheck="false"
                        oninput="filterTokenBubbles(this.value)" style="margin-bottom:12px;">
-                <div class="tool-zones">
+                <div class="tool-zones" role="group" aria-labelledby="scopes-label">
                     <div class="tool-zone tool-zone-allowed" id="zone-allowed"
                          ondragover="event.preventDefault(); this.classList.add('drag-over')"
                          ondragleave="this.classList.remove('drag-over')"
                          ondrop="dropScope(event, 'allowed'); this.classList.remove('drag-over')">
-                        <div class="tool-zone-header">&#x2705; Allowed</div>
-                        <div class="tool-zone-bubbles" id="allowed-bubbles"></div>
+                        <div class="tool-zone-header" id="zone-allowed-title"><span aria-hidden="true">&#x2705;</span> Allowed</div>
+                        <div class="tool-zone-bubbles" id="allowed-bubbles" role="group" aria-labelledby="zone-allowed-title"></div>
                     </div>
                     <div class="tool-zone tool-zone-disabled" id="zone-denied"
                          ondragover="event.preventDefault(); this.classList.add('drag-over')"
                          ondragleave="this.classList.remove('drag-over')"
                          ondrop="dropScope(event, 'denied'); this.classList.remove('drag-over')">
-                        <div class="tool-zone-header">&#x274C; Denied</div>
-                        <div class="tool-zone-bubbles" id="denied-bubbles"></div>
+                        <div class="tool-zone-header" id="zone-denied-title"><span aria-hidden="true">&#x274C;</span> Denied</div>
+                        <div class="tool-zone-bubbles" id="denied-bubbles" role="group" aria-labelledby="zone-denied-title"></div>
                     </div>
                 </div>
             </div>
 
+            <fieldset {% if not _manage %}disabled{% endif %} style="border:0; padding:0; margin:0; min-width:0;">
             <div class="form-group">
-                <label class="form-label">Allowed Zabbix Servers <span class="tooltip-icon" tabindex="0" data-tooltip="Which configured Zabbix servers this token may target. * = any server. Names update automatically when a server is renamed.">&#x1F6C8;</span></label>
+                <div class="form-label"><span id="servers-label">Allowed Zabbix Servers</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Which configured Zabbix servers this token may target. * = any server. Names update automatically when a server is renamed.">&#x1F6C8;</span></div>
                 <input type="hidden" name="allowed_servers" id="allowed-servers-input" value="{{ token.allowed_servers | join(',') if token.allowed_servers else '*' }}">
-                <div class="scope-chips" id="server-chips" style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;"><!-- rendered by JS --></div>
+                <div class="scope-chips" id="server-chips" role="group" aria-labelledby="servers-label" style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;"><!-- rendered by JS --></div>
                 <div class="form-hint">Click to toggle which Zabbix servers this token can access. <strong>Blue</strong> = active selection.</div>
             </div>
 
             <div class="form-group">
-                <label class="toggle-label" tabindex="0" data-tooltip="When checked, this token cannot trigger any write operation regardless of its scopes. Independent from the server-level read_only flag.">
+                <span class="label-with-help"><label class="toggle-label">
                     <span class="toggle">
                         <input type="checkbox" name="read_only" value="1" {% if token.read_only %}checked{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
-                    Read-only mode <span class="tooltip-icon">&#x1F6C8;</span>
-                </label>
+                    Read-only mode
+                </label> <span class="tooltip-icon" tabindex="0" data-tooltip="When checked, this token cannot trigger any write operation regardless of its scopes. Independent from the server-level read_only flag.">&#x1F6C8;</span></span>
             </div>
 
             <div class="form-group">
-                <label class="toggle-label" tabindex="0" data-tooltip="report_generate reads monitoring data with this token's own read rights and returns a link to the PDF. On by default; turn it off for a token that must not produce reports.">
+                <span class="label-with-help"><label class="toggle-label">
                     <span class="toggle">
                         <input type="hidden" name="_report_fields" value="1">
                         <input type="checkbox" id="allow_report_edit" name="allow_report" value="1" {% if token.allow_report %}checked{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
-                    Allow report generation <span class="tooltip-icon">&#x1F6C8;</span>
-                </label>
+                    Allow report generation
+                </label> <span class="tooltip-icon" tabindex="0" data-tooltip="report_generate reads monitoring data with this token's own read rights and returns a link to the PDF. On by default; turn it off for a token that must not produce reports.">&#x1F6C8;</span></span>
                 <div class="form-hint">The token may call report_generate. The report reads only what the token may read.</div>
             </div>
 
             <div class="form-group">
-                <label class="toggle-label" tabindex="0" data-tooltip="Lets this token send a generated report by e-mail (email_to), only to the addresses allowed under Settings, report e-mail. It does not give the token any other write right; a read-only token stays read-only. save_to_file still needs a token that may write. Off by default.">
+                <span class="label-with-help"><label class="toggle-label">
                     <span class="toggle">
                         <input type="checkbox" id="allow_report_email_edit" name="allow_report_email" value="1" {% if token.allow_report_email %}checked{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
-                    Allow report email delivery <span class="tooltip-icon">&#x1F6C8;</span>
-                </label>
+                    Allow report email delivery
+                </label> <span class="tooltip-icon" tabindex="0" data-tooltip="Lets this token send a generated report by e-mail (email_to), only to the addresses allowed under Settings, report e-mail. It does not give the token any other write right; a read-only token stays read-only. save_to_file still needs a token that may write. Off by default.">&#x1F6C8;</span></span>
                 <div class="form-hint">Off by default. Mail goes only to the allowed recipients of the report e-mail settings; no other write is allowed by this.</div>
             </div>
 
             <div class="form-group">
-                <label class="toggle-label" tabindex="0" data-tooltip="Lets this token call any tool with raw_json=true, which strips the [System: ...] prompt-injection mitigation preamble from responses. UNSAFE for LLM clients (Claude, GPT, Cursor, ...) - they could ingest prompt-injection payloads embedded in Zabbix data such as host names, item descriptions, or problem text. Only enable for programmatic non-LLM consumers (Python scripts, n8n workflows that json.loads the response). Default: off.">
+                <span class="label-with-help"><label class="toggle-label">
                     <span class="toggle">
                         <input type="checkbox" id="allow_raw_json_edit" name="allow_raw_json" value="1" {% if token.allow_raw_json %}checked{% endif %} onchange="toggleRawJsonWarningEdit(this)">
                         <span class="toggle-slider"></span>
                     </span>
-                    Allow raw JSON (no security disclaimer) <span class="tooltip-icon">&#x1F6C8;</span>
-                </label>
+                    Allow raw JSON (no security disclaimer)
+                </label> <span class="tooltip-icon" tabindex="0" data-tooltip="Lets this token call any tool with raw_json=true, which strips the [System: ...] prompt-injection mitigation preamble from responses. UNSAFE for LLM clients (Claude, GPT, Cursor, ...) - they could ingest prompt-injection payloads embedded in Zabbix data such as host names, item descriptions, or problem text. Only enable for programmatic non-LLM consumers (Python scripts, n8n workflows that json.loads the response). Default: off.">&#x1F6C8;</span></span>
                 <div class="form-hint">Off by default. Only enable for non-LLM clients that need pure JSON for programmatic parsing - it disables the prompt-injection mitigation marker on tool responses.</div>
                 <div id="raw-json-warning-edit" class="alert alert-warning" style="margin-top:8px; {% if not token.allow_raw_json %}display:none;{% endif %}">
-                    <strong>&#x26A0; Warning:</strong> this token bypasses the prompt-injection mitigation preamble on tool responses. Use only with non-LLM clients (Python scripts, n8n, ...). Do not hand this token to Claude, GPT, Cursor, or any other LLM-driven client.
+                    <strong><span aria-hidden="true">&#x26A0;</span> Warning:</strong> this token bypasses the prompt-injection mitigation preamble on tool responses. Use only with non-LLM clients (Python scripts, n8n, ...). Do not hand this token to Claude, GPT, Cursor, or any other LLM-driven client.
                 </div>
                 <script>
                 function toggleRawJsonWarningEdit(cb) {
@@ -127,14 +144,14 @@
             </div>
 
             <div class="form-group">
-                <label class="form-label" for="timezone">Time zone <span class="tooltip-icon" tabindex="0" data-tooltip="Zone this client lives in. Wins over the server's zone. IANA name such as Europe/London, or UTC, or system. Empty = inherit from the Zabbix server entry.">&#x1F6C8;</span></label>
-                <input type="text" id="timezone" name="timezone" class="form-input" placeholder="Europe/London" value="{{ token.timezone or '' }}" autocomplete="off" style="max-width:260px;">
+                <div class="form-label"><label for="timezone">Time zone</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Zone this client lives in. Wins over the server's zone. IANA name such as Europe/London, or UTC, or system. Empty = inherit from the Zabbix server entry.">&#x1F6C8;</span></div>
+                <input type="text" id="timezone" name="timezone" class="form-input" placeholder="Europe/London" value="{{ token.timezone or '' }}" autocomplete="off" spellcheck="false" style="max-width:260px;">
                 <div class="form-hint">Zone this client lives in. Wins over the server's zone.</div>
             </div>
 
             <div class="form-group">
-                <label class="form-label" for="ip_allowlist">Token IP Restriction <span class="tooltip-icon" tabindex="0" data-tooltip="One IPv4/IPv6 address or CIDR per line. Empty = any client IP. Layered AFTER the global server-level allowlist - this can only narrow, never widen.">&#x1F6C8;</span></label>
-                <textarea id="ip_allowlist" name="ip_allowlist" class="form-textarea" rows="3">{{ token.allowed_ips | join('\n') if token.allowed_ips else '' }}</textarea>
+                <div class="form-label"><label for="ip_allowlist">Token IP Restriction</label> <span class="tooltip-icon" tabindex="0" data-tooltip="One IPv4/IPv6 address or CIDR per line. Empty = any client IP. Layered AFTER the global server-level allowlist - this can only narrow, never widen.">&#x1F6C8;</span></div>
+                <textarea id="ip_allowlist" name="ip_allowlist" class="form-textarea" rows="3" spellcheck="false" autocomplete="off">{{ token.allowed_ips | join('\n') if token.allowed_ips else '' }}</textarea>
                 <div class="form-hint">Complements the global IP allowlist in <a href="/settings">Settings</a> &mdash; cannot override it. If an IP is blocked globally, this token cannot allow it. One IP/CIDR per line.</div>
                 <div class="form-hint" style="margin-top:4px; font-style:italic;">Default: all IPs allowed. Recommended: restrict to specific IPs for security.</div>
                 {% if global_allowed_hosts %}
@@ -145,9 +162,9 @@
             </div>
 
             <div class="form-group">
-                <label class="form-label" for="expires_at">Expiry Date <span class="tooltip-icon" tabindex="0" data-tooltip="Token stops working after this date even if not revoked. Toggle 'Never expires' to clear the field.">&#x1F6C8;</span></label>
+                <div class="form-label"><label for="expires_at">Expiry Date</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Token stops working after this date even if not revoked. Toggle 'Never expires' to clear the field.">&#x1F6C8;</span></div>
                 <div style="display:flex; align-items:center; gap:12px;">
-                    <input type="text" id="expires_at" name="expires_at" class="form-input flatpickr-date" value="{{ token.expires_at or '' }}" style="width:auto; flex:1;">
+                    <input type="text" id="expires_at" name="expires_at" class="form-input flatpickr-date" value="{{ token.expires_at or '' }}" data-initial="{{ token.expires_at or '' }}" autocomplete="off" spellcheck="false" style="width:auto; flex:1;">
                     <label class="toggle-label" style="white-space:nowrap;">
                         <span class="toggle">
                             <input type="checkbox" id="no-expiry" name="no_expiry" value="1" {% if not token.expires_at %}checked{% endif %} onchange="toggleExpiry(this)">
@@ -158,11 +175,12 @@
                 </div>
             </div>
 
-            {% if current_user_role != 'viewer' %}
+            {% if _manage %}
             <div style="margin-top:24px;">
                 <button type="submit" class="btn btn-primary">Save Changes</button>
             </div>
             {% endif %}
+            </fieldset>
         </form>
     </div>
 
@@ -175,17 +193,17 @@
             {% if usage_30d is defined %}
             <div class="settings-row" style="grid-template-columns: 140px 1fr;">
                 <div class="settings-label">Last 30 days</div>
-                <div><strong>{{ usage_30d.calls }}</strong> request(s){% if usage_30d.calls %}, {{ usage_30d.errors }} failed, {{ usage_30d.avg_ms }} ms on average{% endif %}
-                    &middot; <a href="/usage?period=30d&token={{ token_id | urlencode }}">by tool and over time</a></div>
+                <div><strong>{{ usage_30d.calls }}</strong> {{ 'request' if usage_30d.calls == 1 else 'requests' }}{% if usage_30d.calls %}, {{ usage_30d.errors }} failed, {{ usage_30d.avg_ms }}&nbsp;ms on average{% endif %}
+                    &middot; <a href="/usage?period=30d&amp;token={{ token_id | urlencode }}">by tool and over time</a></div>
             </div>
             {% endif %}
             <div class="settings-row" style="grid-template-columns: 140px 1fr;">
                 <div class="settings-label">Since the start</div>
-                <div><strong>{{ token.use_count | default(0) }}</strong> authenticated request(s)</div>
+                <div><strong>{{ token.use_count | default(0) }}</strong> authenticated {{ 'request' if (token.use_count | default(0)) == 1 else 'requests' }}</div>
             </div>
             <div class="settings-row" style="grid-template-columns: 140px 1fr;">
                 <div class="settings-label">Last Used</div>
-                <div class="text-sm">{{ token.last_used_at or 'Never' }}</div>
+                <div class="text-sm">{% if token.last_used_at %}<time datetime="{{ token.last_used_at }}" class="js-local-time">{{ token.last_used_at }}</time>{% else %}Never{% endif %}</div>
             </div>
             <div class="settings-row" style="grid-template-columns: 140px 1fr;">
                 <div class="settings-label">Last IP</div>
@@ -193,7 +211,7 @@
             </div>
             <div class="settings-row" style="grid-template-columns: 140px 1fr;">
                 <div class="settings-label">Created</div>
-                <div class="text-sm">{{ token.created_at }}</div>
+                <div class="text-sm">{% if token.created_at %}<time datetime="{{ token.created_at }}" class="js-local-time">{{ token.created_at }}</time>{% else %}-{% endif %}</div>
             </div>
             <div class="settings-row" style="grid-template-columns: 140px 1fr;">
                 <div class="settings-label">Time zone</div>
@@ -201,7 +219,7 @@
             </div>
         </div>
 
-        {% if current_user_role != 'viewer' %}
+        {% if can_manage | default(current_user_role != 'viewer') %}
         <!-- Danger Zone -->
         <div class="card" style="border-color: var(--color-danger);">
             <div class="card-header">
@@ -227,7 +245,10 @@
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                     <button type="button" class="btn btn-warning" onclick="showConfirm('Regenerate Token', 'A new bearer value will be issued. The current token stops working immediately - every MCP client config using it will need the new value.', 'Regenerate', 'btn-warning', function(){ document.getElementById('regen-form').submit(); })">Regenerate</button>
                 </form>
-                <button class="btn btn-danger" onclick="openModal('delete-modal')">Delete Token</button>
+                {# Deleting is for an admin only (the handler refuses others). #}
+                {% if current_user_role == 'admin' %}
+                <button type="button" class="btn btn-danger" onclick="openModal('delete-modal')">Delete Token</button>
+                {% endif %}
             </div>
         </div>
         {% endif %}
@@ -235,18 +256,19 @@
 </div>
 
 <!-- Delete confirmation modal -->
+{% if current_user_role == 'admin' %}
 <div class="modal-overlay" id="delete-modal" hidden>
-    <div class="modal">
+    <div class="modal" role="dialog" aria-modal="true">
         <div class="modal-header">
             <h3 class="modal-title">Delete Token</h3>
-            <button class="modal-close" onclick="closeModal('delete-modal')">&times;</button>
+            <button type="button" aria-label="Close" class="modal-close" onclick="closeModal('delete-modal')">&times;</button>
         </div>
         <div class="modal-body">
             Are you sure you want to permanently delete the token <strong>{{ token.name }}</strong>?
             This action cannot be undone.
         </div>
         <div class="modal-footer">
-            <button class="btn btn-ghost" onclick="closeModal('delete-modal')">Cancel</button>
+            <button type="button" class="btn btn-ghost" onclick="closeModal('delete-modal')">Cancel</button>
             <form method="post" action="/tokens/{{ token.id }}/delete" style="display:inline;">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <button type="submit" class="btn btn-danger">Delete Permanently</button>
@@ -254,6 +276,7 @@
         </div>
     </div>
 </div>
+{% endif %}
 {% endblock %}
 
 {% block scripts %}
@@ -263,6 +286,9 @@ var globalDisabledTools = {{ disabled_tools_list | tojson if disabled_tools_list
 var expandedDisabled = {{ expanded_disabled | tojson if expanded_disabled else '[]' }};
 
 var selectedScopes = (document.getElementById('scopes-input').value || '').split(',').filter(Boolean);
+
+// A viewer sees the token as it is: nothing toggles, nothing drags.
+var CAN_EDIT = {{ 'true' if (can_manage | default(current_user_role != 'viewer')) else 'false' }};
 
 function isGloballyDisabled(name) {
     return globalDisabledTools.indexOf(name) !== -1 || expandedDisabled.indexOf(name) !== -1;
@@ -288,7 +314,7 @@ function findParentGroup(toolName) {
 }
 
 function toggleScope(name, type) {
-    if (isGloballyDisabled(name)) return;
+    if (!CAN_EDIT || isGloballyDisabled(name)) return;
     // Expand wildcard to explicit groups
     if (selectedScopes.indexOf('*') !== -1) {
         var allGroups = [];
@@ -355,7 +381,7 @@ function dropScope(e, zone) {
     e.preventDefault();
     var name = e.dataTransfer.getData('text/plain');
     var type = e.dataTransfer.getData('text/type') || 'tool';
-    if (!name || isGloballyDisabled(name)) return;
+    if (!CAN_EDIT || !name || isGloballyDisabled(name)) return;
     if (zone === 'allowed') {
         if (!isScopeAllowed(name)) toggleScope(name, type);
     } else {
@@ -364,7 +390,15 @@ function dropScope(e, zone) {
 }
 
 function syncScopes() {
-    document.getElementById('scopes-input').value = selectedScopes.join(',');
+    var scopesField = document.getElementById('scopes-input');
+    var scopesBefore = scopesField.value;
+    scopesField.value = selectedScopes.join(',');
+    if (scopesField.value !== scopesBefore) {
+        // Tell the form: a hidden field changes without an "input" event, and
+        // the saved draft (and any unsaved-changes check) would keep the old,
+        // wider value.
+        scopesField.dispatchEvent(new Event('input', { bubbles: true }));
+    }
     renderScopeBubbles();
 }
 
@@ -381,11 +415,34 @@ function makeScopeBubble(name, type, desc, groupName) {
         el.dataset.tooltip = desc + ' — Globally disabled in Settings. Enable it there first.';
         el.draggable = false;
         el.style.cursor = 'not-allowed';
+        // Reachable from the keyboard so the reason (tooltip) can be read.
+        el.tabIndex = 0;
+        el.setAttribute('role', 'button');
+        el.setAttribute('aria-disabled', 'true');
+    } else if (!CAN_EDIT) {
+        el.className = 'tool-bubble ' + (type === 'group' ? 'tool-bubble-group' : 'tool-bubble-tool');
+        el.dataset.tooltip = desc;
+        el.draggable = false;
+        el.style.cursor = 'default';
+        el.tabIndex = 0;
+        el.setAttribute('role', 'button');
+        el.setAttribute('aria-disabled', 'true');
     } else {
         el.className = 'tool-bubble ' + (type === 'group' ? 'tool-bubble-group' : 'tool-bubble-tool');
         el.dataset.tooltip = desc;
         el.draggable = true;
         el.onclick = function() { toggleScope(name, type); };
+        // The same from the keyboard: Enter or Space toggles, and the focus
+        // follows the bubble into the zone it moved to.
+        el.tabIndex = 0;
+        el.setAttribute('role', 'button');
+        el.onkeydown = function(ev) {
+            if (ev.key !== 'Enter' && ev.key !== ' ') return;
+            ev.preventDefault();
+            toggleScope(name, type);
+            var again = document.querySelector('.tool-bubble[data-type="' + type + '"][data-name="' + name + '"]');
+            if (again) again.focus();
+        };
         el.ondragstart = function(ev) {
             ev.dataTransfer.setData('text/plain', name);
             ev.dataTransfer.setData('text/type', type);
@@ -463,14 +520,44 @@ function renderScopeBubbles() {
         msg2.textContent = 'No tools denied';
         deniedEl.appendChild(msg2);
     }
+    // Pressed = allowed. The zone a bubble sits in says the same to the eye.
+    allowedEl.querySelectorAll('.tool-bubble').forEach(function(b) { b.setAttribute('aria-pressed', 'true'); });
+    deniedEl.querySelectorAll('.tool-bubble').forEach(function(b) { b.setAttribute('aria-pressed', 'false'); });
+    // The zones were rebuilt: apply the search that is still in the box.
+    var search = document.getElementById('tool-search');
+    if (search && search.value) filterTokenBubbles(search.value);
 }
 
 function filterTokenBubbles(q) {
     q = q.toLowerCase();
-    document.querySelectorAll('.tool-bubble').forEach(function(b) {
-        var text = (b.textContent + ' ' + (b.title || '')).toLowerCase();
+    // Only the tool zones: the server chips below are bubbles too and
+    // must not disappear with a tool search.
+    document.querySelectorAll('#allowed-bubbles .tool-bubble, #denied-bubbles .tool-bubble').forEach(function(b) {
+        var text = (b.textContent + ' ' + (b.dataset.name || '') + ' ' + (b.dataset.tooltip || '')).toLowerCase();
         b.style.display = text.indexOf(q) !== -1 ? '' : 'none';
     });
+}
+
+// base.html makes every .flatpickr-date a date-only picker, which would
+// cut the time off an expiry stored as "YYYY-MM-DD HH:MM:SS" (the server
+// takes both forms). With a time in the value the field gets a picker
+// with a time of day, and the value is kept to the second.
+function initExpiryField() {
+    var input = document.getElementById('expires_at');
+    if (!input) return;
+    var initial = (input.getAttribute('data-initial') || '').trim().replace('T', ' ').replace(/(\.\d+)?(Z|[+-]00:?00)?$/, '');
+    if (!initial) return;
+    var hasTime = /\d{2}:\d{2}/.test(initial);
+    if (hasTime && initial.length === 16) initial += ':00';
+    if (hasTime && window.flatpickr) {
+        if (input._flatpickr) input._flatpickr.destroy();
+        input.value = initial;
+        flatpickr(input, {dateFormat: 'Y-m-d H:i:S', enableTime: true, enableSeconds: true, time_24hr: true, allowInput: true, defaultDate: initial});
+    } else if (input._flatpickr) {
+        input._flatpickr.setDate(initial, false, 'Y-m-d');
+    } else {
+        input.value = initial;
+    }
 }
 
 function toggleExpiry(el) {
@@ -479,10 +566,14 @@ function toggleExpiry(el) {
     if (el.checked) {
         dateInput.value = '';
     } else if (!dateInput.value) {
+        // Unticking "Never expires" proposes a date 90 days ahead (never
+        // today or tomorrow), written from the local date, not from UTC.
         var d = new Date();
-        d.setDate(d.getDate() + 1);
-        dateInput.value = d.toISOString().slice(0, 10);
-        if (dateInput._flatpickr) dateInput._flatpickr.setDate(dateInput.value);
+        d.setDate(d.getDate() + 90);
+        dateInput.value = d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+        // A Date, not the string: the picker writes it in its own format
+        // (with a time of day when the field has one).
+        if (dateInput._flatpickr) dateInput._flatpickr.setDate(new Date(d.getFullYear(), d.getMonth(), d.getDate()), false);
     }
 }
 
@@ -491,6 +582,7 @@ var ZABBIX_SERVERS = {{ zabbix_servers | tojson if zabbix_servers else '[]' }};
 var selectedServers = (document.getElementById('allowed-servers-input').value || '*').split(',').filter(Boolean);
 
 function toggleServer(name) {
+    if (!CAN_EDIT) return;
     if (name === '*') {
         selectedServers = selectedServers.indexOf('*') !== -1 ? [] : ['*'];
     } else {
@@ -504,26 +596,84 @@ function toggleServer(name) {
             if (selectedServers.length === ZABBIX_SERVERS.length) selectedServers = ['*'];
         }
     }
-    document.getElementById('allowed-servers-input').value = selectedServers.join(',');
+    var serversField = document.getElementById('allowed-servers-input');
+    serversField.value = selectedServers.join(',');
+    // Tell the form: a hidden field changes without an "input" event, and
+    // the saved draft (and any unsaved-changes check) would keep the old,
+    // wider value.
+    serversField.dispatchEvent(new Event('input', { bubbles: true }));
     renderServerChips();
+}
+
+// Enter or Space on a server chip does what a click does; the chips are
+// rebuilt on every toggle, so the focus is put back on the same one.
+function serverChipKey(ev, el) {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    ev.preventDefault();
+    var name = el.getAttribute('data-server');
+    el.click();
+    var chips = document.querySelectorAll('#server-chips .tool-bubble');
+    for (var i = 0; i < chips.length; i++) {
+        if (chips[i].getAttribute('data-server') === name) { chips[i].focus(); break; }
+    }
 }
 
 function renderServerChips() {
     var c = document.getElementById('server-chips');
+    if (!c) return;   // the "token created" view has no form
     var allSel = selectedServers.indexOf('*') !== -1;
-    var html = '<span class="tool-bubble ' + (allSel ? 'tool-bubble-group' : 'tool-bubble-tool') + '" style="cursor:pointer;" onclick="toggleServer(\'*\')">' +
-               '* (all servers)</span>';
-    ZABBIX_SERVERS.forEach(function(s) {
-        var sel = allSel || selectedServers.indexOf(s) !== -1;
-        html += '<span class="tool-bubble ' + (sel ? 'tool-bubble-group' : 'tool-bubble-tool') + '" style="cursor:pointer;' + (sel ? '' : ' opacity:0.5;') + '" onclick="toggleServer(\'' + s + '\')">' + s + '</span>';
-    });
-    c.innerHTML = html;
+    c.textContent = '';
+    function chip(name, label, sel) {
+        var el = document.createElement('span');
+        el.className = 'tool-bubble ' + (sel ? 'tool-bubble-group' : 'tool-bubble-tool');
+        el.setAttribute('role', 'button');
+        el.tabIndex = 0;
+        el.setAttribute('data-server', name);
+        el.setAttribute('aria-pressed', sel ? 'true' : 'false');
+        el.textContent = label;
+        if (CAN_EDIT) {
+            el.style.cursor = 'pointer';
+            el.onclick = function() { toggleServer(name); };
+            el.onkeydown = function(ev) { serverChipKey(ev, el); };
+        } else {
+            el.style.cursor = 'default';
+            el.setAttribute('aria-disabled', 'true');
+        }
+        c.appendChild(el);
+    }
+    chip('*', '* (all servers)', allSel);
+    ZABBIX_SERVERS.forEach(function(s) { chip(s, s, allSel || selectedServers.indexOf(s) !== -1); });
 }
 
 document.addEventListener('DOMContentLoaded', function() {
+    initExpiryField();
     renderScopeBubbles();
     renderServerChips();
     toggleExpiry(document.getElementById('no-expiry'));
 });
+
+// Unsaved changes: the scopes and servers are picked by clicking, so a
+// stray Back or reload would drop them without a word. Compare the form
+// with what it held when the page was loaded.
+(function() {
+    var form = document.getElementById('form-token-edit');
+    if (!form || !CAN_EDIT) return;
+    function state() {
+        var parts = [];
+        new FormData(form).forEach(function(v, k) { parts.push(k + '=' + (typeof v === 'string' ? v : '')); });
+        return parts.join('&');
+    }
+    var initial = null, submitting = false;
+    window.addEventListener('load', function() { setTimeout(function() { initial = state(); }, 0); });
+    form.addEventListener('submit', function() {
+        submitting = true;
+        setTimeout(function() { submitting = false; }, 2000);
+    });
+    window.addEventListener('beforeunload', function(e) {
+        if (initial === null || submitting || state() === initial) return;
+        e.preventDefault();
+        e.returnValue = '';
+    });
+})();
 </script>
 {% endblock %}

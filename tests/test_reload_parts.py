@@ -51,7 +51,10 @@ def _status(app, scope) -> int:
         if message["type"] == "http.response.start":
             seen.append(message["status"])
 
-    asyncio.run(app(scope, None, send))
+    async def receive():        # a request without a body, as a server hands it over
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    asyncio.run(app(scope, receive, send))
     return seen[0]
 
 

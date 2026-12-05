@@ -8,6 +8,20 @@
 {% block title %}Settings{% endblock %}
 
 {% block content %}
+{# Which settings wait for a restart, as a mark next to the label. The table
+   is zabbix_mcp.reload.SETTINGS (restart_marks); the first marked field
+   of a row decides, as the script at the end of the page counts them. #}
+{% macro restart_mark(section, names) -%}
+{%- set _marks = (restart_marks | default({})).get(section) or {} -%}
+{%- set _ns = namespace(m=none) -%}
+{%- for _n in names -%}{%- if _ns.m is none and _marks.get(_n) -%}{%- set _ns.m = _marks.get(_n) -%}{%- endif -%}{%- endfor -%}
+{%- if _ns.m -%}
+{%- if _ns.m.mode == 'restart' %} <span class="badge badge-warning restart-mark" tabindex="0" data-mode="restart" data-tooltip="Takes effect after a restart: {{ _ns.m.why }}.">restart</span>
+{%- else %} <span class="badge badge-muted restart-mark" tabindex="0" data-mode="part" data-tooltip="{{ _ns.m.why[:1] | upper }}{{ _ns.m.why[1:] }}.">restart in part</span>
+{%- endif -%}
+{%- endif -%}
+{%- endmacro %}
+
 <div class="page-header">
     <div>
         <h1 class="page-title">Settings</h1>
@@ -17,43 +31,48 @@
 
 {% if has_legacy_token %}
 <div class="alert alert-warning" style="margin-bottom: 24px; padding: 12px 16px; border-radius: 8px; background: var(--color-warning-bg, rgba(255,170,0,0.1)); border: 1px solid var(--color-warning, #fa0);">
-    &#x26A0;&#xFE0F; Legacy <code>auth_token</code> detected in config. Manage authentication via <a href="/tokens">MCP Tokens</a> page.
+    <span aria-hidden="true">&#x26A0;&#xFE0F;</span> Legacy <code>auth_token</code> detected in config. Manage authentication via <a href="/tokens">MCP Tokens</a> page.
 </div>
 {% endif %}
 
 <!-- Section 1: MCP Server -->
 <div class="settings-section">
-    <h2 class="settings-section-title">&#x1F5A5; MCP Server</h2>
+    <h2 class="settings-section-title"><span aria-hidden="true">&#x1F5A5;</span> MCP Server</h2>
     <div class="form-hint apply-hint" style="margin-bottom:12px;"></div>
     <form method="post" action="/settings/server">
+        {# The handler takes this section from an administrator only (SECTION_CONFIG
+           min_role): for anybody else the fields are switched off as a whole,
+           so nothing looks editable and nothing is lost on a refused save. #}
+        {% if not (current_user_role == 'admin') %}<div class="form-hint" role="note" style="margin-bottom:8px;">Read only: only an administrator can change these settings.</div>{% endif %}
+        <fieldset class="plain-fieldset"{% if not (current_user_role == 'admin') %} disabled{% endif %}>
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="_cfg_mtime" value="{{ config_mtime | default('') }}">
         <div class="settings-row">
             <div class="settings-label">
-                MCP Listen Host <span class="tooltip-icon" tabindex="0" data-tooltip="Network interface the MCP server binds to. 127.0.0.1 = local-only (safest). 0.0.0.0 = listen on every interface (then set Public URL below for OAuth).">&#x1F6C8;</span>
+                <label for="set-server-host">MCP Listen Host</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Network interface the MCP server binds to. 127.0.0.1 = local-only (safest). 0.0.0.0 = listen on every interface (then set Public URL below for OAuth).">&#x1F6C8;</span>{{ restart_mark('server', ['host']) }}
             </div>
             <div>
-                <input type="text" name="host" class="form-input" value="{{ settings.host | default('127.0.0.1') }}">
+                <input id="set-server-host" autocomplete="off" spellcheck="false" type="text" name="host" class="form-input" value="{{ settings.host | default('127.0.0.1') }}">
                 <div class="form-hint">IP address for MCP and admin portal. <code>127.0.0.1</code> = localhost only, <code>0.0.0.0</code> = all interfaces.</div>
             </div>
         </div>
         <div class="settings-row">
             <div class="settings-label">
-                MCP Listen Port <span class="tooltip-icon" tabindex="0" data-tooltip="TCP port for MCP traffic (default 8080). Picking a port < 1024 needs CAP_NET_BIND_SERVICE or root. Admin portal port is configured separately under Admin Portal.">&#x1F6C8;</span>
+                <label for="set-server-port">MCP Listen Port</label> <span class="tooltip-icon" tabindex="0" data-tooltip="TCP port for MCP traffic (default 8080). Picking a port < 1024 needs CAP_NET_BIND_SERVICE or root. Admin portal port is configured separately under Admin Portal.">&#x1F6C8;</span>{{ restart_mark('server', ['port']) }}
             </div>
             <div>
                 <div class="number-input-group">
-                    <button type="button" class="num-btn num-minus">&minus;</button>
-                    <input type="number" name="port" value="{{ settings.port | default(8080) }}" min="1" max="65535">
-                    <button type="button" class="num-btn num-plus">+</button>
+                    <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
+                    <input id="set-server-port" type="number" name="port" value="{{ settings.port | default(8080) }}" min="1" max="65535">
+                    <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                 </div>
                 <div class="form-hint">TCP port for the MCP protocol endpoint (<code>/mcp</code>).</div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Transport <span class="tooltip-icon" tabindex="0" data-tooltip="HTTP = streamable HTTP, recommended for browsers and remote MCP clients. SSE = legacy server-sent events. STDIO = subprocess mode (Claude Desktop without admin portal).">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-server-transport">Transport</label> <span class="tooltip-icon" tabindex="0" data-tooltip="HTTP = streamable HTTP, recommended for browsers and remote MCP clients. SSE = legacy server-sent events. STDIO = subprocess mode (Claude Desktop without admin portal).">&#x1F6C8;</span>{{ restart_mark('server', ['transport']) }}</div>
             <div>
-                <select name="transport" class="form-select" style="width:auto;">
+                <select id="set-server-transport" name="transport" class="form-select" style="width:auto;">
                     <option value="http" {% if settings.transport == 'http' %}selected{% endif %}>HTTP (Streamable HTTP — recommended)</option>
                     <option value="sse" {% if settings.transport == 'sse' %}selected{% endif %}>SSE (Server-Sent Events)</option>
                     <option value="stdio" {% if settings.transport == 'stdio' or not settings.transport %}selected{% endif %}>STDIO (subprocess mode)</option>
@@ -62,10 +81,10 @@
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Log Level <span class="tooltip-icon" tabindex="0" data-tooltip="Default 'info' is right for production. 'debug' is verbose - includes every JSON-RPC payload (great for diagnosing why a tool returns nothing). 'warning' silences successful calls, 'error' silences everything but failures.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-server-log-level">Log Level</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Default 'info' is right for production. 'debug' is verbose - includes every JSON-RPC payload (great for diagnosing why a tool returns nothing). 'warning' silences successful calls, 'error' silences everything but failures.">&#x1F6C8;</span>{{ restart_mark('server', ['log_level']) }}</div>
             <div>
                 {% set current_log_level = settings.log_level | default('info') | lower %}
-                <select name="log_level" class="form-select" style="width:auto;">
+                <select id="set-server-log-level" name="log_level" class="form-select" style="width:auto;">
                     <option value="debug" {% if current_log_level == 'debug' %}selected{% endif %}>debug</option>
                     <option value="info" {% if current_log_level == 'info' %}selected{% endif %}>info</option>
                     <option value="warning" {% if current_log_level == 'warning' %}selected{% endif %}>warning</option>
@@ -76,116 +95,125 @@
         </div>
         <div class="settings-row">
             <div class="settings-label">
-                Log File <span class="tooltip-icon" tabindex="0" data-tooltip="Path to write logs to. Empty = stderr only (systemd / docker logs catch it). Set to /var/log/zabbix-mcp/server.log for persistent on-disk logs - remember to update logrotate config separately.">&#x1F6C8;</span>
+                <label for="set-server-log-file">Log File</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Path to write logs to. Empty = stderr only (systemd / docker logs catch it). Set to /var/log/zabbix-mcp/server.log for persistent on-disk logs - remember to update logrotate config separately.">&#x1F6C8;</span>{{ restart_mark('server', ['log_file']) }}
             </div>
             <div>
-                <input type="text" name="log_file" class="form-input" value="{{ settings.log_file | default('') }}" placeholder="/var/log/zabbix-mcp/server.log">
+                <input id="set-server-log-file" autocomplete="off" spellcheck="false" type="text" name="log_file" class="form-input" value="{{ settings.log_file | default('') }}" placeholder="/var/log/zabbix-mcp/server.log…">
                 <div class="form-hint">Path to log file. Empty = stderr only. Note: changing this path also requires updating logrotate config manually.</div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Compact Output <span class="tooltip-icon" tabindex="0" data-tooltip="When ON, get-style tools return only essential fields (host_get, item_get, ...) - cuts LLM token usage by ~70% but hides advanced fields. Turn OFF if the AI needs full Zabbix object detail.">&#x1F6C8;</span></div>
+            <div class="settings-label"><span id="set-server-compact-output-label">Compact Output</span> <span class="tooltip-icon" tabindex="0" data-tooltip="When ON, get-style tools return only essential fields (host_get, item_get, ...) - cuts LLM token usage by ~70% but hides advanced fields. Turn OFF if the AI needs full Zabbix object detail.">&#x1F6C8;</span>{{ restart_mark('server', ['compact_output']) }}</div>
             <div>
                 <label class="toggle-label">
                     <span class="toggle">
-                        <input type="checkbox" name="compact_output" value="true" {% if settings.compact_output is not defined or settings.compact_output %}checked{% endif %}>
+                        <input id="set-server-compact-output" aria-labelledby="set-server-compact-output-label set-server-compact-output-text" type="checkbox" name="compact_output" value="true" {% if settings.compact_output is not defined or settings.compact_output %}checked{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
-                    Return only key fields from get methods (reduces LLM token usage)
+                    <span id="set-server-compact-output-text">Return only key fields from get methods (reduces LLM token usage)</span>
                 </label>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Response Max Chars <span class="tooltip-icon" tabindex="0" data-tooltip="Per-tool-call response size cap before truncation. 50k is fine for monitoring; 200k+ for template export workflows. Going too high means one bad query can flood the AI's context window.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-server-response-max-chars">Response Max Chars</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Per-tool-call response size cap before truncation. 50k is fine for monitoring; 200k+ for template export workflows. Going too high means one bad query can flood the AI's context window.">&#x1F6C8;</span>{{ restart_mark('server', ['response_max_chars']) }}</div>
             <div>
                 <div class="number-input-group">
-                    <button type="button" class="num-btn num-minus">&minus;</button>
-                    <input type="number" name="response_max_chars" min="5000" step="1000"
-                           value="{{ settings.response_max_chars | default(50000) }}"
-                           {% if current_user_role == 'viewer' %}disabled{% endif %}>
-                    <button type="button" class="num-btn num-plus">+</button>
+                    <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
+                    <input id="set-server-response-max-chars" type="number" name="response_max_chars" min="5000" step="1000"
+                           value="{{ settings.response_max_chars | default(50000) }}">
+                    <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                 </div>
                 <div class="form-hint">Max characters per tool response before truncation (default: 50000, min: 5000). Increase for template export workflows (e.g. 200000 for medium templates, 500000 for large built-in templates).</div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Health Check Interval <span class="tooltip-icon" tabindex="0" data-tooltip="How often the server checks every configured Zabbix server in the background: does the API answer, are the credentials still accepted, how long does it take, when does the API token expire. The result is on the Dashboard, on /health for a caller with an MCP token and on /health/ready. 0 switches the background check off; a server is then checked when somebody asks.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-server-health-check-interval">Health Check Interval</label> <span class="tooltip-icon" tabindex="0" data-tooltip="How often the server checks every configured Zabbix server in the background: does the API answer, are the credentials still accepted, how long does it take, when does the API token expire. The result is on the Dashboard, on /health for a caller with an MCP token and on /health/ready. 0 switches the background check off; a server is then checked when somebody asks.">&#x1F6C8;</span>{{ restart_mark('server', ['health_check_interval']) }}</div>
             <div>
                 <div class="number-input-group">
-                    <button type="button" class="num-btn num-minus">&minus;</button>
-                    <input type="number" name="health_check_interval" min="0" max="86400" step="10"
-                           value="{{ settings.health_check_interval | default(60) }}"
-                           {% if current_user_role == 'viewer' %}disabled{% endif %}>
-                    <button type="button" class="num-btn num-plus">+</button>
+                    <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
+                    <input id="set-server-health-check-interval" type="number" name="health_check_interval" min="0" max="86400" step="10"
+                           value="{{ settings.health_check_interval | default(60) }}">
+                    <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                 </div>
                 <div class="form-hint">Seconds between two checks of the Zabbix servers (default: 60, minimum: 10, 0 = off).</div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Health Check Timeout <span class="tooltip-icon" tabindex="0" data-tooltip="How long one health check waits for a Zabbix server before it reports it as unreachable (timeout). The checks use requests of their own, so a Zabbix that hangs does not hold up a tool call.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-server-health-check-timeout">Health Check Timeout</label> <span class="tooltip-icon" tabindex="0" data-tooltip="How long one health check waits for a Zabbix server before it reports it as unreachable (timeout). The checks use requests of their own, so a Zabbix that hangs does not hold up a tool call.">&#x1F6C8;</span>{{ restart_mark('server', ['health_check_timeout']) }}</div>
             <div>
                 <div class="number-input-group">
-                    <button type="button" class="num-btn num-minus">&minus;</button>
-                    <input type="number" name="health_check_timeout" min="1" max="120" step="1"
-                           value="{{ settings.health_check_timeout | default(10) }}"
-                           {% if current_user_role == 'viewer' %}disabled{% endif %}>
-                    <button type="button" class="num-btn num-plus">+</button>
+                    <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
+                    <input id="set-server-health-check-timeout" type="number" name="health_check_timeout" min="1" max="120" step="1"
+                           value="{{ settings.health_check_timeout | default(10) }}">
+                    <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                 </div>
                 <div class="form-hint">Seconds one check may take (default: 10).</div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Usage Statistics <span class="tooltip-icon" tabindex="0" data-tooltip="Count every tool call per MCP token (or OAuth client) and tool: how many, how many failed, how long they took, per hour. Shown on the Usage page with a trend, filters and a CSV export. Only the token's name or id is stored, never its value, and never the arguments or the answer of a call.">&#x1F6C8;</span></div>
+            <div class="settings-label"><span id="set-server-usage-stats-label">Usage Statistics</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Count every tool call per MCP token (or OAuth client) and tool: how many, how many failed, how long they took, per hour. Shown on the Usage page with a trend, filters and a CSV export. Only the token's name or id is stored, never its value, and never the arguments or the answer of a call.">&#x1F6C8;</span>{{ restart_mark('server', ['usage_stats']) }}</div>
             <div>
                 <label class="toggle-label">
                     <span class="toggle">
-                        <input type="checkbox" name="usage_stats" value="true" {% if settings.usage_stats is not defined or settings.usage_stats %}checked{% endif %}>
+                        <input id="set-server-usage-stats" aria-labelledby="set-server-usage-stats-label set-server-usage-stats-text" type="checkbox" name="usage_stats" value="true" {% if settings.usage_stats is not defined or settings.usage_stats %}checked{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
-                    Count requests per token and tool (the <a href="/usage">Usage</a> page)
+                    <span id="set-server-usage-stats-text">Count requests per token and tool (the <a href="/usage">Usage</a> page)</span>
                 </label>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Usage Retention <span class="tooltip-icon" tabindex="0" data-tooltip="How many days the hourly request counts are kept. They are written to one small file per day next to the server log (or the audit log), so they survive a restart; older files are deleted.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-server-usage-retention-days">Usage Retention</label> <span class="tooltip-icon" tabindex="0" data-tooltip="How many days the hourly request counts are kept. They are written to one small file per day next to the server log (or the audit log), so they survive a restart; older files are deleted.">&#x1F6C8;</span>{{ restart_mark('server', ['usage_retention_days']) }}</div>
             <div>
                 <div class="number-input-group">
-                    <button type="button" class="num-btn num-minus">&minus;</button>
-                    <input type="number" name="usage_retention_days" min="1" max="3650" step="1"
-                           value="{{ settings.usage_retention_days | default(30) }}"
-                           {% if current_user_role == 'viewer' %}disabled{% endif %}>
-                    <button type="button" class="num-btn num-plus">+</button>
+                    <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
+                    <input id="set-server-usage-retention-days" type="number" name="usage_retention_days" min="1" max="3650" step="1"
+                           value="{{ settings.usage_retention_days | default(30) }}">
+                    <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                 </div>
                 <div class="form-hint">Days the request statistics are kept (default: 30).</div>
             </div>
         </div>
-        <div class="settings-row">
-            <div class="settings-label">Time Zone <span class="tooltip-icon" tabindex="0" data-tooltip="Default zone for Zabbix entries without one. Used for *_local timestamps and for dates sent without a zone. IANA name such as Europe/London, or UTC, or system. Empty = the Zabbix user's zone, then the frontend default, then this host.">&#x1F6C8;</span></div>
+        <div class="settings-row" id="audit-tool-calls">
+            <div class="settings-label"><label for="set-server-audit-tool-calls">Tool Calls in the Audit Log</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Which MCP tool calls get a row in the Audit Log: who called (the MCP token or OAuth client), which tool, which Zabbix server, under whose Zabbix identity, the outcome and the duration. Never the arguments or the answer. Writes only: every call of a tool that changes something. All: reads too, one row per call.">&#x1F6C8;</span>{{ restart_mark('server', ['audit_tool_calls']) }}</div>
             <div>
-                <input type="text" name="timezone" class="form-input" value="{{ settings.timezone | default('') }}" placeholder="Europe/London" autocomplete="off" style="max-width:260px;" {% if current_user_role == 'viewer' %}disabled{% endif %}>
+                {% set audit_calls = (settings.audit_tool_calls | default('writes')) | string | lower %}
+                <select id="set-server-audit-tool-calls" name="audit_tool_calls" class="form-select" style="max-width:320px;">
+                    <option value="writes" {% if audit_calls not in ('off', 'false', 'all') %}selected{% endif %}>Writes only (default)</option>
+                    <option value="all" {% if audit_calls == 'all' %}selected{% endif %}>All calls, reads too</option>
+                    <option value="off" {% if audit_calls in ('off', 'false') %}selected{% endif %}>Off</option>
+                </select>
+                <div class="form-hint">Each audited call is one row on the <a href="/audit">Audit Log</a> page (action <code>tool_call</code>): who, which tool, which Zabbix server, under whose Zabbix identity, the outcome and the duration. The arguments and the answer are never written. <strong>All</strong> grows the log fast on a busy server; request counts per token and tool are on the <a href="/usage">Usage</a> page either way.</div>
+            </div>
+        </div>
+        <div class="settings-row">
+            <div class="settings-label"><label for="set-server-timezone">Time Zone</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Default zone for Zabbix entries without one. Used for *_local timestamps and for dates sent without a zone. IANA name such as Europe/London, or UTC, or system. Empty = the Zabbix user's zone, then the frontend default, then this host.">&#x1F6C8;</span>{{ restart_mark('server', ['timezone']) }}</div>
+            <div>
+                <input id="set-server-timezone" type="text" name="timezone" class="form-input" value="{{ settings.timezone | default('') }}" placeholder="Europe/London…" autocomplete="off" spellcheck="false" style="max-width:260px;">
                 <div class="form-hint">Default zone for Zabbix entries without one. A Zabbix entry's or token's own zone wins. Empty = the Zabbix user's zone, then the frontend default, then this host.</div>
             </div>
         </div>
         <div class="settings-row" id="public-url">
-            <div class="settings-label">Public URL <span class="tooltip-icon" tabindex="0" data-tooltip="External URL clients use to reach this server. Required when bind host is 0.0.0.0 - OAuth discovery hands this out, so it must be reachable from the AI client's machine.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-server-public-url">Public URL</label> <span class="tooltip-icon" tabindex="0" data-tooltip="External URL clients use to reach this server. Required when bind host is 0.0.0.0 - OAuth discovery hands this out, so it must be reachable from the AI client's machine.">&#x1F6C8;</span>{{ restart_mark('server', ['public_url']) }}</div>
             <div>
-                <input type="text" name="public_url" class="form-input" value="{{ settings.public_url | default('') }}" placeholder="https://mcp.example.com:8080" {% if current_user_role == 'viewer' %}disabled{% endif %}>
+                <input id="set-server-public-url" autocomplete="off" spellcheck="false" inputmode="url" type="text" name="public_url" class="form-input" value="{{ settings.public_url | default('') }}" placeholder="https://mcp.example.com:8080…">
                 <div class="form-hint">
                     External URL clients use to reach this MCP server. <strong>Required</strong> when host is <code>0.0.0.0</code> and the server is exposed via a public DNS name or reverse proxy. Used in OAuth discovery (advertised to MCP clients during auth) and as the base URL in the Client MCP Wizard. Leave empty to auto-derive from <code>{scheme}://{host}:{port}</code>. No trailing path - the <code>/mcp</code> or <code>/sse</code> suffix is appended automatically. Must be <code>https://</code> when TLS is enabled.
                 </div>
             </div>
         </div>
-        {% if current_user_role != 'viewer' %}
+        {% if current_user_role == 'admin' %}
         <div style="margin-top:16px;">
             <button type="submit" class="btn btn-primary btn-sm">Save MCP Server Settings</button>
         </div>
         {% endif %}
+        </fieldset>
     </form>
 </div>
 
 <!-- Section 2: TLS & Access -->
 <div class="settings-section">
-    <h2 class="settings-section-title">&#x1F512; TLS &amp; Network Security</h2>
+    <h2 class="settings-section-title"><span aria-hidden="true">&#x1F512;</span> TLS &amp; Network Security</h2>
     <div class="form-hint apply-hint" style="margin-bottom:12px;"></div>
     {% set tls_active = settings.tls_cert_file and settings.tls_key_file %}
     <div style="margin-bottom:16px;">
@@ -198,18 +226,23 @@
         {% endif %}
     </div>
     <form method="post" action="/settings/tls_access">
+        {# The handler takes this section from an administrator only (SECTION_CONFIG
+           min_role): for anybody else the fields are switched off as a whole,
+           so nothing looks editable and nothing is lost on a refused save. #}
+        {% if not (current_user_role == 'admin') %}<div class="form-hint" role="note" style="margin-bottom:8px;">Read only: only an administrator can change these settings.</div>{% endif %}
+        <fieldset class="plain-fieldset"{% if not (current_user_role == 'admin') %} disabled{% endif %}>
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="_cfg_mtime" value="{{ config_mtime | default('') }}">
         <div class="settings-row">
             <div class="settings-label">
-                TLS Certificate <span class="tooltip-icon" tabindex="0" data-tooltip="PEM-formatted certificate file. Setting BOTH cert and key turns on HTTPS for MCP and admin portal. Use a publicly-trusted CA (Let's Encrypt) for remote MCP clients.">&#x1F6C8;</span>
+                <label for="set-tls-access-tls-cert-file">TLS Certificate</label> <span class="tooltip-icon" tabindex="0" data-tooltip="PEM-formatted certificate file. Setting BOTH cert and key turns on HTTPS for MCP and admin portal. Use a publicly-trusted CA (Let's Encrypt) for remote MCP clients.">&#x1F6C8;</span>{{ restart_mark('tls_access', ['tls_cert_file', 'file']) }}
             </div>
             <div>
                 <div style="display:flex; gap:8px; align-items:center;">
-                    <input type="text" name="tls_cert_file" class="form-input" value="{{ settings.tls_cert_file | default('') }}" placeholder="/etc/ssl/certs/mcp.crt">
+                    <input id="set-tls-access-tls-cert-file" autocomplete="off" spellcheck="false" type="text" name="tls_cert_file" class="form-input" value="{{ settings.tls_cert_file | default('') }}" placeholder="/etc/ssl/certs/mcp.crt…">
                     {% if current_user_role == 'admin' %}
                     <label class="btn btn-ghost btn-sm" style="cursor:pointer;" tabindex="0" role="button" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.querySelector('input[type=file]').click();}">
-                        &#x1F4C1; Upload
+                        <span aria-hidden="true">&#x1F4C1;</span> Upload
                         <input type="file" name="file" accept=".pem,.crt,.cert" style="display:none;" form="upload-tls-cert-form" onchange="document.getElementById('upload-tls-cert-form').submit()">
                     </label>
                     {% endif %}
@@ -219,14 +252,14 @@
         </div>
         <div class="settings-row">
             <div class="settings-label">
-                TLS Key <span class="tooltip-icon" tabindex="0" data-tooltip="PEM-formatted private key matching the certificate. Stored with 0600 permissions. Both cert and key must be set to enable HTTPS.">&#x1F6C8;</span>
+                <label for="set-tls-access-tls-key-file">TLS Key</label> <span class="tooltip-icon" tabindex="0" data-tooltip="PEM-formatted private key matching the certificate. Stored with 0600 permissions. Both cert and key must be set to enable HTTPS.">&#x1F6C8;</span>{{ restart_mark('tls_access', ['tls_key_file', 'file']) }}
             </div>
             <div>
                 <div style="display:flex; gap:8px; align-items:center;">
-                    <input type="text" name="tls_key_file" class="form-input" value="{{ settings.tls_key_file | default('') }}" placeholder="/etc/ssl/private/mcp.key">
+                    <input id="set-tls-access-tls-key-file" autocomplete="off" spellcheck="false" type="text" name="tls_key_file" class="form-input" value="{{ settings.tls_key_file | default('') }}" placeholder="/etc/ssl/private/mcp.key…">
                     {% if current_user_role == 'admin' %}
                     <label class="btn btn-ghost btn-sm" style="cursor:pointer;" tabindex="0" role="button" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.querySelector('input[type=file]').click();}">
-                        &#x1F4C1; Upload
+                        <span aria-hidden="true">&#x1F4C1;</span> Upload
                         <input type="file" name="file" accept=".pem,.key" style="display:none;" form="upload-tls-key-form" onchange="document.getElementById('upload-tls-key-form').submit()">
                     </label>
                     {% endif %}
@@ -235,213 +268,243 @@
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">CORS Origins <span class="tooltip-icon" tabindex="0" data-tooltip="Browser cross-origin allowlist. Add the AI client's web origin (e.g. https://claude.ai) so it can hit /mcp from a browser. Empty = CORS strict.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-tls-access-cors-origins">CORS Origins</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Browser cross-origin allowlist. Add the AI client's web origin (e.g. https://claude.ai) so it can hit /mcp from a browser. Empty = CORS strict.">&#x1F6C8;</span>{{ restart_mark('tls_access', ['cors_origins']) }}</div>
             <div>
-                <textarea name="cors_origins" class="form-input" rows="2" placeholder="https://example.com, https://app.example.com">{{ settings.cors_origins | join(', ') if settings.cors_origins else '' }}</textarea>
+                <textarea id="set-tls-access-cors-origins" autocomplete="off" spellcheck="false" name="cors_origins" class="form-input" rows="2" placeholder="https://example.com, https://app.example.com…">{{ settings.cors_origins | join(', ') if settings.cors_origins else '' }}</textarea>
                 <div class="form-hint">Comma-separated list of allowed CORS origins. Empty = CORS disabled.</div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">IP Allowlist <span class="tooltip-icon" tabindex="0" data-tooltip="Server-wide IP/CIDR allowlist. Applies BEFORE per-token IP restriction - this is the floor, individual tokens can only narrow it further. Empty = any IP allowed (use with care).">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-tls-access-allowed-hosts">IP Allowlist</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Server-wide IP/CIDR allowlist. Applies BEFORE per-token IP restriction - this is the floor, individual tokens can only narrow it further. Empty = any IP allowed (use with care).">&#x1F6C8;</span>{{ restart_mark('tls_access', ['allowed_hosts']) }}</div>
             <div>
-                <textarea name="allowed_hosts" class="form-input" rows="2" placeholder="192.168.1.0/24, 10.0.0.1, 2001:db8::/32">{{ settings.allowed_hosts | join(', ') if settings.allowed_hosts else '' }}</textarea>
+                <textarea id="set-tls-access-allowed-hosts" autocomplete="off" spellcheck="false" name="allowed_hosts" class="form-input" rows="2" placeholder="192.168.1.0/24, 10.0.0.1, 2001:db8::/32…">{{ settings.allowed_hosts | join(', ') if settings.allowed_hosts else '' }}</textarea>
                 <div class="form-hint">Comma-separated IP/CIDR ranges. Empty = allow all.</div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Origin Allowlist <span class="tooltip-icon" tabindex="0" data-tooltip="MCP 2025-11-25 DNS-rebinding protection. Allowed Origin header values - bad Origin returns HTTP 403. The host derived from Public URL above is added automatically; this list adds extras (e.g. an internal admin dashboard at a different URL). Wildcard ports work as 'https://example.com:*'. Whole protection layer is OFF when Public URL and this list are both empty (BC). The IP Allowlist does not affect it.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-tls-access-allowed-origins">Origin Allowlist</label> <span class="tooltip-icon" tabindex="0" data-tooltip="MCP 2025-11-25 DNS-rebinding protection. Allowed Origin header values - bad Origin returns HTTP 403. The host derived from Public URL above is added automatically; this list adds extras (e.g. an internal admin dashboard at a different URL). Wildcard ports work as 'https://example.com:*'. Whole protection layer is OFF when Public URL and this list are both empty (BC). The IP Allowlist does not affect it.">&#x1F6C8;</span>{{ restart_mark('tls_access', ['allowed_origins']) }}</div>
             <div>
-                <textarea name="allowed_origins" class="form-input" rows="2" placeholder="https://app.example.com, https://office.example.com:*">{{ settings.allowed_origins | join(', ') if settings.allowed_origins else '' }}</textarea>
+                <textarea id="set-tls-access-allowed-origins" autocomplete="off" spellcheck="false" name="allowed_origins" class="form-input" rows="2" placeholder="https://app.example.com, https://office.example.com:*…">{{ settings.allowed_origins | join(', ') if settings.allowed_origins else '' }}</textarea>
                 <div class="form-hint">Extra origins for DNS-rebinding protection. Public URL above is auto-added. Empty here + Public URL set = protection on with auto-derived list.</div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Additional addresses <span class="tooltip-icon" tabindex="0" data-tooltip="Further addresses clients may use to reach this server, next to the Public URL: host or host:port as it stands in their URL, for example 10.1.2.3:8080 for clients inside the network or zabbix-mcp for another container. A name without a port is accepted on any port. With a Public URL set, a request addressed to anything else is refused (HTTP 421); the Dashboard shows such refusals under Client access.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-tls-access-additional-hosts">Additional addresses</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Further addresses clients may use to reach this server, next to the Public URL: host or host:port as it stands in their URL, for example 10.1.2.3:8080 for clients inside the network or zabbix-mcp for another container. A name without a port is accepted on any port. With a Public URL set, a request addressed to anything else is refused (HTTP 421); the Dashboard shows such refusals under Client access.">&#x1F6C8;</span>{{ restart_mark('tls_access', ['additional_hosts']) }}</div>
             <div>
-                <textarea name="additional_hosts" class="form-input" rows="2" placeholder="10.1.2.3:8080, zabbix-mcp">{{ settings.additional_hosts | join(', ') if settings.additional_hosts else '' }}</textarea>
+                <textarea id="set-tls-access-additional-hosts" autocomplete="off" spellcheck="false" name="additional_hosts" class="form-input" rows="2" placeholder="10.1.2.3:8080, zabbix-mcp…">{{ settings.additional_hosts | join(', ') if settings.additional_hosts else '' }}</textarea>
                 <div class="form-hint">Addresses besides the Public URL that clients connect to (host or host:port). Empty = only the Public URL and localhost.</div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Import Directories <span class="tooltip-icon" tabindex="0" data-tooltip="Filesystem paths AI tools can read for `source_file` parameter on configuration_import. Empty = file imports disabled. Anything inside is fair game; pick narrow paths.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-tls-access-allowed-import-dirs">Import Directories</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Filesystem paths AI tools can read for `source_file` parameter on configuration_import. Empty = file imports disabled. Anything inside is fair game; pick narrow paths.">&#x1F6C8;</span>{{ restart_mark('tls_access', ['allowed_import_dirs']) }}</div>
             <div>
-                <textarea name="allowed_import_dirs" class="form-input" rows="2" placeholder="/opt/zabbix/import, /tmp/imports">{{ settings.allowed_import_dirs | join(', ') if settings.allowed_import_dirs else '' }}</textarea>
+                <textarea id="set-tls-access-allowed-import-dirs" autocomplete="off" spellcheck="false" name="allowed_import_dirs" class="form-input" rows="2" placeholder="/opt/zabbix/import, /tmp/imports…">{{ settings.allowed_import_dirs | join(', ') if settings.allowed_import_dirs else '' }}</textarea>
                 <div class="form-hint">Directories allowed for <code>source_file</code> imports. Empty = disabled.</div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Require Authentication <span class="tooltip-icon" tabindex="0" data-tooltip="Refuse to start when the server listens on an address other than 127.0.0.1 and no client authentication is set up (no token, no auth_token, no OAuth). OFF only warns at start, as before. Restart required.">&#x1F6C8;</span></div>
+            <div class="settings-label"><span id="set-tls-access-require-auth-label">Require Authentication</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Refuse to start when the server listens on an address other than 127.0.0.1 and no client authentication is set up (no token, no auth_token, no OAuth). OFF only warns at start, as before. Restart required.">&#x1F6C8;</span>{{ restart_mark('tls_access', ['require_auth']) }}</div>
             <div>
                 <label class="toggle-label">
                     <span class="toggle">
-                        <input type="checkbox" name="require_auth" value="true" {% if settings.require_auth %}checked{% endif %}>
+                        <input id="set-tls-access-require-auth" aria-labelledby="set-tls-access-require-auth-label set-tls-access-require-auth-text" type="checkbox" name="require_auth" value="true" {% if settings.require_auth %}checked{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
-                    Do not start unauthenticated on a network address
+                    <span id="set-tls-access-require-auth-text">Do not start unauthenticated on a network address</span>
                 </label>
             </div>
         </div>
+        <div class="settings-row" id="caller-token">
+            <div class="settings-label"><span id="set-tls-access-allow-user-token-label">Caller's Zabbix token</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Whether an MCP client may bring its own Zabbix API token (header X-Zabbix-Token), so that its calls run in Zabbix as that user instead of the shared API token. OFF (default): no Zabbix server takes one and it cannot be switched on for a server. ON: each Zabbix server decides for itself under Zabbix Servers - Edit - Caller's Zabbix token. The MCP token's own limits (scopes, read-only, allowed servers, rate limit) apply first either way.">&#x1F6C8;</span>{{ restart_mark('tls_access', ['allow_user_token']) }}</div>
+            <div>
+                <label class="toggle-label">
+                    <span class="toggle">
+                        <input id="set-tls-access-allow-user-token" aria-labelledby="set-tls-access-allow-user-token-label set-tls-access-allow-user-token-text" type="checkbox" name="allow_user_token" value="true" {% if settings.allow_user_token %}checked{% endif %}>
+                        <span class="toggle-slider"></span>
+                    </span>
+                    <span id="set-tls-access-allow-user-token-text">Let Zabbix servers take the caller's own Zabbix API token</span>
+                </label>
+                <div class="form-hint">Off by default. Switching it on changes nothing by itself: it only makes the choice available for each server under <a href="/servers">Zabbix Servers</a> - Edit - Caller's Zabbix token (Off / Allowed / Required). Switching it off stops it everywhere at once: a server left on Allowed behaves as Off, a server left on Required refuses its tool calls.</div>
+            </div>
+        </div>
         <div class="settings-row">
-            <div class="settings-label">Rate Limit <span class="tooltip-icon" tabindex="0" data-tooltip="Per-token request budget per minute. 300 covers a typical AI client's monitoring queries; lower it to throttle a runaway agent. 0 = unlimited (not recommended on shared hardware).">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-tls-access-rate-limit">Rate Limit</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Per-token request budget per minute. 300 covers a typical AI client's monitoring queries; lower it to throttle a runaway agent. 0 = unlimited (not recommended on shared hardware).">&#x1F6C8;</span>{{ restart_mark('tls_access', ['rate_limit']) }}</div>
             <div>
                 <div style="display:flex; align-items:center; gap:8px;">
                     <div class="number-input-group">
-                        <button type="button" class="num-btn num-minus">&minus;</button>
-                        <input type="number" name="rate_limit" value="{{ settings.rate_limit | default(300) }}" min="0">
-                        <button type="button" class="num-btn num-plus">+</button>
+                        <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
+                        <input id="set-tls-access-rate-limit" type="number" name="rate_limit" value="{{ settings.rate_limit | default(300) }}" min="0">
+                        <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                     </div>
                     <span class="text-muted">requests/min per token</span>
                 </div>
                 <div class="form-hint">0 = unlimited.</div>
             </div>
         </div>
-        {% if current_user_role != 'viewer' %}
+        {% if current_user_role == 'admin' %}
         <div style="margin-top:16px;">
             <button type="submit" class="btn btn-primary btn-sm">Save TLS &amp; Security Settings</button>
         </div>
         {% endif %}
+        </fieldset>
     </form>
 </div>
 
 <!-- Section 3: Tool Exposure -->
 <div class="settings-section">
-    <h2 class="settings-section-title">&#x1F527; Tool Exposure</h2>
+    <h2 class="settings-section-title"><span aria-hidden="true">&#x1F527;</span> Tool Exposure</h2>
     <div class="form-hint apply-hint" style="margin-bottom:12px;"></div>
     <form method="post" action="/settings/tools">
+        {# The handler takes this section from an administrator only (SECTION_CONFIG
+           min_role): for anybody else the fields are switched off as a whole,
+           so nothing looks editable and nothing is lost on a refused save. #}
+        {% if not (current_user_role == 'admin') %}<div class="form-hint" role="note" style="margin-bottom:8px;">Read only: only an administrator can change these settings.</div>{% endif %}
+        <fieldset class="plain-fieldset"{% if not (current_user_role == 'admin') %} disabled{% endif %}>
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="_cfg_mtime" value="{{ config_mtime | default('') }}">
         <input type="hidden" name="disabled_tools" id="disabled-tools-input" value="{{ settings.disabled_tools | join(',') if settings.disabled_tools else '' }}">
 
         <div class="settings-row">
-            <div class="settings-label">Tool Allowlist <span class="tooltip-icon" tabindex="0" data-tooltip="Comma-separated tool group names. Empty registers all ~255 tools (default). Pick a subset (e.g. 'monitoring, alerts') to slim the AI's tool list and the Zabbix attack surface.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-tools-tools">Tool Allowlist</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Comma-separated tool group names. Empty registers all ~255 tools (default). Pick a subset (e.g. 'monitoring, alerts') to slim the AI's tool list and the Zabbix attack surface.">&#x1F6C8;</span>{{ restart_mark('tools', ['tools']) }}</div>
             <div>
-                <input type="text" name="tools" class="form-input" value="{{ settings.tools | join(', ') if settings.tools else '' }}" placeholder="Leave empty = all tools registered">
+                <input id="set-tools-tools" autocomplete="off" spellcheck="false" type="text" name="tools" class="form-input" value="{{ settings.tools | join(', ') if settings.tools else '' }}" placeholder="Leave empty = all tools registered…">
                 <div class="form-hint">Comma-separated list of tool groups or prefixes to register. Empty = all ~255 tools. Groups: <code>monitoring, data_collection, alerts, users, administration, extensions</code>. The <code>extensions</code> group covers graph_render, report_generate, anomaly_detect, capacity_forecast, action_prepare / action_confirm, health_check, zabbix_raw_api_call.</div>
             </div>
         </div>
 
         <div class="settings-row">
-            <div class="settings-label">Register Write Tools <span class="tooltip-icon" tabindex="0" data-tooltip="When OFF, no *_create / *_update / *_delete / mass tool, action_prepare / action_confirm or zabbix_raw_api_call is registered at all: the catalog shrinks by about two thirds and stays under a client's tool limit. Independent of this switch, a caller whose reachable servers are all read-only never gets the write tools listed. Restart required.">&#x1F6C8;</span></div>
+            <div class="settings-label"><span id="set-tools-register-write-tools-label">Register Write Tools</span> <span class="tooltip-icon" tabindex="0" data-tooltip="When OFF, no *_create / *_update / *_delete / mass tool, action_prepare / action_confirm or zabbix_raw_api_call is registered at all: the catalog shrinks by about two thirds and stays under a client's tool limit. Independent of this switch, a caller whose reachable servers are all read-only never gets the write tools listed. Restart required.">&#x1F6C8;</span>{{ restart_mark('tools', ['register_write_tools']) }}</div>
             <div>
                 <label class="toggle-label">
                     <span class="toggle">
-                        <input type="checkbox" name="register_write_tools" value="true" {% if settings.register_write_tools is not defined or settings.register_write_tools %}checked{% endif %}>
+                        <input id="set-tools-register-write-tools" aria-labelledby="set-tools-register-write-tools-label set-tools-register-write-tools-text" type="checkbox" name="register_write_tools" value="true" {% if settings.register_write_tools is not defined or settings.register_write_tools %}checked{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
-                    Register the write tools (default ON; OFF leaves them out of the catalog entirely)
+                    <span id="set-tools-register-write-tools-text">Register the write tools (default ON; OFF leaves them out of the catalog entirely)</span>
                 </label>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Strip Write Params <span class="tooltip-icon" tabindex="0" data-tooltip="Before every create / update call, drop the keys the get tool returns but Zabbix refuses on write (read-only properties, nested row ids, selectXxx sub-objects), as measured per Zabbix release. OFF sends the measured keys as they are; the hand-written rules (action operation ids, script and maintenance period fields by type, host select echoes) apply either way. Restart required.">&#x1F6C8;</span></div>
+            <div class="settings-label"><span id="set-tools-strip-write-params-label">Strip Write Params</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Before every create / update call, drop the keys the get tool returns but Zabbix refuses on write (read-only properties, nested row ids, selectXxx sub-objects), as measured per Zabbix release. OFF sends the measured keys as they are; the hand-written rules (action operation ids, script and maintenance period fields by type, host select echoes) apply either way. Restart required.">&#x1F6C8;</span>{{ restart_mark('tools', ['strip_write_params']) }}</div>
             <div>
                 <label class="toggle-label">
                     <span class="toggle">
-                        <input type="checkbox" name="strip_write_params" value="true" {% if settings.strip_write_params is not defined or settings.strip_write_params %}checked{% endif %}>
+                        <input id="set-tools-strip-write-params" aria-labelledby="set-tools-strip-write-params-label set-tools-strip-write-params-text" type="checkbox" name="strip_write_params" value="true" {% if settings.strip_write_params is not defined or settings.strip_write_params %}checked{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
-                    An object copied from a get tool can be sent back through its update tool as is
+                    <span id="set-tools-strip-write-params-text">An object copied from a get tool can be sent back through its update tool as is</span>
                 </label>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Validate Get Params <span class="tooltip-icon" tabindex="0" data-tooltip="Refuse, before the call, a sort field the method cannot sort by, a filter on a text property, an unknown selectXxx or output property, or a parameter from a newer Zabbix release than the server runs, with the allowed values in the message. OFF lets Zabbix answer (it rejects some and silently ignores the rest). Restart required.">&#x1F6C8;</span></div>
+            <div class="settings-label"><span id="set-tools-validate-get-params-label">Validate Get Params</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Refuse, before the call, a sort field the method cannot sort by, a filter on a text property, an unknown selectXxx or output property, or a parameter from a newer Zabbix release than the server runs, with the allowed values in the message. OFF lets Zabbix answer (it rejects some and silently ignores the rest). Restart required.">&#x1F6C8;</span>{{ restart_mark('tools', ['validate_get_params']) }}</div>
             <div>
                 <label class="toggle-label">
                     <span class="toggle">
-                        <input type="checkbox" name="validate_get_params" value="true" {% if settings.validate_get_params is not defined or settings.validate_get_params %}checked{% endif %}>
+                        <input id="set-tools-validate-get-params" aria-labelledby="set-tools-validate-get-params-label set-tools-validate-get-params-text" type="checkbox" name="validate_get_params" value="true" {% if settings.validate_get_params is not defined or settings.validate_get_params %}checked{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
-                    Check get-tool parameters against the per-release contract before the call
+                    <span id="set-tools-validate-get-params-text">Check get-tool parameters against the per-release contract before the call</span>
                 </label>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Schema Constraints <span class="tooltip-icon" tabindex="0" data-tooltip="State the get contracts in the JSON Schema of tools/list as well as in the descriptions: sortfield and sortorder as enums, output as extend / count or a list of the object's properties, filter / search / extra_params limited to the keys the method takes. For clients that drive a structured-output decoder or a JSON Schema validator from the tool schemas. OFF keeps plain string / object types. Restart required.">&#x1F6C8;</span></div>
+            <div class="settings-label"><span id="set-tools-schema-constraints-label">Schema Constraints</span> <span class="tooltip-icon" tabindex="0" data-tooltip="State the get contracts in the JSON Schema of tools/list as well as in the descriptions: sortfield and sortorder as enums, output as extend / count or a list of the object's properties, filter / search / extra_params limited to the keys the method takes. For clients that drive a structured-output decoder or a JSON Schema validator from the tool schemas. OFF keeps plain string / object types. Restart required.">&#x1F6C8;</span>{{ restart_mark('tools', ['schema_constraints']) }}</div>
             <div>
                 <label class="toggle-label">
                     <span class="toggle">
-                        <input type="checkbox" name="schema_constraints" value="true" {% if settings.schema_constraints is not defined or settings.schema_constraints %}checked{% endif %}>
+                        <input id="set-tools-schema-constraints" aria-labelledby="set-tools-schema-constraints-label set-tools-schema-constraints-text" type="checkbox" name="schema_constraints" value="true" {% if settings.schema_constraints is not defined or settings.schema_constraints %}checked{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
-                    Allowed values of the get parameters are part of the tool schemas
+                    <span id="set-tools-schema-constraints-text">Allowed values of the get parameters are part of the tool schemas</span>
                 </label>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Reject Unknown Arguments <span class="tooltip-icon" tabindex="0" data-tooltip="Refuse a tool call that carries an argument the tool does not have, and say where the value belongs (the closest parameter, extra_params, filter or params). OFF drops such an argument and runs the rest of the call, as before 1.42: a misspelt filter then returns every row. Turn it off only for a client that adds keys of its own to every call. Restart required.">&#x1F6C8;</span></div>
+            <div class="settings-label"><span id="set-tools-reject-unknown-arguments-label">Reject Unknown Arguments</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Refuse a tool call that carries an argument the tool does not have, and say where the value belongs (the closest parameter, extra_params, filter or params). OFF drops such an argument and runs the rest of the call, as before 1.42: a misspelt filter then returns every row. Turn it off only for a client that adds keys of its own to every call. Restart required.">&#x1F6C8;</span>{{ restart_mark('tools', ['reject_unknown_arguments']) }}</div>
             <div>
                 <label class="toggle-label">
                     <span class="toggle">
-                        <input type="checkbox" name="reject_unknown_arguments" value="true" {% if settings.reject_unknown_arguments is not defined or settings.reject_unknown_arguments %}checked{% endif %}>
+                        <input id="set-tools-reject-unknown-arguments" aria-labelledby="set-tools-reject-unknown-arguments-label set-tools-reject-unknown-arguments-text" type="checkbox" name="reject_unknown_arguments" value="true" {% if settings.reject_unknown_arguments is not defined or settings.reject_unknown_arguments %}checked{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
-                    A call with an argument the tool does not have is refused, not run without it
+                    <span id="set-tools-reject-unknown-arguments-text">A call with an argument the tool does not have is refused, not run without it</span>
                 </label>
             </div>
         </div>
 
         <div class="form-hint" style="margin-bottom:12px; margin-top:16px;">
-            &#x26A0;&#xFE0F; Disabled tools are hidden from <strong>all</strong> MCP tokens globally. Drag bubbles between Allowed and Disabled, or click to toggle.
+            <span aria-hidden="true">&#x26A0;&#xFE0F;</span> Disabled tools are hidden from <strong>all</strong> MCP tokens globally. Drag bubbles between Allowed and Disabled, or click to toggle.
         </div>
 
-        <input type="text" class="form-input" placeholder="Search tools and groups..."
+        </fieldset>
+        {# Reading and searching the list is for every role; only changing
+           it is not. So the search field sits between two fieldsets. #}
+        <input type="text" class="form-input" placeholder="Search tools and groups…" aria-label="Search tools and groups" autocomplete="off" spellcheck="false"
+               onkeydown="if (event.key === 'Enter') event.preventDefault();"
                oninput="filterToolBubbles(this.value)" style="margin-bottom:16px;" id="tool-search">
+        <fieldset class="plain-fieldset"{% if not (current_user_role == 'admin') %} disabled{% endif %}>
 
         <div class="tool-zones">
             <div class="tool-zone tool-zone-allowed" id="zone-allowed"
                  ondragover="event.preventDefault(); this.classList.add('drag-over')"
                  ondragleave="this.classList.remove('drag-over')"
                  ondrop="dropTool(event, 'allowed'); this.classList.remove('drag-over')">
-                <div class="tool-zone-header">&#x2705; Allowed</div>
+                <div class="tool-zone-header"><span aria-hidden="true">&#x2705;</span> Allowed</div>
                 <div class="tool-zone-bubbles" id="allowed-bubbles"></div>
             </div>
             <div class="tool-zone tool-zone-disabled" id="zone-disabled"
                  ondragover="event.preventDefault(); this.classList.add('drag-over')"
                  ondragleave="this.classList.remove('drag-over')"
                  ondrop="dropTool(event, 'disabled'); this.classList.remove('drag-over')">
-                <div class="tool-zone-header">&#x274C; Disabled</div>
+                <div class="tool-zone-header"><span aria-hidden="true">&#x274C;</span> Disabled</div>
                 <div class="tool-zone-bubbles" id="disabled-bubbles"></div>
             </div>
         </div>
 
-        {% if current_user_role != 'viewer' %}
+        {% if current_user_role == 'admin' %}
         <div style="margin-top:16px;">
             <button type="submit" class="btn btn-primary btn-sm">Save Tool Settings</button>
         </div>
         {% endif %}
+        </fieldset>
     </form>
 </div>
 
 <!-- Section 4: Reporting -->
 <div class="settings-section">
-    <h2 class="settings-section-title">&#x1F4CA; PDF Reports &amp; Branding</h2>
+    <h2 class="settings-section-title"><span aria-hidden="true">&#x1F4CA;</span> PDF Reports &amp; Branding</h2>
     <div class="form-hint apply-hint" style="margin-bottom:12px;"></div>
     <form method="post" action="/settings/reporting">
+        {# The handler takes this section from an administrator or an operator only (SECTION_CONFIG
+           min_role): for anybody else the fields are switched off as a whole,
+           so nothing looks editable and nothing is lost on a refused save. #}
+        {% if not (current_user_role in ('admin', 'operator')) %}<div class="form-hint" role="note" style="margin-bottom:8px;">Read only: only an administrator or an operator can change these settings.</div>{% endif %}
+        <fieldset class="plain-fieldset"{% if not (current_user_role in ('admin', 'operator')) %} disabled{% endif %}>
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="_cfg_mtime" value="{{ config_mtime | default('') }}">
         <div class="settings-row">
-            <div class="settings-label">Company Name <span class="tooltip-icon" tabindex="0" data-tooltip="Displayed in PDF report headers (e.g. 'initMAX / Availability Report'). Visible to anyone the report is shared with.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-reporting-report-company">Company Name</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Displayed in PDF report headers (e.g. 'initMAX / Availability Report'). Visible to anyone the report is shared with.">&#x1F6C8;</span>{{ restart_mark('reporting', ['report_company']) }}</div>
             <div>
-                <input type="text" name="report_company" class="form-input" value="{{ settings.report_company | default('') }}" placeholder="initMAX s.r.o.">
-                <div class="form-hint">Displayed in report headers (e.g. "Company / Availability Report").</div>
+                <input id="set-reporting-report-company" autocomplete="off" type="text" name="report_company" class="form-input" value="{{ settings.report_company | default('') }}" placeholder="initMAX s.r.o.…">
+                <div class="form-hint">Displayed in report headers (e.g. &ldquo;Company / Availability Report&rdquo;).</div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Report Subtitle <span class="tooltip-icon" tabindex="0" data-tooltip="Optional second line under the company name in PDF report headers. Leave blank if you only want the company name.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-reporting-report-subtitle">Report Subtitle</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Optional second line under the company name in PDF report headers. Leave blank if you only want the company name.">&#x1F6C8;</span>{{ restart_mark('reporting', ['report_subtitle']) }}</div>
             <div>
-                <input type="text" name="report_subtitle" class="form-input" value="{{ settings.report_subtitle | default('IT Monitoring Service') }}">
+                <input id="set-reporting-report-subtitle" autocomplete="off" type="text" name="report_subtitle" class="form-input" value="{{ settings.report_subtitle | default('IT Monitoring Service') }}">
                 <div class="form-hint">Shown below the company logo in reports.</div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Report Logo <span class="tooltip-icon" tabindex="0" data-tooltip="PNG / JPG / SVG drawn in the top-left of every PDF report. Max 5 MB. SVG renders sharpest at any size; PNG should be 2x retina (~600 px wide).">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-reporting-report-logo">Report Logo</label> <span class="tooltip-icon" tabindex="0" data-tooltip="PNG / JPG / SVG drawn in the top-left of every PDF report. Max 5 MB. SVG renders sharpest at any size; PNG should be 2x retina (~600 px wide).">&#x1F6C8;</span>{{ restart_mark('reporting', ['report_logo', 'file']) }}</div>
             <div>
                 <div style="display:flex; gap:8px; align-items:center;">
-                    <input type="text" name="report_logo" class="form-input" value="{{ settings.report_logo | default('') }}" placeholder="/etc/zabbix-mcp/logo.png" readonly>
+                    <input id="set-reporting-report-logo" autocomplete="off" spellcheck="false" type="text" name="report_logo" class="form-input" value="{{ settings.report_logo | default('') }}" placeholder="/etc/zabbix-mcp/logo.png…" readonly>
                     {% if current_user_role != 'viewer' %}
                     <label class="btn btn-ghost btn-sm" style="cursor:pointer;" tabindex="0" role="button" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.querySelector('input[type=file]').click();}">
-                        &#x1F4C1; Upload
+                        <span aria-hidden="true">&#x1F4C1;</span> Upload
                         <input type="file" name="file" accept=".png,.jpg,.jpeg,.svg" style="display:none;" form="upload-logo-form" onchange="document.getElementById('upload-logo-form').submit()">
                     </label>
                     {% endif %}
@@ -459,12 +522,13 @@
             <button type="submit" class="btn btn-primary btn-sm">Save Reporting Settings</button>
         </div>
         {% endif %}
+        </fieldset>
     </form>
 </div>
 
 <!-- Section 4b: Report Delivery (issue #68) -->
 <div class="settings-section">
-    <h2 class="settings-section-title">&#x1F4E4; Report Delivery</h2>
+    <h2 class="settings-section-title"><span aria-hidden="true">&#x1F4E4;</span> Report Delivery</h2>
     <div class="form-hint apply-hint" style="margin-bottom:12px;"></div>
     <div class="form-hint" style="margin-bottom:16px;">
         By default <code>report_generate</code> returns the PDF inline, which can exceed an AI client's
@@ -474,12 +538,17 @@
     </div>
 
     <form method="post" action="/settings/report_delivery">
+        {# The handler takes this section from an administrator only (SECTION_CONFIG
+           min_role): for anybody else the fields are switched off as a whole,
+           so nothing looks editable and nothing is lost on a refused save. #}
+        {% if not (current_user_role == 'admin') %}<div class="form-hint" role="note" style="margin-bottom:8px;">Read only: only an administrator can change these settings.</div>{% endif %}
+        <fieldset class="plain-fieldset"{% if not (current_user_role == 'admin') %} disabled{% endif %}>
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="_cfg_mtime" value="{{ config_mtime | default('') }}">
         <div class="settings-row">
-            <div class="settings-label">Save to directory <span class="tooltip-icon" tabindex="0" data-tooltip="Absolute path the server may write generated PDFs into. Must exist and be writable by the service user. The filename is generated server-side (report type + host group + timestamp) and the resolved path is asserted to stay inside this directory, so a tool call can never write elsewhere. Leave empty to refuse save_to_file requests.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-report-delivery-output-dir">Save to directory</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Absolute path the server may write generated PDFs into. Must exist and be writable by the service user. The filename is generated server-side (report type + host group + timestamp) and the resolved path is asserted to stay inside this directory, so a tool call can never write elsewhere. Leave empty to refuse save_to_file requests.">&#x1F6C8;</span>{{ restart_mark('report_delivery', ['output_dir']) }}</div>
             <div>
-                <input type="text" name="output_dir" class="form-input" value="{{ settings.report_output_dir | default('') }}" placeholder="/var/lib/zabbix-mcp/reports">
+                <input id="set-report-delivery-output-dir" autocomplete="off" spellcheck="false" type="text" name="output_dir" class="form-input" value="{{ settings.report_output_dir | default('') }}" placeholder="/var/lib/zabbix-mcp/reports…">
                 <div class="form-hint">
                     Enables <code>save_to_file: true</code>. <code>/var/lib/zabbix-mcp/reports</code> is
                     created by the installer and works out of the box. Any other path must be added to the
@@ -493,9 +562,9 @@
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Link lifetime (s) <span class="tooltip-icon" tabindex="0" data-tooltip="How long a zabbix://reports/&lt;id&gt; link stays fetchable. Long enough for the user to click through in the conversation, short enough that a forgotten report does not sit in memory all day. 60 - 86400 seconds; default 3600 (1 hour).">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-report-delivery-link-ttl">Link lifetime (s)</label> <span class="tooltip-icon" tabindex="0" data-tooltip="How long a zabbix://reports/&lt;id&gt; link stays fetchable. Long enough for the user to click through in the conversation, short enough that a forgotten report does not sit in memory all day. 60 - 86400 seconds; default 3600 (1 hour).">&#x1F6C8;</span>{{ restart_mark('report_delivery', ['link_ttl']) }}</div>
             <div>
-                <input type="number" name="link_ttl" class="form-input" value="{{ settings.report_link_ttl | default(3600) }}" min="60" max="86400">
+                <input id="set-report-delivery-link-ttl" type="number" name="link_ttl" class="form-input" value="{{ settings.report_link_ttl | default(3600) }}" min="60" max="86400">
                 <div class="form-hint">
                     How long a generated report stays fetchable through its resource link,
                     after which it is deleted. 3600 = 1 hour, 900 = 15 minutes. Max 86400 (24 h).
@@ -503,9 +572,9 @@
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Stored reports limit <span class="tooltip-icon" tabindex="0" data-tooltip="Ceiling on reports held for resource links at any one time. When full, the oldest is dropped first - the report just generated matters more than one nobody fetched. Each report is typically a few hundred kB.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-report-delivery-link-max-reports">Stored reports limit</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Ceiling on reports held for resource links at any one time. When full, the oldest is dropped first - the report just generated matters more than one nobody fetched. Each report is typically a few hundred kB.">&#x1F6C8;</span>{{ restart_mark('report_delivery', ['link_max_reports']) }}</div>
             <div>
-                <input type="number" name="link_max_reports" class="form-input" value="{{ settings.report_link_max | default(20) }}" min="1" max="500">
+                <input id="set-report-delivery-link-max-reports" type="number" name="link_max_reports" class="form-input" value="{{ settings.report_link_max | default(20) }}" min="1" max="500">
                 <div class="form-hint">
                     How many reports may be held for links at once. When full the oldest is
                     dropped first. Each is typically a few hundred kB.
@@ -513,14 +582,14 @@
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Clickable download link <span class="tooltip-icon" tabindex="0" data-tooltip="Publishes each generated report at /reports/&lt;id&gt;.pdf so the AI can hand the user a link they can open in a browser. A zabbix:// resource link can only be opened by an MCP client. The random report id is the only credential and dies with the link.">&#x1F6C8;</span></div>
+            <div class="settings-label"><span id="set-report-delivery-download-urls-label">Clickable download link</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Publishes each generated report at /reports/&lt;id&gt;.pdf so the AI can hand the user a link they can open in a browser. A zabbix:// resource link can only be opened by an MCP client. The random report id is the only credential and dies with the link.">&#x1F6C8;</span>{{ restart_mark('report_delivery', ['download_urls']) }}</div>
             <div>
                 <label class="toggle-label">
                     <span class="toggle">
-                        <input type="checkbox" name="download_urls" {% if settings.report_download_urls is not defined or settings.report_download_urls %}checked{% endif %} {% if current_user_role != 'admin' %}disabled{% endif %}>
+                        <input id="set-report-delivery-download-urls" aria-labelledby="set-report-delivery-download-urls-label set-report-delivery-download-urls-text" type="checkbox" name="download_urls" {% if settings.report_download_urls is not defined or settings.report_download_urls %}checked{% endif %} {% if current_user_role != 'admin' %}disabled{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
-                    <span>Serve reports at <code>/reports/&lt;id&gt;.pdf</code></span>
+                    <span id="set-report-delivery-download-urls-text">Serve reports at <code>/reports/&lt;id&gt;.pdf</code></span>
                 </label>
                 <div class="form-hint">
                     Lets the AI hand out a link a person can click; the <code>zabbix://</code>
@@ -537,77 +606,86 @@
         </div>
         {% if current_user_role == 'admin' %}
         <div style="margin-top:16px;">
-            <button type="submit" class="btn btn-primary btn-sm">Save Directory Settings</button>
+            <button type="submit" class="btn btn-primary btn-sm">Save Delivery Settings</button>
         </div>
         {% endif %}
+        </fieldset>
     </form>
 
     <hr style="margin:24px 0; border:none; border-top:1px solid var(--border-color);">
 
     <form method="post" action="/settings/report_email">
+        {# The handler takes this section from an administrator only (SECTION_CONFIG
+           min_role): for anybody else the fields are switched off as a whole,
+           so nothing looks editable and nothing is lost on a refused save. #}
+        {% if not (current_user_role == 'admin') %}<div class="form-hint" role="note" style="margin-bottom:8px;">Read only: only an administrator can change these settings.</div>{% endif %}
+        <fieldset class="plain-fieldset"{% if not (current_user_role == 'admin') %} disabled{% endif %}>
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="_cfg_mtime" value="{{ config_mtime | default('') }}">
         <div class="settings-row">
-            <div class="settings-label">Email reports <span class="tooltip-icon" tabindex="0" data-tooltip="Lets an AI client ask for a generated report to be mailed as a PDF attachment instead of returned inline. Requires SMTP host, From address and at least one allowed recipient.">&#x1F6C8;</span></div>
+            <div class="settings-label"><span id="set-report-email-enabled-label">Email reports</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Lets an AI client ask for a generated report to be mailed as a PDF attachment instead of returned inline. Requires SMTP host, From address and at least one allowed recipient.">&#x1F6C8;</span>{{ restart_mark('report_email', ['enabled']) }}</div>
             <div>
                 <label class="toggle-label">
                     <span class="toggle">
-                        <input type="checkbox" name="enabled" {% if settings.mail_enabled %}checked{% endif %} {% if current_user_role != 'admin' %}disabled{% endif %}>
+                        <input id="set-report-email-enabled" aria-labelledby="set-report-email-enabled-label set-report-email-enabled-text" type="checkbox" name="enabled" {% if settings.mail_enabled %}checked{% endif %} {% if current_user_role != 'admin' %}disabled{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
-                    <span>Enable <code>email_to</code></span>
+                    <span id="set-report-email-enabled-text">Enable <code>email_to</code></span>
                 </label>
                 <div class="form-hint">When off, an email request is refused with an explanation.</div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">SMTP host <span class="tooltip-icon" tabindex="0" data-tooltip="Hostname or IP of the mail relay. Required when email is enabled.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-report-email-smtp-host">SMTP host</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Hostname or IP of the mail relay. Required when email is enabled.">&#x1F6C8;</span>{{ restart_mark('report_email', ['smtp_host']) }}</div>
             <div>
-                <input type="text" name="smtp_host" class="form-input" value="{{ settings.mail_smtp_host | default('') }}" placeholder="smtp.example.com">
+                <input id="set-report-email-smtp-host" autocomplete="off" spellcheck="false" type="text" name="smtp_host" class="form-input" value="{{ settings.mail_smtp_host | default('') }}" placeholder="smtp.example.com…">
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">SMTP port <span class="tooltip-icon" tabindex="0" data-tooltip="587 for STARTTLS (the usual choice), 465 for implicit TLS, 25 for an unauthenticated internal relay.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-report-email-smtp-port">SMTP port</label> <span class="tooltip-icon" tabindex="0" data-tooltip="587 for STARTTLS (the usual choice), 465 for implicit TLS, 25 for an unauthenticated internal relay.">&#x1F6C8;</span>{{ restart_mark('report_email', ['smtp_port']) }}</div>
             <div>
-                <input type="number" name="smtp_port" class="form-input" value="{{ settings.mail_smtp_port | default(587) }}" min="1" max="65535">
+                <input id="set-report-email-smtp-port" type="number" name="smtp_port" class="form-input" value="{{ settings.mail_smtp_port | default(587) }}" min="1" max="65535">
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Encryption <span class="tooltip-icon" tabindex="0" data-tooltip="STARTTLS upgrades a plain connection (port 587). Implicit TLS connects encrypted from the start (port 465). Tick neither only for a trusted internal relay.">&#x1F6C8;</span></div>
+            <div class="settings-label"><span id="set-report-email-encryption-label">Encryption</span> <span class="tooltip-icon" tabindex="0" data-tooltip="STARTTLS upgrades a plain connection (port 587). Implicit TLS connects encrypted from the start (port 465). Tick neither only for a trusted internal relay.">&#x1F6C8;</span>{{ restart_mark('report_email', ['use_starttls', 'use_ssl', 'verify_tls']) }}</div>
             <div>
+                <div role="group" aria-labelledby="set-report-email-encryption-label">
                 <label class="toggle-label" style="margin-bottom:8px;">
                     <span class="toggle">
-                        <input type="checkbox" name="use_starttls" {% if settings.mail_use_starttls %}checked{% endif %} {% if current_user_role != 'admin' %}disabled{% endif %}>
+                        <input id="set-report-email-use-starttls" type="checkbox" name="use_starttls" {% if settings.mail_use_starttls %}checked{% endif %} {% if current_user_role != 'admin' %}disabled{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
                     <span>STARTTLS (port 587)</span>
                 </label>
                 <label class="toggle-label">
                     <span class="toggle">
-                        <input type="checkbox" name="use_ssl" {% if settings.mail_use_ssl %}checked{% endif %} {% if current_user_role != 'admin' %}disabled{% endif %}>
+                        <input id="set-report-email-use-ssl" type="checkbox" name="use_ssl" {% if settings.mail_use_ssl %}checked{% endif %} {% if current_user_role != 'admin' %}disabled{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
                     <span>Implicit TLS (port 465)</span>
                 </label>
                 <label class="toggle-label" style="margin-top:8px;">
                     <span class="toggle">
-                        <input type="checkbox" name="verify_tls" {% if settings.mail_verify_tls is not defined or settings.mail_verify_tls %}checked{% endif %} {% if current_user_role != 'admin' %}disabled{% endif %}>
+                        <input id="set-report-email-verify-tls" type="checkbox" name="verify_tls" {% if settings.mail_verify_tls is not defined or settings.mail_verify_tls %}checked{% endif %} {% if current_user_role != 'admin' %}disabled{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
-                    <span>Verify the server certificate <span class="tooltip-icon" tabindex="0" data-tooltip="Checks the SMTP server's certificate and host name. Turn off only for a server with a self-signed certificate on a network you trust: without the check, anyone on the path can read the SMTP password and the reports.">?</span></span>
+                    <span>Verify the server certificate</span>
                 </label>
+                <span class="tooltip-icon" tabindex="0" data-tooltip="Checks the SMTP server's certificate and host name. Turn off only for a server with a self-signed certificate on a network you trust: without the check, anyone on the path can read the SMTP password and the reports.">&#x1F6C8;</span>
+                </div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">SMTP username <span class="tooltip-icon" tabindex="0" data-tooltip="Leave empty for a relay that does not require authentication.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-report-email-smtp-user">SMTP username</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Leave empty for a relay that does not require authentication.">&#x1F6C8;</span>{{ restart_mark('report_email', ['smtp_user']) }}</div>
             <div>
-                <input type="text" name="smtp_user" class="form-input" value="{{ settings.mail_smtp_user | default('') }}" placeholder="(optional)">
+                <input id="set-report-email-smtp-user" autocomplete="off" spellcheck="false" type="text" name="smtp_user" class="form-input" value="{{ settings.mail_smtp_user | default('') }}" placeholder="Optional…">
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">SMTP password <span class="tooltip-icon" tabindex="0" data-tooltip="Stored in config.toml. Leave blank to keep the currently stored password - it is never sent back to this page.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-report-email-smtp-password">SMTP password</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Stored in config.toml. Leave blank to keep the currently stored password - it is never sent back to this page.">&#x1F6C8;</span>{{ restart_mark('report_email', ['smtp_password']) }}</div>
             <div>
-                <input type="password" name="smtp_password" class="form-input" value="" placeholder="{% if settings.mail_password_configured %}(unchanged){% else %}(none){% endif %}" autocomplete="new-password">
+                <input id="set-report-email-smtp-password" type="password" name="smtp_password" class="form-input" value="" placeholder="{% if settings.mail_password_configured %}(unchanged){% else %}(none){% endif %}" autocomplete="new-password">
                 <div class="form-hint">
                     Leave blank to keep the stored password.
                     {% if settings.mail_password_configured %}<span class="badge badge-success">Password configured</span>{% endif %}
@@ -615,15 +693,15 @@
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">From address <span class="tooltip-icon" tabindex="0" data-tooltip="Envelope sender for report emails. Required when email is enabled. Use an address your relay is allowed to send as.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-report-email-from-address">From address</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Envelope sender for report emails. Required when email is enabled. Use an address your relay is allowed to send as.">&#x1F6C8;</span>{{ restart_mark('report_email', ['from_address']) }}</div>
             <div>
-                <input type="text" name="from_address" class="form-input" value="{{ settings.mail_from_address | default('') }}" placeholder="zabbix-mcp@example.com">
+                <input id="set-report-email-from-address" autocomplete="off" spellcheck="false" inputmode="email" type="text" name="from_address" class="form-input" value="{{ settings.mail_from_address | default('') }}" placeholder="zabbix-mcp@example.com…">
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Allowed recipients <span class="tooltip-icon" tabindex="0" data-tooltip="THE SAFETY FENCE. A report is only mailed to an address matching this list. Without it an AI client could mail monitoring data to any address it invents. Comma-separated; an entry may glob a whole domain, e.g. *@example.com.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-report-email-allowed-recipients">Allowed recipients</label> <span class="tooltip-icon" tabindex="0" data-tooltip="THE SAFETY FENCE. A report is only mailed to an address matching this list. Without it an AI client could mail monitoring data to any address it invents. Comma-separated; an entry may glob a whole domain, e.g. *@example.com.">&#x1F6C8;</span>{{ restart_mark('report_email', ['allowed_recipients']) }}</div>
             <div>
-                <input type="text" name="allowed_recipients" class="form-input" value="{{ settings.mail_allowed_recipients | default('') }}" placeholder="ops@example.com, *@example.com">
+                <input id="set-report-email-allowed-recipients" autocomplete="off" spellcheck="false" type="text" name="allowed_recipients" class="form-input" value="{{ settings.mail_allowed_recipients | default('') }}" placeholder="ops@example.com, *@example.com…">
                 <div class="form-hint">
                     <strong>Required when email is enabled.</strong> The AI client picks the recipient; this
                     list decides how far it may reach. Comma-separated:
@@ -638,9 +716,9 @@
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">SMTP timeout (s) <span class="tooltip-icon" tabindex="0" data-tooltip="How long to wait for the mail relay before giving up. Default 30 seconds.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-report-email-timeout">SMTP timeout (s)</label> <span class="tooltip-icon" tabindex="0" data-tooltip="How long to wait for the mail relay before giving up. Default 30 seconds.">&#x1F6C8;</span>{{ restart_mark('report_email', ['timeout']) }}</div>
             <div>
-                <input type="number" name="timeout" class="form-input" value="{{ settings.mail_timeout | default(30) }}" min="5" max="300">
+                <input id="set-report-email-timeout" type="number" name="timeout" class="form-input" value="{{ settings.mail_timeout | default(30) }}" min="5" max="300">
             </div>
         </div>
         {% if current_user_role == 'admin' %}
@@ -648,95 +726,111 @@
             <button type="submit" class="btn btn-primary btn-sm">Save Email Settings</button>
         </div>
         {% endif %}
+        </fieldset>
     </form>
 </div>
 
 <!-- Section 5: Admin Portal -->
 <div class="settings-section">
-    <h2 class="settings-section-title">&#x2699;&#xFE0F; Admin Portal</h2>
+    <h2 class="settings-section-title"><span aria-hidden="true">&#x2699;&#xFE0F;</span> Admin Portal</h2>
     <div class="form-hint apply-hint" style="margin-bottom:12px;"></div>
     <form method="post" action="/settings/admin">
+        {# The handler takes this section from an administrator only (SECTION_CONFIG
+           min_role): for anybody else the fields are switched off as a whole,
+           so nothing looks editable and nothing is lost on a refused save. #}
+        {% if not (current_user_role == 'admin') %}<div class="form-hint" role="note" style="margin-bottom:8px;">Read only: only an administrator can change these settings.</div>{% endif %}
+        <fieldset class="plain-fieldset"{% if not (current_user_role == 'admin') %} disabled{% endif %}>
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="_cfg_mtime" value="{{ config_mtime | default('') }}">
         <div class="settings-row">
-            <div class="settings-label">Admin Portal <span class="tooltip-icon" tabindex="0" data-tooltip="Whether [admin].enabled is true in config.toml. The toggle is read-only here on purpose: disabling the admin portal from inside the admin portal would lock you out and force you to SSH in and edit config.toml to recover. To disable, edit /etc/zabbix-mcp/config.toml on the server, set [admin].enabled = false, then restart the service.">&#x1F6C8;</span></div>
+            <div class="settings-label"><span id="set-admin-enabled-readonly-label">Admin Portal</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Whether [admin].enabled is true in config.toml. The toggle is read-only here on purpose: disabling the admin portal from inside the admin portal would lock you out and force you to SSH in and edit config.toml to recover. To disable, edit /etc/zabbix-mcp/config.toml on the server, set [admin].enabled = false, then restart the service.">&#x1F6C8;</span>{{ restart_mark('admin', []) }}</div>
             <div>
                 <label class="toggle-label">
                     <span class="toggle">
-                        <input type="checkbox" checked disabled>
+                        <input id="set-admin-enabled-readonly" aria-labelledby="set-admin-enabled-readonly-label set-admin-enabled-readonly-text" type="checkbox" checked disabled>
                         <span class="toggle-slider"></span>
                     </span>
-                    Admin portal is enabled (read-only here for safety)
+                    <span id="set-admin-enabled-readonly-text">Admin portal is enabled (read-only here for safety)</span>
                 </label>
                 <div class="form-hint">For safety, disabling the admin portal can only be done in <code>config.toml</code> directly - if you could turn it off from inside the portal, you would lock yourself out and have to SSH in to recover. To disable: edit <code>/etc/zabbix-mcp/config.toml</code> on the server, set <code>[admin].enabled = false</code>, then <code>sudo systemctl restart zabbix-mcp-server</code>.</div>
             </div>
         </div>
         <div class="settings-row">
             <div class="settings-label">
-                Admin Port <span class="tooltip-icon" tabindex="0" data-tooltip="Separate port for the admin portal you are using right now. Default 9090. Picking the same port as MCP would collide.">&#x1F6C8;</span>
+                <label for="set-admin-port">Admin Port</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Separate port for the admin portal you are using right now. Default 9090. Picking the same port as MCP would collide.">&#x1F6C8;</span>{{ restart_mark('admin', ['port']) }}
             </div>
             <div>
                 <div class="number-input-group">
-                    <button type="button" class="num-btn num-minus">&minus;</button>
-                    <input type="number" name="port" value="{{ settings.admin_port | default(9090) }}" min="1" max="65535">
-                    <button type="button" class="num-btn num-plus">+</button>
+                    <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
+                    <input id="set-admin-port" type="number" name="port" value="{{ settings.admin_port | default(9090) }}" min="1" max="65535">
+                    <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                 </div>
                 <div class="form-hint">Separate port for admin UI. Shares host and TLS with MCP server.</div>
             </div>
         </div>
+        </fieldset>
+        {# "Check now" is allowed for every signed-in role, so this row is
+           outside the fieldsets; its toggle is switched off on its own. #}
         <div class="settings-row">
-            <div class="settings-label">Check for updates <span class="tooltip-icon" tabindex="0" data-tooltip="Polls the GitHub releases API at server boot, on every successful admin login (throttled to one poll per 60 sec to avoid rate-limit), and on demand via the 'Check now' button below. When a newer stable tag is found, an 'Update vX.Y available' pill appears in the top bar. Disable for fully air-gapped deployments.">&#x1F6C8;</span></div>
+            <div class="settings-label"><span id="set-admin-update-check-enabled-label">Check for updates</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Polls the GitHub releases API at server boot, on every successful admin login (throttled to one poll per 60 sec to avoid rate-limit), and on demand via the 'Check now' button below. When a newer stable tag is found, an 'Update vX.Y available' pill appears in the top bar. Disable for fully air-gapped deployments.">&#x1F6C8;</span>{{ restart_mark('admin', ['update_check_enabled']) }}</div>
             <div>
                 <label class="toggle-label">
                     <span class="toggle">
-                        <input type="checkbox" name="update_check_enabled" value="true" {% if settings.update_check_enabled is not defined or settings.update_check_enabled %}checked{% endif %}>
+                        <input id="set-admin-update-check-enabled" aria-labelledby="set-admin-update-check-enabled-label set-admin-update-check-enabled-text" type="checkbox" name="update_check_enabled" value="true"{% if current_user_role != 'admin' %} disabled{% endif %} {% if settings.update_check_enabled is not defined or settings.update_check_enabled %}checked{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
-                    Notify me when a newer version is released
+                    <span id="set-admin-update-check-enabled-text">Notify me when a newer version is released</span>
                 </label>
                 <div class="form-hint">When on, this server pings the GitHub releases API at boot, after every successful admin login (throttled to once per 60 sec), and on demand via the &ldquo;Check now&rdquo; button below. Shows an &ldquo;Update vX.Y available&rdquo; banner in the top bar when a newer release lands. Outbound HTTPS to <code>api.github.com</code>; no other data leaves the server. Off-line / restricted networks should disable this.</div>
                 <div style="margin-top: 10px;">
                     <button type="button"
                             id="check-updates-btn"
                             onclick="checkUpdatesNow(event)"
-                            class="btn btn-primary btn-sm"
-                            title="Force a fresh GitHub release poll, bypassing the 60-second throttle. Useful right after upgrading to confirm the server registers the new version.">&#x21BB; Check now</button>
+                            class="btn btn-primary btn-sm"><span aria-hidden="true">&#x21BB;</span> Check now</button>
+                    <div class="form-hint">Asks GitHub now, without waiting for the 60-second throttle. Any signed-in user may do this.</div>
                 </div>
             </div>
         </div>
-        {% if current_user_role != 'viewer' %}
+        <fieldset class="plain-fieldset"{% if not (current_user_role == 'admin') %} disabled{% endif %}>
+        {% if current_user_role == 'admin' %}
         <div style="margin-top:16px;">
             <button type="submit" class="btn btn-primary btn-sm">Save Admin Settings</button>
         </div>
         {% endif %}
+        </fieldset>
     </form>
 </div>
 
 <!-- Section 6: AI Template Generation -->
 <div class="settings-section">
-    <h2 class="settings-section-title">&#x2728; AI Template Generation</h2>
+    <h2 class="settings-section-title"><span aria-hidden="true">&#x2728;</span> AI Template Generation</h2>
     <div class="form-hint" style="margin-bottom:12px;">
         Server-side default for the &ldquo;Generate with AI&rdquo; button on the report template editor.
         Set a provider and key here so all admins share one configuration. If you leave the provider on
         &ldquo;None&rdquo;, each admin has to paste their own key in the AI modal every time.
     </div>
     <form method="post" action="/settings/admin_ai">
+        {# The handler takes this section from an administrator only (SECTION_CONFIG
+           min_role): for anybody else the fields are switched off as a whole,
+           so nothing looks editable and nothing is lost on a refused save. #}
+        {% if not (current_user_role == 'admin') %}<div class="form-hint" role="note" style="margin-bottom:8px;">Read only: only an administrator can change these settings.</div>{% endif %}
+        <fieldset class="plain-fieldset"{% if not (current_user_role == 'admin') %} disabled{% endif %}>
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="settings-row">
-            <div class="settings-label">Enabled</div>
+            <div class="settings-label"><span id="set-admin-ai-enabled-label">Enabled</span>{{ restart_mark('admin_ai', ['enabled']) }}</div>
             <div>
                 <label class="toggle-label">
                     <span class="toggle">
-                        <input type="checkbox" name="enabled" value="true" {% if settings.ai_enabled %}checked{% endif %}>
+                        <input id="set-admin-ai-enabled" aria-labelledby="set-admin-ai-enabled-label set-admin-ai-enabled-text" type="checkbox" name="enabled" value="true" {% if settings.ai_enabled %}checked{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
-                    Enable AI-assisted template generation
+                    <span id="set-admin-ai-enabled-text">Enable AI-assisted template generation</span>
                 </label>
                 <div class="form-hint">When off, the &ldquo;Generate with AI&rdquo; button is hidden from the template editor even if a key is configured.</div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Provider <span class="tooltip-icon" tabindex="0" data-tooltip="Pick a built-in cloud provider OR Ollama for self-hosted local LLMs. 'None' means each admin pastes their own key in the editor modal - no shared key on disk.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="ai-provider-select">Provider</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Pick a built-in cloud provider OR Ollama for self-hosted local LLMs. 'None' means each admin pastes their own key in the editor modal - no shared key on disk.">&#x1F6C8;</span>{{ restart_mark('admin_ai', ['provider']) }}</div>
             <div>
                 <select name="provider" class="form-select" id="ai-provider-select" onchange="updateAiFieldVisibility()">
                     <option value="">None - each admin pastes own key in modal</option>
@@ -752,20 +846,20 @@
             </div>
         </div>
         <div class="settings-row" id="ai-api-base-row">
-            <div class="settings-label">API Base URL <span class="tooltip-icon" tabindex="0" data-tooltip="Custom endpoint (Azure OpenAI deployment, self-hosted Ollama at http://localhost:11434/v1). Most providers leave this blank to use the canonical endpoint.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="ai-api-base-input">API Base URL</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Custom endpoint (Azure OpenAI deployment, self-hosted Ollama at http://localhost:11434/v1). Most providers leave this blank to use the canonical endpoint.">&#x1F6C8;</span>{{ restart_mark('admin_ai', ['api_base']) }}</div>
             <div>
-                <input type="text" name="api_base" id="ai-api-base-input" class="form-input" value="{{ settings.ai_api_base | default('') }}" placeholder="https://my-resource.openai.azure.com/openai/deployments/gpt-5">
+                <input autocomplete="off" spellcheck="false" type="text" name="api_base" id="ai-api-base-input" class="form-input" value="{{ settings.ai_api_base | default('') }}" placeholder="https://my-resource.openai.azure.com/openai/deployments/gpt-5…">
                 <div class="form-hint" id="ai-api-base-hint">
                     Required for Azure OpenAI (deployment URL) and self-hosted Ollama. Locked for providers with a canonical endpoint.
                 </div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">API Key <span class="tooltip-icon" tabindex="0" data-tooltip="Provider-side credential. Stored as plaintext in config.toml with 0600 permissions - back up the file accordingly. Empty value on save = keep existing key (does not wipe).">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-admin-ai-api-key">API Key</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Provider-side credential. Stored as plaintext in config.toml with 0600 permissions - back up the file accordingly. Empty value on save = keep existing key (does not wipe).">&#x1F6C8;</span>{{ restart_mark('admin_ai', ['api_key']) }}</div>
             <div>
                 <div style="display:flex; gap:8px; align-items:center;">
-                    <input type="password" name="api_key" class="form-input" value="" placeholder="{% if settings.ai_api_key_configured %}*** key configured (leave blank to keep){% else %}sk-ant-... or sk-...{% endif %}" autocomplete="off" spellcheck="false">
-                    <button type="button" class="btn btn-ghost btn-sm" onclick="var i=this.previousElementSibling; i.type = i.type === 'password' ? 'text' : 'password';">&#x1F441; Show</button>
+                    <input id="set-admin-ai-api-key" type="password" name="api_key" class="form-input" value="" placeholder="{% if settings.ai_api_key_configured %}*** key configured (leave blank to keep){% else %}sk-ant-… or sk-…{% endif %}" autocomplete="new-password" spellcheck="false">
+                    <button type="button" class="btn btn-ghost btn-sm" aria-pressed="false" onclick="var i=this.previousElementSibling; var show = i.type === 'password'; i.type = show ? 'text' : 'password'; this.setAttribute('aria-pressed', show ? 'true' : 'false'); this.lastChild.textContent = show ? ' Hide' : ' Show';"><span aria-hidden="true">&#x1F441;</span> Show</button>
                 </div>
                 <div class="form-hint">
                     {% if settings.ai_api_key_configured %}
@@ -777,30 +871,30 @@
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Model <span class="tooltip-icon" tabindex="0" data-tooltip="Specific model name (e.g. claude-sonnet-4-6, gpt-5, gemini-2.0-flash, llama3.2). Leave blank for the provider's default. Smaller models are faster but produce shorter / less accurate templates.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-admin-ai-model">Model</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Specific model name (e.g. claude-sonnet-4-6, gpt-5, gemini-2.0-flash, llama3.2). Leave blank for the provider's default. Smaller models are faster but produce shorter / less accurate templates.">&#x1F6C8;</span>{{ restart_mark('admin_ai', ['model']) }}</div>
             <div>
-                <input type="text" name="model" class="form-input" value="{{ settings.ai_model | default('') }}" placeholder="claude-sonnet-4-6 | gpt-5 | gemini-2.0-flash | llama3.2">
+                <input id="set-admin-ai-model" autocomplete="off" spellcheck="false" type="text" name="model" class="form-input" value="{{ settings.ai_model | default('') }}" placeholder="claude-sonnet-4-6 | gpt-5 | gemini-2.0-flash | llama3.2…">
                 <div class="form-hint" id="ai-model-hint">Leave empty for the provider's default. Provider defaults: Anthropic <code>claude-sonnet-4-6</code>, OpenAI <code>gpt-5</code>, Gemini <code>gemini-2.0-flash</code>, Ollama <code>llama3.2</code>, Mistral <code>mistral-small-latest</code>, Groq <code>llama-3.3-70b-versatile</code>.</div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Timeout (seconds) <span class="tooltip-icon" tabindex="0" data-tooltip="HTTP timeout for AI API calls. Reasoning models (Opus, GPT-5) often need 90-150 s for a full template; bump to 300 s if you keep hitting 'read operation timed out'.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-admin-ai-timeout">Timeout (seconds)</label> <span class="tooltip-icon" tabindex="0" data-tooltip="HTTP timeout for AI API calls. Reasoning models (Opus, GPT-5) often need 90-150 s for a full template; bump to 300 s if you keep hitting 'read operation timed out'.">&#x1F6C8;</span>{{ restart_mark('admin_ai', ['timeout']) }}</div>
             <div>
                 <div class="number-input-group">
-                    <button type="button" class="num-btn num-minus">&minus;</button>
-                    <input type="number" name="timeout" value="{{ settings.ai_timeout | default(180) }}" min="30" max="600" step="30">
-                    <button type="button" class="num-btn num-plus">+</button>
+                    <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
+                    <input id="set-admin-ai-timeout" type="number" name="timeout" value="{{ settings.ai_timeout | default(180) }}" min="30" max="600" step="30">
+                    <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                 </div>
-                <div class="form-hint">How long to wait for the LLM to respond before giving up. Default 180 s. Large reasoning models (Claude Opus, GPT-5) regularly need 90-150 s for a full template; bump to 300 s if you keep hitting "read operation timed out".</div>
+                <div class="form-hint">How long to wait for the LLM to respond before giving up. Default 180 s. Large reasoning models (Claude Opus, GPT-5) regularly need 90-150 s for a full template; bump to 300 s if you keep hitting &ldquo;read operation timed out&rdquo;.</div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label">Max tokens <span class="tooltip-icon" tabindex="0" data-tooltip="Upper cap on the LLM's output length per template generation. 8000 fits a single A4 PDF report; raise to 16000+ if your generated templates routinely get truncated. Each provider counts tokens slightly differently.">&#x1F6C8;</span></div>
+            <div class="settings-label"><label for="set-admin-ai-max-tokens">Max tokens</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Upper cap on the LLM's output length per template generation. 8000 fits a single A4 PDF report; raise to 16000+ if your generated templates routinely get truncated. Each provider counts tokens slightly differently.">&#x1F6C8;</span>{{ restart_mark('admin_ai', ['max_tokens']) }}</div>
             <div>
                 <div class="number-input-group">
-                    <button type="button" class="num-btn num-minus">&minus;</button>
-                    <input type="number" name="max_tokens" value="{{ settings.ai_max_tokens | default(8000) }}" min="1000" max="32000" step="1000">
-                    <button type="button" class="num-btn num-plus">+</button>
+                    <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
+                    <input id="set-admin-ai-max-tokens" type="number" name="max_tokens" value="{{ settings.ai_max_tokens | default(8000) }}" min="1000" max="32000" step="1000">
+                    <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                 </div>
                 <div class="form-hint">Upper bound on the template length the LLM may produce. Default 8000 is enough for a full A4 report; raise only if generated output gets cut off.</div>
             </div>
@@ -810,6 +904,7 @@
             <button type="submit" class="btn btn-primary btn-sm">Save AI Settings</button>
         </div>
         {% endif %}
+        </fieldset>
     </form>
 </div>
 
@@ -845,19 +940,28 @@ var RESTART_MARKS = {{ restart_marks | tojson }};
             var mark = marks[name];
             if (!mark) return;
             var label = row.querySelector('.settings-label');
-            if (!label || label.querySelector('.restart-mark')) return;
-            var badge = document.createElement('span');
+            if (!label || row._markSeen) return;
+            row._markSeen = true;
+            // The mark is rendered by the template; this only counts it.
+            // A row the template did not mark gets one here.
+            var badge = label.querySelector('.restart-mark');
+            if (badge) {
+                if (badge.getAttribute('data-mode') === 'restart') waits++;
+                return;
+            }
+            badge = document.createElement('span');
             badge.className = 'badge badge-warning restart-mark';
-            badge.style.marginLeft = '6px';
-            badge.style.cursor = 'help';
+            badge.setAttribute('tabindex', '0');
             if (mark.mode === 'restart') {
                 waits++;
                 badge.textContent = 'restart';
-                badge.title = 'Takes effect after a restart: ' + mark.why + '.';
+                badge.setAttribute('data-mode', 'restart');
+                badge.setAttribute('data-tooltip', 'Takes effect after a restart: ' + mark.why + '.');
             } else {
                 badge.className = 'badge badge-muted restart-mark';
                 badge.textContent = 'restart in part';
-                badge.title = mark.why.charAt(0).toUpperCase() + mark.why.slice(1) + '.';
+                badge.setAttribute('data-mode', 'part');
+                badge.setAttribute('data-tooltip', mark.why.charAt(0).toUpperCase() + mark.why.slice(1) + '.');
             }
             label.appendChild(badge);
         });
@@ -868,8 +972,43 @@ var RESTART_MARKS = {{ restart_marks | tojson }};
                 ? 'Changes in this section are applied when you save them. No restart needed.'
                 : (waits >= total
                     ? 'Changes in this section take effect after a restart of the server.'
-                    : 'Changes are applied when you save them, except the settings marked "restart": those take effect after a restart.');
+                    : 'Changes are applied when you save them, except the settings marked \u201crestart\u201d: those take effect after a restart.');
         }
+    });
+})();
+</script>
+<script>
+// Unsaved changes. Every section is a form of its own, and saving one (or
+// uploading a file, or leaving the page) reloads the page and drops what
+// was typed into the others. Compare each form with what it held when the
+// page was loaded and let the browser ask before such a change is lost.
+(function() {
+    var forms = Array.prototype.filter.call(
+        document.querySelectorAll('form[action^="/settings/"]'),
+        function(f) { return f.getAttribute('action').indexOf('/settings/upload/') !== 0; });
+    function state(form) {
+        var parts = [];
+        new FormData(form).forEach(function(v, k) {
+            parts.push(k + '=' + (typeof v === 'string' ? v : (v && v.name) || ''));
+        });
+        return parts.join('&');
+    }
+    var initial = null, submitting = null;
+    window.addEventListener('load', function() {
+        setTimeout(function() { initial = forms.map(state); }, 0);
+    });
+    forms.forEach(function(form) {
+        form.addEventListener('submit', function() {
+            submitting = form;
+            setTimeout(function() { submitting = null; }, 2000);
+        });
+    });
+    window.addEventListener('beforeunload', function(e) {
+        if (!initial) return;
+        var lost = forms.some(function(form, i) {
+            return form !== submitting && state(form) !== initial[i];
+        });
+        if (lost) { e.preventDefault(); e.returnValue = ''; }
     });
 })();
 </script>
@@ -888,6 +1027,13 @@ function makeBubble(item) {
     el.draggable = true;
     el.tabIndex = 0;
     el.setAttribute('role', 'button');
+    // Read only for this role: still reachable (the description is in
+    // the tooltip), but it says that it does nothing.
+    if (document.getElementById('disabled-tools-input').closest('fieldset[disabled]')) {
+        el.setAttribute('aria-disabled', 'true');
+        el.draggable = false;
+        el.style.cursor = 'default';
+    }
     el.dataset.name = item.name;
     el.dataset.type = item.type;
     el.ondragstart = function(e) {
@@ -897,12 +1043,20 @@ function makeBubble(item) {
     el.ondragend = function() { el.classList.remove('dragging'); };
     el.onclick = function() { toggleBubble(item.name); };
     el.onkeydown = function(e) {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleBubble(item.name); }
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            toggleBubble(item.name);
+            // Both zones are rebuilt: put the focus back on the same bubble.
+            var again = document.querySelector('.tool-bubble[data-type="' + item.type + '"][data-name="' + item.name + '"]');
+            if (again) again.focus();
+        }
     };
     return el;
 }
 
 function toggleBubble(name) {
+    // Switched off as a whole for somebody who may not save it.
+    if (document.getElementById('disabled-tools-input').closest('fieldset[disabled]')) return;
     var idx = disabledList.indexOf(name);
     if (idx !== -1) {
         // Directly in disabled list — remove it
@@ -939,10 +1093,13 @@ function dropTool(e, zone) {
     e.preventDefault();
     var name = e.dataTransfer.getData('text/plain');
     if (!name) return;
-    var idx = disabledList.indexOf(name);
-    if (zone === 'disabled' && idx === -1) { disabledList.push(name); }
-    else if (zone === 'allowed' && idx !== -1) { disabledList.splice(idx, 1); }
-    syncState();
+    // Where the bubble is now decides whether the drop changes anything;
+    // the change itself goes through toggleBubble, which also knows how
+    // to take one tool out of a disabled group (a plain list edit did
+    // nothing for such a tool).
+    var bubble = document.querySelector('.tool-bubble[data-name="' + name + '"]');
+    var isDisabled = bubble ? bubble.classList.contains('disabled') : disabledList.indexOf(name) !== -1;
+    if ((zone === 'disabled') !== isDisabled) toggleBubble(name);
 }
 
 function syncState() {
@@ -983,7 +1140,7 @@ function renderBubbles() {
     if (!allowedEl.children.length) {
         allowedEl.textContent = '';
         var msg = document.createElement('span');
-        msg.className = 'text-muted';
+        msg.className = 'text-muted tool-zone-none';
         msg.style.padding = '12px';
         msg.textContent = 'All tools disabled';
         allowedEl.appendChild(msg);
@@ -991,18 +1148,21 @@ function renderBubbles() {
     if (!disabledEl.children.length) {
         disabledEl.textContent = '';
         var msg2 = document.createElement('span');
-        msg2.className = 'text-muted';
+        msg2.className = 'text-muted tool-zone-none';
         msg2.style.padding = '12px';
         msg2.textContent = 'No tools disabled';
         disabledEl.appendChild(msg2);
     }
+    // The zones were rebuilt: apply the search again, the box still shows it.
+    var search = document.getElementById('tool-search');
+    if (search && search.value) filterToolBubbles(search.value);
 }
 
 function filterToolBubbles(q) {
     q = q.toLowerCase();
     var visibleAllowed = 0, visibleDisabled = 0;
     document.querySelectorAll('.tool-bubble').forEach(function(b) {
-        var text = (b.textContent + ' ' + (b.title || '')).toLowerCase();
+        var text = (b.textContent + ' ' + (b.dataset.tooltip || '')).toLowerCase();
         var match = !q || text.indexOf(q) !== -1;
         b.style.display = match ? '' : 'none';
         if (match) {
@@ -1015,14 +1175,15 @@ function filterToolBubbles(q) {
     var disabledEmpty = document.getElementById('disabled-bubbles').querySelector('.tool-zone-empty');
     if (allowedEmpty) allowedEmpty.remove();
     if (disabledEmpty) disabledEmpty.remove();
-    if (q && visibleAllowed === 0) {
+    // A zone that holds nothing at all already says so: one message, not two.
+    if (q && visibleAllowed === 0 && !document.querySelector('#allowed-bubbles .tool-zone-none')) {
         var msg = document.createElement('span');
         msg.className = 'text-muted tool-zone-empty';
         msg.style.padding = '12px';
         msg.textContent = 'No matches in allowed';
         document.getElementById('allowed-bubbles').appendChild(msg);
     }
-    if (q && visibleDisabled === 0) {
+    if (q && visibleDisabled === 0 && !document.querySelector('#disabled-bubbles .tool-zone-none')) {
         var msg = document.createElement('span');
         msg.className = 'text-muted tool-zone-empty';
         msg.style.padding = '12px';

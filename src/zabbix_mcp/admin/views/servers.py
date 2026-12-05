@@ -173,6 +173,8 @@ def _render_servers_list(request: Request, admin_app, extra: dict | None = None)
             "config_changed": config_changed,
             "config_error": config_error,
             "legacy_auth": bool(cfg.get("legacy_auth")),
+            "user_token": {"true": "allowed"}.get(str(cfg.get("user_token", "off")).lower(),
+                                                  str(cfg.get("user_token", "off")).lower()),
             "is_live": name in client_manager.server_names,
         })
 
@@ -197,6 +199,7 @@ def _render_servers_list(request: Request, admin_app, extra: dict | None = None)
         # Existing server names for the on-blur duplicate-check on
         # the Add Server form (base.html _zmcpDupCheck).
         "existing_server_names": list(config_zabbix.keys()),
+        "allow_user_token": _allow_user_token(_server_doc(admin_app.config_path)),
     }
     if extra:
         ctx.update(extra)
@@ -216,7 +219,7 @@ async def server_create(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
     if not session or session.role != "admin":
-        return RedirectResponse("/servers", status_code=303)
+        return admin_app.refuse(session, "/servers", "admin")
 
     form = await request.form()
     name = str(form.get("name", "")).strip()
@@ -341,7 +344,7 @@ async def server_edit(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
     if not session or session.role != "admin":
-        return RedirectResponse("/servers", status_code=303)
+        return admin_app.refuse(session, "/servers", "admin")
 
     server_name = request.path_params["server_name"]
 
@@ -357,6 +360,16 @@ async def server_edit(request: Request) -> Response:
         if not srv:
             return RedirectResponse("/servers", status_code=303)
 
+        # Both are on unless the file says otherwise (config._parse_zabbix_server),
+        # and the form has to show them the way the server reads them. Taken
+        # straight from the file, a section without the two keys came up with
+        # both boxes empty, and saving any other field then wrote
+        # read_only = false and verify_ssl = false: writes switched on and the
+        # certificate check switched off by a save that touched neither.
+        from zabbix_mcp.config import parse_bool
+        srv["read_only"] = parse_bool(srv.get("read_only"), True) is not False
+        srv["verify_ssl"] = parse_bool(srv.get("verify_ssl"), True) is not False
+
         from zabbix_mcp.admin.config_writer import config_mtime
         # Existing server names for the on-blur duplicate-check on
         # the rename input. data-current-name on the input excludes
@@ -370,6 +383,7 @@ async def server_edit(request: Request) -> Response:
             "edit_server_name": server_name,
             "server": srv,
             "config_mtime": config_mtime(admin_app.config_path),
+            "allow_user_token": _allow_user_token(_server_doc(admin_app.config_path)),
             "existing_server_names": all_servers,
         })
 
@@ -399,6 +413,8 @@ async def server_edit(request: Request) -> Response:
     read_only = "read_only" in form
     verify_ssl = "verify_ssl" in form
     request_timeout = _parse_timeout(form.get("request_timeout"))
+    # Whose Zabbix identity tool calls use (off / allowed / required).
+    user_token = str(form.get("user_token", "off")).strip().lower() or "off"
     # Frontend creds for graph_render (v1.27+). Username writes
     # through; password follows the same "leave empty to keep" rule
     # as api_token so the existing value is not wiped on every save.
@@ -450,6 +466,17 @@ async def server_edit(request: Request) -> Response:
                 return admin_app.flash_redirect(_back, "API token is required when Legacy auth is off.", "danger")
         if timezone_err:
             return admin_app.flash_redirect(_back, timezone_err, "danger")
+        from zabbix_mcp.config import USER_TOKEN_MODES
+        if user_token not in USER_TOKEN_MODES:
+            return admin_app.flash_redirect(_back, "Caller's Zabbix token must be Off, Allowed or Required.", "danger")
+        if user_token != "off" and not _allow_user_token(doc):
+            # switched off for the whole installation: what the file already
+            # says may be saved again (or lowered), nothing may be switched on
+            was = {"true": "allowed"}.get(str(stored.get("user_token", "off")).lower(), str(stored.get("user_token", "off")).lower())
+            if user_token != was:
+                return admin_app.flash_redirect(_back, "Not saved: the caller's own Zabbix token is switched off for this MCP server as a whole. An administrator switches it on in Settings - TLS & Network Security - Caller's Zabbix token; after that it can be set for this Zabbix server.", "danger")
+        if user_token != "off" and legacy_auth:
+            return admin_app.flash_redirect(_back, "The caller's own Zabbix token cannot be combined with Legacy auth: Zabbix 5.0-5.2 has no API tokens a caller could send.", "danger")
 
         # Apply field updates to the existing table first
         if url:
@@ -459,6 +486,12 @@ async def server_edit(request: Request) -> Response:
         zabbix[server_name]["read_only"] = read_only
         zabbix[server_name]["verify_ssl"] = verify_ssl
         zabbix[server_name]["request_timeout"] = request_timeout
+        # user_token: "off" is the default and is not written, so files
+        # that never used it stay as they were.
+        if user_token == "off":
+            zabbix[server_name].pop("user_token", None)
+        else:
+            zabbix[server_name]["user_token"] = user_token
         # timezone (issue #75): text field, blank = inherit = key removed
         # so the file never carries `timezone = ""`.
         if timezone_name:
@@ -552,7 +585,7 @@ async def server_delete(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
     if not session or session.role != "admin":
-        return RedirectResponse("/servers", status_code=303)
+        return admin_app.refuse(session, "/servers", "admin")
 
     server_name = request.path_params["server_name"]
     try:
@@ -564,6 +597,22 @@ async def server_delete(request: Request) -> Response:
     except Exception as e:
         logger.error("Failed to delete server: %s", e)
         return admin_app.flash_redirect("/servers", f"Failed to delete server: {e}", "danger")
+
+
+def _server_doc(config_path) -> dict:
+    try:
+        return load_config_document(config_path)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _allow_user_token(doc) -> bool:
+    """[server].allow_user_token as the loader reads it (default false)."""
+    from zabbix_mcp.config import parse_bool
+    try:
+        return parse_bool((doc.get("server", {}) or {}).get("allow_user_token"), False) is True
+    except Exception:  # noqa: BLE001 - a file that cannot be read does not switch it on
+        return False
 
 
 def _friendly_error(exc: Exception) -> str:
@@ -649,7 +698,12 @@ async def server_test(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
     if not session:
-        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        # 200 with the reason: the page puts no 4xx answer on the card, so an
+        # expired session left it on "Checking..." like a server that hangs
+        from starlette.responses import HTMLResponse as _HTML
+        return _HTML('<span class="test-session-ended" data-state="session">'
+                     '<span class="status-dot status-dot-yellow"></span> Session ended - '
+                     '<a href="/login">sign in again</a></span>')
 
     server_name = request.path_params["server_name"]
     client_manager = admin_app.client_manager
@@ -684,33 +738,44 @@ async def server_test(request: Request) -> Response:
             msg = _html.escape(_friendly_error(e))
             return HTMLResponse(
                 f'<span class="status-dot status-dot-red"></span> Error'
-                f'<span style="margin-left:8px; font-size:0.8em; color:var(--color-danger);">{msg}</span>'
+                f'<span class="test-reason test-reason-error" style="margin-left:8px; font-size:0.8em; color:var(--color-danger-text, var(--color-danger));">{msg}</span>'
             )
         if auth_ok:
             return HTMLResponse(
                 f'<span class="status-dot status-dot-green"></span> Connected'
                 f'<span style="margin-left:8px;">Zabbix {_html.escape(version)}</span>'
-                f'<span class="test-ok" style="margin-left:8px; color:var(--color-success); animation: fadeOut 2s forwards;">&#x2713;</span>'
+                f'<span class="test-ok" style="margin-left:8px; color:var(--color-success-text, var(--color-success));">&#x2713;</span>'
             )
         return HTMLResponse(
             f'<span class="status-dot status-dot-yellow"></span> API online'
             f'<span style="margin-left:8px;">Zabbix {_html.escape(version)}</span>'
-            f'<span style="margin-left:8px; font-size:0.8em; color:var(--color-warning);">&#x26A0; Invalid credentials</span>'
+            f'<span class="test-reason test-reason-warn" style="margin-left:8px; font-size:0.8em; color:var(--color-warning-text, var(--color-warning));">&#x26A0; Invalid credentials</span>'
         )
 
-    result = await asyncio.to_thread(client_manager.check_connection, server_name)
+    # check_connection raises when the server cannot be reached at all. That
+    # used to leave this handler with HTTP 500, which htmx does not put on
+    # the page: the card of exactly the server that is down stayed on
+    # "Checking..." for good.
+    try:
+        result = await asyncio.to_thread(client_manager.check_connection, server_name)
+    except Exception as e:  # noqa: BLE001 - whatever stopped the connection is the answer
+        msg = _html.escape(_friendly_error(e))
+        return HTMLResponse(
+            f'<span class="status-dot status-dot-red"></span> Error'
+            f'<span class="test-reason test-reason-error" style="margin-left:8px; font-size:0.8em; color:var(--color-danger-text, var(--color-danger));">{msg}</span>'
+        )
     version = _html.escape(client_manager.get_version(server_name))
     if result.get("token_ok"):
         return HTMLResponse(
             f'<span class="status-dot status-dot-green"></span> Connected'
             f'<span style="margin-left:8px;">Zabbix {version}</span>'
-            f'<span class="test-ok" style="margin-left:8px; color:var(--color-success); animation: fadeOut 2s forwards;">&#x2713;</span>'
+            f'<span class="test-ok" style="margin-left:8px; color:var(--color-success-text, var(--color-success));">&#x2713;</span>'
         )
     else:
         return HTMLResponse(
             f'<span class="status-dot status-dot-yellow"></span> API online'
             f'<span style="margin-left:8px;">Zabbix {version}</span>'
-            f'<span style="margin-left:8px; font-size:0.8em; color:var(--color-warning);">&#x26A0; Invalid token or credentials</span>'
+            f'<span class="test-reason test-reason-warn" style="margin-left:8px; font-size:0.8em; color:var(--color-warning-text, var(--color-warning));">&#x26A0; Invalid token or credentials</span>'
         )
 
 
@@ -737,7 +802,16 @@ async def server_restart(request: Request) -> Response:
     """
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
+    # The restart dialog asks with fetch() and "Accept: application/json": a
+    # refusal then comes back as JSON it can show. As a redirect, fetch
+    # followed it to a page, failed to parse that and the reason was lost
+    # (the page it had fetched silently used up the flash message).
+    wants_json = "application/json" in (request.headers.get("accept") or "")
     if not session or session.role != "admin":
+        if wants_json:
+            return JSONResponse(
+                {"error": "Only an administrator can restart the server." if session
+                 else "Your session ended. Sign in again."}, status_code=403)
         return RedirectResponse("/servers", status_code=303)
 
     import os
@@ -754,6 +828,10 @@ async def server_restart(request: Request) -> Response:
         problem = None
     if problem:
         logger.warning("Restart refused, config.toml does not load: %s", problem)
+        if wants_json:
+            return JSONResponse(
+                {"error": "Not restarted: the server would not start from the current "
+                          f"config.toml. {problem}"}, status_code=409)
         return admin_app.flash_redirect(
             "/servers",
             f"Not restarted: the server would not start from the current config.toml. {problem}",
@@ -786,7 +864,10 @@ async def server_test_new(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
     if not session or session.role != "admin":
-        return HTMLResponse("Unauthorized — admin role required", status_code=403)
+        return HTMLResponse(
+            '<span class="test-reason test-reason-error" style="color:var(--color-danger-text, var(--color-danger));">'
+            + ("Only an administrator can test a new server." if session else
+               'Session ended - <a href="/login">sign in again</a>.') + "</span>")
 
     form = await request.form()
     url = str(form.get("url", "")).strip()
@@ -889,7 +970,7 @@ async def server_test_new(request: Request) -> Response:
             if api.version >= 5.4:
                 return HTMLResponse(
                     f'<span class="status-dot status-dot-red"></span>'
-                    f'<span style="color:var(--color-danger);"> Zabbix {version} supports API tokens - legacy password login is refused on 5.4 and newer. Untick Legacy auth and use a token.</span>'
+                    f'<span class="test-reason test-reason-error" style="color:var(--color-danger-text, var(--color-danger));"> Zabbix {version} supports API tokens - legacy password login is refused on 5.4 and newer. Untick Legacy auth and use a token.</span>'
                 )
             api.login(user=username, password=password)
         else:
@@ -898,7 +979,7 @@ async def server_test_new(request: Request) -> Response:
         msg = _html.escape(_friendly_error(e))
         return HTMLResponse(
             f'<span class="status-dot status-dot-red"></span>'
-            f'<span style="color:var(--color-danger);"> {msg}</span>'
+            f'<span class="test-reason test-reason-error" style="color:var(--color-danger-text, var(--color-danger));"> {msg}</span>'
         )
     # api_version() is unauthenticated - it only proves the URL
     # points at a Zabbix frontend. Hit an authenticated method too
@@ -910,10 +991,10 @@ async def server_test_new(request: Request) -> Response:
         api.host.get(limit=1, output=["hostid"])
         return HTMLResponse(
             f'<span class="status-dot status-dot-green"></span>'
-            f'<span style="color:var(--color-success);"> Connected &mdash; Zabbix {version}</span>'
+            f'<span style="color:var(--color-success-text, var(--color-success));"> Connected - Zabbix {version}</span>'
         )
     except Exception:
         return HTMLResponse(
             f'<span class="status-dot status-dot-yellow"></span>'
-            f'<span style="color:var(--color-warning);"> API online (Zabbix {version}) but the credentials were rejected. Check that the token or username/password has at least read permissions.</span>'
+            f'<span class="test-reason test-reason-warn" style="color:var(--color-warning-text, var(--color-warning));"> API online (Zabbix {version}) but the credentials were rejected. Check that the token or username/password has at least read permissions.</span>'
         )

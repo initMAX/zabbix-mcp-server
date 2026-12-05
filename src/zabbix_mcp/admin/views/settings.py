@@ -46,7 +46,7 @@ RESTART_REQUIRED = {key.split(".", 1)[1] for key, (mode, _l, _w) in _SETTINGS.it
 LIST_KEYS = {"cors_origins", "allowed_hosts", "allowed_origins", "additional_hosts", "allowed_import_dirs", "tools", "disabled_tools", "allowed_recipients"}
 
 # Boolean fields — checkbox present = True, absent = False
-BOOL_KEYS = {"compact_output", "enabled", "update_check_enabled", "use_starttls", "usage_stats",
+BOOL_KEYS = {"compact_output", "enabled", "update_check_enabled", "use_starttls", "usage_stats", "allow_user_token",
              "use_ssl", "download_urls", "register_write_tools", "strip_write_params",
              "validate_get_params", "schema_constraints", "reject_unknown_arguments", "verify_tls", "require_auth"}
 
@@ -56,12 +56,12 @@ SECTION_CONFIG = {
         "toml_section": "server",
         "allowed_keys": {"host", "port", "transport", "log_level", "log_file", "compact_output", "response_max_chars", "public_url", "timezone",
                          "health_check_interval", "health_check_timeout",
-                         "usage_stats", "usage_retention_days"},
+                         "usage_stats", "usage_retention_days", "audit_tool_calls"},
         "min_role": "admin",
     },
     "tls_access": {
         "toml_section": "server",
-        "allowed_keys": {"tls_cert_file", "tls_key_file", "cors_origins", "allowed_hosts", "allowed_origins", "additional_hosts", "allowed_import_dirs", "rate_limit", "require_auth"},
+        "allowed_keys": {"tls_cert_file", "tls_key_file", "cors_origins", "allowed_hosts", "allowed_origins", "additional_hosts", "allowed_import_dirs", "rate_limit", "require_auth", "allow_user_token"},
         "min_role": "admin",
     },
     "tools": {
@@ -256,10 +256,23 @@ INT_BOUNDS = {
 # Text settings: "0" or "2026" typed here stays text. Everything all-digit
 # was turned into a number, and `host = 0` or `log_file = 2026` ended the
 # next start with a TypeError.
-TEXT_KEYS = {"host", "log_file", "log_level", "transport", "public_url", "timezone",
+TEXT_KEYS = {"host", "log_file", "log_level", "transport", "public_url", "timezone", "audit_tool_calls",
              "tls_cert_file", "tls_key_file", "report_company", "report_subtitle", "output_dir",
              "smtp_host", "smtp_user", "smtp_password", "from_address",
              "provider", "api_key", "model", "api_base"}
+
+
+def _looks_like_address(text: str) -> bool:
+    """One "@", something in front of it and a domain with a dot (or localhost) after it.
+
+    Also true for an allowlist pattern such as ``*@example.com``.
+    """
+    local, _sep, domain = text.partition("@")
+    if text.count("@") != 1 or not local.strip():
+        return False
+    domain = domain.strip().lower()
+    # any host name: an internal relay is often a single label (zabbix@mailhost)
+    return bool(domain) and not any(c.isspace() for c in domain) and ".." not in domain and "@" not in domain
 
 
 from zabbix_mcp.admin.config_writer import config_mtime as _config_mtime  # re-export under old name
@@ -356,7 +369,7 @@ async def settings_update(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
     if not session or session.role not in ("admin", "operator"):
-        return RedirectResponse("/settings", status_code=303)
+        return admin_app.refuse(session, "/settings", "operator")
 
     section = request.path_params["section"]
     section_cfg = SECTION_CONFIG.get(section)
@@ -366,7 +379,7 @@ async def settings_update(request: Request) -> Response:
     # Check minimum role for this section
     if section_cfg["min_role"] == "admin" and session.role != "admin":
         logger.warning("User '%s' (role=%s) denied access to settings/%s", session.user, session.role, section)
-        return RedirectResponse("/settings", status_code=303)
+        return admin_app.refuse(session, "/settings", "admin")
 
     config_section_name = section_cfg["toml_section"]
     allowed_keys = section_cfg["allowed_keys"]
@@ -477,6 +490,44 @@ async def settings_update(request: Request) -> Response:
                 "Use e.g. ops@example.com or *@example.com.",
                 "danger")
 
+    # A log file in a directory that is not there: the server did not start with it.
+    if "log_file" in allowed_keys and "log_file" in form:
+        log_file = str(form.get("log_file", "") or "").strip()
+        if log_file:
+            import os as _os
+            parent = _os.path.dirname(_os.path.expanduser(log_file)) or "."
+            if not _os.path.isdir(parent):
+                return admin_app.flash_redirect(
+                    "/settings",
+                    f"Log file: the directory {parent} does not exist or is not a directory. "
+                    f"Create it first, or pick another path.",
+                    "danger")
+
+    if section == "report_email":
+        # STARTTLS and SSL both ticked is not refused: the form ticks STARTTLS
+        # by default, so a file with use_ssl = true could not be saved
+        # untouched. When both are set SSL is used (reporting/delivery.py).
+        from_address = str(form.get("from_address", "") or "").strip()
+        smtp_host = str(form.get("smtp_host", "") or "").strip()
+        if from_address:
+            if not _looks_like_address(from_address):
+                return admin_app.flash_redirect(
+                    "/settings",
+                    f"From address '{from_address}' is not an e-mail address (expected name@example.com).",
+                    "danger")
+        elif smtp_host:
+            return admin_app.flash_redirect(
+                "/settings", "From address is required when an SMTP host is set.", "danger")
+        recipients_raw = str(form.get("allowed_recipients", "") or "").strip()
+        # split as the save below does, so that what is checked is what is stored
+        for entry in (e.strip() for e in recipients_raw.split("\n" if "\n" in recipients_raw else ",")):
+            if entry and not _looks_like_address(entry):
+                return admin_app.flash_redirect(
+                    "/settings",
+                    f"Allowed recipients: '{entry}' is not an e-mail address or pattern "
+                    f"(expected ops@example.com or *@example.com).",
+                    "danger")
+
     try:
         doc = load_config_document(admin_app.config_path)
         import tomlkit
@@ -502,7 +553,13 @@ async def settings_update(request: Request) -> Response:
         config_section = doc
         for i, part in enumerate(parts):
             if part not in config_section:
-                config_section.add(part, tomlkit.table())
+                # a table whose parts are split in the file ([admin] ... [zabbix.a]
+                # ... [admin.users.x]) comes back as an OutOfOrderTableProxy,
+                # which has no add(): item assignment works for both
+                if hasattr(config_section, "add"):
+                    config_section.add(part, tomlkit.table())
+                else:
+                    config_section[part] = tomlkit.table()
             config_section = config_section[part]
 
         for key in allowed_keys:

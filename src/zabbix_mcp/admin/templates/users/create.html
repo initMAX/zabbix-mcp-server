@@ -18,7 +18,7 @@
 
 <div class="card" style="max-width:480px;">
     {% if error %}
-    <div class="alert alert-danger" style="padding:12px; margin-bottom:16px; border-radius:var(--radius-md); background:rgba(239,68,68,0.1); border:1px solid var(--color-danger); color:var(--color-danger);">
+    <div class="alert alert-danger" role="alert" style="padding:12px; margin-bottom:16px; border-radius:var(--radius-md); background:rgba(239,68,68,0.1); border:1px solid var(--color-danger); color:var(--color-danger-text, var(--color-danger));">
         {{ error }}
     </div>
     {% endif %}
@@ -30,7 +30,7 @@
             {% if edit_mode %}
             <input type="text" id="username" name="username" class="form-input" value="{{ edit_username }}" readonly style="opacity:0.7;">
             {% else %}
-            <input type="text" id="username" name="username" class="form-input" placeholder="Enter username" required autocomplete="off" value="{{ form_username or '' }}"
+            <input type="text" id="username" name="username" class="form-input" placeholder="e.g. jane-doe…" required autocomplete="off" autocapitalize="none" spellcheck="false" value="{{ form_username or '' }}"
                    data-existing-names='{{ existing_usernames | default([]) | tojson }}'>
             {% endif %}
         </div>
@@ -39,7 +39,7 @@
         <div class="form-group">
             <label class="form-label" for="current_password">Current Password <span class="tooltip-icon" tabindex="0" data-tooltip="Required only when changing your own password. Other admins do not need to enter the user's current password.">&#x1F6C8;</span></label>
             <input type="password" id="current_password" name="current_password" class="form-input"
-                   placeholder="Required to change your password" autocomplete="current-password">
+                   placeholder="Required to change your password…" autocomplete="current-password">
             <div class="form-hint">Required when changing your own password.</div>
         </div>
         {% endif %}
@@ -47,15 +47,15 @@
         <div class="form-group">
             <label class="form-label" for="password">{% if edit_mode %}New Password{% else %}Password{% endif %} <span class="tooltip-icon" tabindex="0" data-tooltip="Min 10 characters, must include at least one uppercase letter and one digit. Stored as scrypt hash, never as plaintext.">&#x1F6C8;</span></label>
             <input type="password" id="password" name="password" class="form-input"
-                   placeholder="{% if edit_mode %}Leave empty to keep current{% else %}Enter password{% endif %}"
-                   {% if not edit_mode %}required{% endif %} autocomplete="new-password" oninput="checkPasswordStrength(this.value)">
+                   placeholder="{% if edit_mode %}Leave empty to keep current…{% else %}At least 10 characters…{% endif %}"
+                   {% if not edit_mode %}required{% endif %} autocomplete="new-password" aria-describedby="password-checklist password-hint" oninput="checkPasswordStrength(this.value)">
             <div class="password-strength">
                 <div class="password-strength-bar" id="password-bar"></div>
             </div>
             <ul class="password-checklist" id="password-checklist" style="list-style:none; padding:0; margin:6px 0 0; font-size:0.85rem;">
-                <li id="pw-check-len" style="color:var(--color-muted);"><span class="check-mark">&#x25CB;</span> At least 10 characters</li>
-                <li id="pw-check-upper" style="color:var(--color-muted);"><span class="check-mark">&#x25CB;</span> One uppercase letter</li>
-                <li id="pw-check-digit" style="color:var(--color-muted);"><span class="check-mark">&#x25CB;</span> One digit</li>
+                <li id="pw-check-len" style="color:var(--text-muted);"><span class="check-mark" aria-hidden="true">&#x25CB;</span><span class="sr-only check-state">Not met: </span> At least 10 characters</li>
+                <li id="pw-check-upper" style="color:var(--text-muted);"><span class="check-mark" aria-hidden="true">&#x25CB;</span><span class="sr-only check-state">Not met: </span> One uppercase letter</li>
+                <li id="pw-check-digit" style="color:var(--text-muted);"><span class="check-mark" aria-hidden="true">&#x25CB;</span><span class="sr-only check-state">Not met: </span> One digit</li>
             </ul>
             <div class="form-hint" id="password-hint">{% if edit_mode %}Leave empty to keep current password.{% endif %}</div>
         </div>
@@ -64,23 +64,27 @@
         <div class="form-group">
             <label class="form-label" for="confirm_password">Confirm New Password <span class="tooltip-icon" tabindex="0" data-tooltip="Retype the new password to catch typos before it gets hashed.">&#x1F6C8;</span></label>
             <input type="password" id="confirm_password" name="confirm_password" class="form-input"
-                   placeholder="Repeat new password" autocomplete="new-password">
+                   placeholder="Repeat new password…" autocomplete="new-password">
         </div>
         {% endif %}
 
         <div class="form-group">
             <label class="form-label" for="role">Role <span class="tooltip-icon" tabindex="0" data-tooltip="Admin: full access (users, settings, all writes). Operator: tokens + report templates + view servers. Viewer: read-only browsing of audit log and token list.">&#x1F6C8;</span></label>
             <select id="role" name="role" class="form-select" required>
-                <option value="viewer" {% if edit_role == 'viewer' or form_role == 'viewer' %}selected{% endif %}>Viewer — Read-only access</option>
-                <option value="operator" {% if edit_role == 'operator' or form_role == 'operator' %}selected{% endif %}>Operator — Manage tokens and templates</option>
-                <option value="admin" {% if edit_role == 'admin' or form_role == 'admin' or not edit_mode %}selected{% endif %}>Admin — Full access</option>
+                {# One option is selected, never two: the role being edited, or the one
+                   the form came back with after an error, or Viewer for a new
+                   user (the least access; raise it on purpose). #}
+                {% set _role = (edit_role if edit_mode else form_role) or 'viewer' %}
+                <option value="viewer" {% if _role not in ('operator', 'admin') %}selected{% endif %}>Viewer - Read-only access</option>
+                <option value="operator" {% if _role == 'operator' %}selected{% endif %}>Operator - Manage tokens and templates</option>
+                <option value="admin" {% if _role == 'admin' %}selected{% endif %}>Admin - Full access</option>
             </select>
             <div class="form-hint">Determines what actions the user can perform in the admin portal.</div>
         </div>
 
         <div class="form-group">
             <label class="form-label" for="timezone">Time zone <span class="tooltip-icon" tabindex="0" data-tooltip="IANA name such as Europe/London, or UTC, or system. Carried by the OAuth tokens (ChatGPT, Claude connectors) this user authorizes, so their *_local times and zone-less dates use it.">&#x1F6C8;</span></label>
-            <input type="text" id="timezone" name="timezone" class="form-input" placeholder="Europe/London"
+            <input type="text" id="timezone" name="timezone" class="form-input" placeholder="Europe/London…" spellcheck="false"
                    value="{% if edit_mode %}{{ edit_timezone | default('') }}{% else %}{{ form_timezone | default('') }}{% endif %}" autocomplete="off" style="max-width:260px;">
             <div class="form-hint">Used for OAuth clients this user authorizes. Empty = the zone the browser reports at consent, then the server's zone.</div>
         </div>
@@ -111,9 +115,11 @@ function checkPasswordStrength(password) {
     var setItem = function(id, pass) {
         var el = document.getElementById(id);
         if (!el) return;
-        el.style.color = pass ? 'var(--color-success)' : 'var(--color-muted)';
+        el.style.color = pass ? 'var(--color-success-text, var(--color-success))' : 'var(--text-muted)';
         var mark = el.querySelector('.check-mark');
         if (mark) mark.textContent = pass ? '✔' : '○';
+        var state = el.querySelector('.check-state');
+        if (state) state.textContent = pass ? 'Met: ' : 'Not met: ';
     };
     setItem('pw-check-len', checks.len);
     setItem('pw-check-upper', checks.upper);
@@ -122,7 +128,9 @@ function checkPasswordStrength(password) {
     bar.className = 'password-strength-bar';
     var passed = checks.len + checks.upper + checks.digit;
     if (password.length === 0) {
-        bar.style.width = '0';
+        // No inline width: it would outrank the .strength-* classes and the
+        // bar would stay empty for good after the field was cleared once.
+        bar.style.width = '';
     } else if (passed === 3) {
         bar.classList.add('strength-strong');
     } else if (passed === 2) {

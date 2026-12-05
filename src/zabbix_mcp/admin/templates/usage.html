@@ -13,7 +13,7 @@
         <h1 class="page-title">Usage</h1>
         <p class="page-subtitle">Requests per MCP token and tool: how many, how many failed, how long they took</p>
     </div>
-    {% if available %}<a href="/usage/export{% if query %}?{{ query }}{% endif %}" class="btn btn-ghost">&#x1F4E5; Export CSV</a>{% endif %}
+    {% if available %}<a href="/usage/export{% if query %}?{{ query }}{% endif %}" class="btn btn-ghost"><span aria-hidden="true">&#x1F4E5;</span> Export CSV</a>{% endif %}
 </div>
 
 {% if not available %}
@@ -21,55 +21,72 @@
 {% else %}
 
 {% if not enabled %}
-<div class="alert alert-warning" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); color:var(--color-warning);">
-    Request statistics are switched off (<a href="/settings">Settings</a>, "Usage Statistics"). What was counted before is shown; nothing new is counted.
+<div class="alert alert-warning" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); color:var(--color-warning-text, var(--color-warning));">
+    Request statistics are switched off (<a href="/settings">Settings</a>, &ldquo;Usage Statistics&rdquo;). What was counted before is shown; nothing new is counted.
 </div>
 {% elif not persistent %}
-<div class="alert alert-warning" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); color:var(--color-warning);">
-    The statistics cannot be written to <code>{{ directory or 'disk' }}</code>: they are kept in memory and start again at a restart.
+<div class="alert alert-warning" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); color:var(--color-warning-text, var(--color-warning));">
+    The statistics cannot be written to <code class="wrap-anywhere">{{ directory or 'disk' }}</code>: they are kept in memory and start again at a restart.
 </div>
 {% endif %}
 
-<form method="get" action="/usage" class="filters" id="usage-filters">
-    <select name="period" class="form-select" onchange="this.form.from.value=''; this.form.to.value=''; this.form.submit()">
-        {% for key, label in periods %}
-        <option value="{{ key }}" {% if filters.period == key %}selected{% endif %}>{{ label }}</option>
-        {% endfor %}
-        {% if filters.period == 'custom' %}<option value="custom" selected>Custom dates</option>{% endif %}
-    </select>
-    <input type="text" name="from" class="form-input flatpickr-date" placeholder="From" value="{{ filters.from }}" onchange="this.form.submit()">
-    <input type="text" name="to" class="form-input flatpickr-date" placeholder="To" value="{{ filters.to }}" onchange="this.form.submit()">
-    <select name="token" class="form-select" onchange="this.form.submit()">
-        <option value="">All tokens</option>
-        {% for cid, label in callers %}
-        <option value="{{ cid }}" {% if filters.token == cid %}selected{% endif %}>{{ label }}</option>
-        {% endfor %}
-    </select>
-    <select name="tool" class="form-select" onchange="this.form.submit()">
-        <option value="">All tools</option>
-        {% for name in tools %}
-        <option value="{{ name }}" {% if filters.tool == name %}selected{% endif %}>{{ name }}</option>
-        {% endfor %}
-    </select>
-    {% if filters.token or filters.tool or filters.period != '24h' %}<a href="/usage" class="btn btn-ghost btn-sm">Reset</a>{% endif %}
+<form method="get" action="/usage" class="filters filters-labelled" id="usage-filters">
+    <div class="filter-field">
+        <label for="usage-period">Period</label>
+        <select name="period" id="usage-period" class="form-select">
+            {% for key, label in periods %}
+            <option value="{{ key }}" {% if filters.period == key %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+            <option value="custom" {% if filters.period == 'custom' %}selected{% endif %}>Custom dates</option>
+        </select>
+    </div>
+    <div class="filter-field">
+        <label for="usage-from">From</label>
+        <input type="text" name="from" id="usage-from" aria-describedby="usage-filter-hint" class="form-input flatpickr-date" placeholder="YYYY-MM-DD" value="{{ filters.from }}" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="filter-field">
+        <label for="usage-to">To</label>
+        <input type="text" name="to" id="usage-to" aria-describedby="usage-filter-hint" class="form-input flatpickr-date" placeholder="YYYY-MM-DD" value="{{ filters.to }}" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="filter-field">
+        <label for="usage-token">Token</label>
+        <select name="token" id="usage-token" class="form-select">
+            <option value="">All tokens</option>
+            {% for cid, label in callers %}
+            <option value="{{ cid }}" {% if filters.token == cid %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="filter-field">
+        <label for="usage-tool">Tool</label>
+        <select name="tool" id="usage-tool" class="form-select">
+            <option value="">All tools</option>
+            {% for name in tools %}
+            <option value="{{ name }}" {% if filters.tool == name %}selected{% endif %}>{{ name }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <button type="submit" class="btn btn-primary" id="usage-apply">Apply</button>
+    {% if filters.token or filters.tool or filters.period != '24h' %}<a href="/usage" class="btn btn-ghost">Reset</a>{% endif %}
 </form>
+<div id="usage-filter-hint" class="form-invalid-msg" role="alert" style="display:none; color:var(--color-danger-text, var(--color-danger)); font-size:0.85rem; margin-top:-8px; margin-bottom:12px;"></div>
 
 {% set t = summary.total %}
 <div class="stat-grid" style="margin-top:16px;">
     <div class="stat-card"><div class="stat-content">
-        <div class="stat-value" id="usage-total">{{ t.calls }}</div><div class="stat-label">Requests</div>
+        <div class="stat-value js-num" id="usage-total">{{ t.calls }}</div><div class="stat-label">Requests</div>
         <div class="text-sm text-muted">{{ since }} to {{ until }}</div>
     </div></div>
     <div class="stat-card"><div class="stat-content">
-        <div class="stat-value" style="color:var(--color-success);">{{ t.ok }}</div><div class="stat-label">Successful</div>
+        <div class="stat-value" style="color:var(--color-success-text, var(--color-success));"><span class="js-num">{{ t.ok }}</span></div><div class="stat-label">Successful</div>
     </div></div>
     <div class="stat-card"><div class="stat-content">
-        <div class="stat-value" {% if t.errors %}style="color:var(--color-danger);"{% endif %}>{{ t.errors }}</div><div class="stat-label">Failed</div>
-        <div class="text-sm text-muted">{{ t.error_pct }} % of the requests</div>
+        <div class="stat-value" {% if t.errors %}style="color:var(--color-danger-text, var(--color-danger));"{% endif %}><span class="js-num">{{ t.errors }}</span></div><div class="stat-label">Failed</div>
+        <div class="text-sm text-muted">{{ t.error_pct }}&nbsp;% of the requests</div>
     </div></div>
     <div class="stat-card"><div class="stat-content">
-        <div class="stat-value">{{ t.avg_ms }} <span class="text-sm text-muted">ms</span></div><div class="stat-label">Average time</div>
-        <div class="text-sm text-muted">longest {{ t.max_ms }} ms</div>
+        <div class="stat-value">{{ t.avg_ms }}&nbsp;<span class="text-sm text-muted">ms</span></div><div class="stat-label">Average time</div>
+        <div class="text-sm text-muted">longest {{ t.max_ms }}&nbsp;ms</div>
     </div></div>
 </div>
 
@@ -80,7 +97,7 @@
     </div>
     <div class="card-body">
         {% if peak %}
-        <div class="usage-chart" style="display:flex; align-items:flex-end; gap:2px; height:140px; border-bottom:1px solid var(--border-color, rgba(128,128,128,0.3));">
+        <div class="usage-chart" role="img" aria-label="Requests per {{ 'hour' if summary.hourly else 'day' }} from {{ since }} to {{ until }}: {{ t.calls }} in total, {{ t.errors }} failed, at most {{ peak }} per {{ 'hour' if summary.hourly else 'day' }}. The numbers are in the table below the chart." style="display:flex; align-items:flex-end; gap:2px; height:140px; border-bottom:1px solid var(--border-color, rgba(128,128,128,0.3));">
             {% for slot in summary.series %}
             <div title="{{ slot.label }}: {{ slot.calls }} request(s), {{ slot.errors }} failed, {{ slot.avg_ms }} ms on average" style="flex:1; min-width:2px; height:100%; display:flex; flex-direction:column; justify-content:flex-end;">
                 {% if slot.error_height %}<div style="height:{{ slot.error_height }}%; min-height:2px; background:var(--color-danger);"></div>{% endif %}
@@ -91,6 +108,21 @@
         <div class="text-sm text-muted" style="display:flex; justify-content:space-between; margin-top:4px;">
             <span>{{ summary.series[0].label }}</span><span>{{ summary.series[-1].label }}</span>
         </div>
+        {# The same numbers as text: a bar has only a hover title, which a
+           keyboard, a touch screen and a screen reader do not reach. #}
+        <details class="text-sm" style="margin-top:8px;">
+            <summary style="cursor:pointer;">Show the chart as a table</summary>
+            <div class="table-container" style="margin-top:8px; max-height:280px; overflow-y:auto;">
+                <table id="usage-series">
+                    <thead><tr><th>{{ 'Hour' if summary.hourly else 'Day' }}</th><th class="num">Requests</th><th class="num">Failed</th><th class="num">Average</th></tr></thead>
+                    <tbody>
+                        {% for slot in summary.series if slot.calls %}
+                        <tr><td>{{ slot.label }}</td><td class="num"><span class="js-num">{{ slot.calls }}</span></td><td class="num"><span class="js-num">{{ slot.errors }}</span></td><td class="num">{{ slot.avg_ms }}&nbsp;ms</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </details>
         {% else %}
         <div class="text-muted">No request in this period.</div>
         {% endif %}
@@ -102,15 +134,15 @@
         <span class="text-sm text-muted">a token from config.toml, an OAuth client, or requests without authentication</span></div>
     <div class="card-body"><div class="table-container">
         <table class="table" id="usage-by-token">
-            <thead><tr><th>Token</th><th>Requests</th><th>Successful</th><th>Failed</th><th>Average</th><th>Longest</th><th>Last activity</th></tr></thead>
+            <thead><tr><th>Token</th><th class="num">Requests</th><th class="num">Successful</th><th class="num">Failed</th><th class="num">Average</th><th class="num">Longest</th><th>Last activity</th></tr></thead>
             <tbody>
                 {% for e in summary.by_caller %}
                 <tr>
-                    <td><a href="/usage?{% if filters.period != 'custom' %}period={{ filters.period }}{% else %}from={{ filters.from }}&to={{ filters.to }}{% endif %}&token={{ e.caller | urlencode }}">{{ e.label }}</a>
+                    <td class="wrap-anywhere"><a href="/usage?{% if filters.period != 'custom' %}period={{ filters.period | urlencode }}{% else %}from={{ filters.from | urlencode }}&amp;to={{ filters.to | urlencode }}{% endif %}&amp;token={{ e.caller | urlencode }}{% if filters.tool %}&amp;tool={{ filters.tool | urlencode }}{% endif %}">{{ e.label }}</a>
                         {% if e.kind == 'oauth' %}<span class="badge badge-muted">OAuth</span>{% elif e.kind == 'none' %}<span class="badge badge-warning">open</span>{% endif %}</td>
-                    <td>{{ e.calls }}</td><td>{{ e.ok }}</td>
-                    <td>{% if e.errors %}<span style="color:var(--color-danger);">{{ e.errors }}</span> <span class="text-sm text-muted">({{ e.error_pct }} %)</span>{% else %}0{% endif %}</td>
-                    <td>{{ e.avg_ms }} ms</td><td>{{ e.max_ms }} ms</td>
+                    <td class="num"><span class="js-num">{{ e.calls }}</span></td><td class="num"><span class="js-num">{{ e.ok }}</span></td>
+                    <td class="num">{% if e.errors %}<span style="color:var(--color-danger-text, var(--color-danger));"><span class="js-num">{{ e.errors }}</span></span> <span class="text-sm text-muted">({{ e.error_pct }}&nbsp;%)</span>{% else %}0{% endif %}</td>
+                    <td class="num">{{ e.avg_ms }}&nbsp;ms</td><td class="num">{{ e.max_ms }}&nbsp;ms</td>
                     <td class="text-sm text-muted">{{ e.last_text or '-' }}</td>
                 </tr>
                 {% else %}
@@ -125,14 +157,14 @@
     <div class="card-header"><h2 class="card-title">By tool <span class="tooltip-icon" tabindex="0" data-tooltip="One row per tool that was called in the period, busiest first. '(unknown tool)' are calls to a tool name this server does not have. Click a tool to see only its requests.">&#x1F6C8;</span></h2></div>
     <div class="card-body"><div class="table-container">
         <table class="table" id="usage-by-tool">
-            <thead><tr><th>Tool</th><th>Requests</th><th>Successful</th><th>Failed</th><th>Average</th><th>Longest</th></tr></thead>
+            <thead><tr><th>Tool</th><th class="num">Requests</th><th class="num">Successful</th><th class="num">Failed</th><th class="num">Average</th><th class="num">Longest</th></tr></thead>
             <tbody>
                 {% for e in summary.by_tool %}
                 <tr>
-                    <td class="monospace"><a href="/usage?{% if filters.period != 'custom' %}period={{ filters.period }}{% else %}from={{ filters.from }}&to={{ filters.to }}{% endif %}{% if filters.token %}&token={{ filters.token | urlencode }}{% endif %}&tool={{ e.tool | urlencode }}">{{ e.tool }}</a></td>
-                    <td>{{ e.calls }}</td><td>{{ e.ok }}</td>
-                    <td>{% if e.errors %}<span style="color:var(--color-danger);">{{ e.errors }}</span> <span class="text-sm text-muted">({{ e.error_pct }} %)</span>{% else %}0{% endif %}</td>
-                    <td>{{ e.avg_ms }} ms</td><td>{{ e.max_ms }} ms</td>
+                    <td class="monospace wrap-anywhere"><a href="/usage?{% if filters.period != 'custom' %}period={{ filters.period | urlencode }}{% else %}from={{ filters.from | urlencode }}&amp;to={{ filters.to | urlencode }}{% endif %}{% if filters.token %}&amp;token={{ filters.token | urlencode }}{% endif %}&amp;tool={{ e.tool | urlencode }}">{{ e.tool }}</a></td>
+                    <td class="num"><span class="js-num">{{ e.calls }}</span></td><td class="num"><span class="js-num">{{ e.ok }}</span></td>
+                    <td class="num">{% if e.errors %}<span style="color:var(--color-danger-text, var(--color-danger));"><span class="js-num">{{ e.errors }}</span></span> <span class="text-sm text-muted">({{ e.error_pct }}&nbsp;%)</span>{% else %}0{% endif %}</td>
+                    <td class="num">{{ e.avg_ms }}&nbsp;ms</td><td class="num">{{ e.max_ms }}&nbsp;ms</td>
                 </tr>
                 {% else %}
                 <tr><td colspan="6" class="text-center text-muted" style="padding:16px;">No request in this period</td></tr>
@@ -147,13 +179,13 @@
         <span class="text-sm text-muted">since the server started</span></div>
     <div class="card-body"><div class="table-container">
         <table class="table" id="usage-recent">
-            <thead><tr><th>Time</th><th>Token</th><th>Tool</th><th>Result</th><th>Time taken</th></tr></thead>
+            <thead><tr><th>Time</th><th>Token</th><th>Tool</th><th>Result</th><th class="num">Time taken</th></tr></thead>
             <tbody>
                 {% for r in recent %}
                 <tr>
-                    <td class="text-sm text-muted">{{ r.when }}</td><td>{{ r.label }}</td><td class="monospace">{{ r.tool }}</td>
-                    <td>{% if r.ok %}<span class="badge badge-success">ok</span>{% else %}<span class="badge badge-danger">failed</span>{% endif %}</td>
-                    <td>{{ r.ms }} ms</td>
+                    <td class="text-sm text-muted">{{ r.when }}</td><td class="wrap-anywhere">{{ r.label }}</td><td class="monospace wrap-anywhere">{{ r.tool }}</td>
+                    <td>{% if r.ok %}<span class="badge badge-success">OK</span>{% else %}<span class="badge badge-danger">Failed</span>{% endif %}</td>
+                    <td class="num">{{ r.ms }}&nbsp;ms</td>
                 </tr>
                 {% else %}
                 <tr><td colspan="5" class="text-center text-muted" style="padding:16px;">No request since the server started</td></tr>
@@ -164,9 +196,81 @@
 </div>
 
 <p class="text-sm text-muted" style="margin-top:12px;">
-    Counted per hour and kept for {{ retention_days }} days{% if persistent %} in <code>{{ directory }}</code>{% endif %}.
+    Counted per hour and kept for {{ retention_days }} days{% if persistent %} in <code class="wrap-anywhere">{{ directory }}</code>{% endif %}. Times are in the time zone of the server.
     Only a token's name or id is stored, never its value, and never what a request asked or got.
     The same numbers as JSON: <code>/api/usage</code>.
 </p>
 {% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+// The filters are sent with the Apply button, not on every change: a
+// select that reloads the page while the arrow keys walk its options
+// cannot be used from the keyboard. A date pair wins over the period on
+// the server, so the two are kept in step here.
+(function() {
+    var form = document.getElementById('usage-filters');
+    if (!form) return;
+    var period = form.elements['period'], from = form.elements['from'], to = form.elements['to'];
+    var clearing = false;
+    // flatpickr.clear() dispatches "change" on the input; without the
+    // flag the date handler below would see the other date still filled
+    // and switch the period back to "custom".
+    function clearDates() {
+        clearing = true;
+        [from, to].forEach(function(input) {
+            if (input._flatpickr) input._flatpickr.clear(false); else input.value = '';
+            input.value = '';
+        });
+        clearing = false;
+    }
+    function hint(text) {
+        var el = document.getElementById('usage-filter-hint');
+        el.textContent = text;
+        el.style.display = text ? '' : 'none';
+    }
+    period.addEventListener('change', function() {
+        if (period.value !== 'custom') { clearDates(); hint(''); }
+    });
+    [from, to].forEach(function(input) {
+        input.addEventListener('change', function() {
+            if (clearing) return;
+            if (from.value || to.value) { period.value = 'custom'; hint(''); }
+        });
+    });
+    form.addEventListener('submit', function(e) {
+        // "Custom dates" without a date would silently show the last 24
+        // hours: ask for a date instead of sending the form.
+        if (period.value === 'custom' && !from.value.trim() && !to.value.trim()) {
+            e.preventDefault();
+            hint('Choose a From or a To date for a custom period.');
+            from.focus();
+            return;
+        }
+        var btn = document.getElementById('usage-apply');
+        if (btn) { btn.disabled = true; btn.textContent = 'Loading…'; }
+    });
+    // Dates that came in the address and were not used as typed (not a
+    // date, or From after To) are said out loud; the server falls back
+    // without a word.
+    (function() {
+        var q = new URLSearchParams(location.search);
+        var qf = (q.get('from') || '').trim(), qt = (q.get('to') || '').trim();
+        function isDate(v) { return /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(new Date(v + 'T00:00:00').getTime()); }
+        var bad = [];
+        if (qf && !isDate(qf)) bad.push('From (' + qf.slice(0, 20) + ')');
+        if (qt && !isDate(qt)) bad.push('To (' + qt.slice(0, 20) + ')');
+        if (bad.length) hint(bad.join(' and ') + ' is not a date in the form YYYY-MM-DD and was ignored.');
+        else if (qf && qt && qf > qt) hint('From (' + qf + ') is after To (' + qt + '): the period shown starts and ends on ' + qf + '. Swap the two dates.');
+        var qp = q.get('period');
+        if (!bad.length && qp && !period.querySelector('option[value="' + qp.replace(/["\\]/g, '') + '"]')) hint('The period "' + qp.slice(0, 20) + '" does not exist; the last 24 hours are shown.');
+    })();
+    // Back from the next page (bfcache): the button is usable again.
+    window.addEventListener('pageshow', function() {
+        var btn = document.getElementById('usage-apply');
+        if (btn) { btn.disabled = false; btn.textContent = 'Apply'; }
+    });
+})();
+</script>
 {% endblock %}

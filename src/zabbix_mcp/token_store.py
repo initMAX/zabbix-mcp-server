@@ -22,6 +22,7 @@ Each token has: name, token_hash, scopes, read_only, allowed_ips, expires_at.
 """
 
 import contextvars
+import re
 import hashlib
 import hmac
 import json
@@ -48,6 +49,49 @@ current_client_ip: contextvars.ContextVar[str | None] = contextvars.ContextVar("
 # can only mislead the client that sent it.
 current_request_base: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "current_request_base", default=None)
+# Zabbix API tokens the caller sent along with this request (header
+# ``X-Zabbix-Token``), for servers with ``user_token`` switched on: the call
+# then runs in Zabbix as that user instead of the shared ``api_token``.
+# ``None`` = not an HTTP request of the MCP endpoint (stdio, the admin portal,
+# background work), where the shared credential is the only one there is.
+# A dict (possibly empty) = an MCP request; key ``"*"`` is a token sent
+# without a server name.
+current_zabbix_tokens: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
+    "current_zabbix_tokens", default=None)
+
+ZABBIX_TOKEN_HEADER = "X-Zabbix-Token"
+# What Zabbix issues is 64 hex characters; anything that could not be one is
+# dropped here, so a header can never carry a line break or a second header
+# into the request this server sends to Zabbix.
+_ZABBIX_TOKEN_RE = re.compile(r"^[A-Za-z0-9._~+/-]{16,512}$")
+_ZABBIX_SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+
+def parse_zabbix_token_header(value: str | None) -> dict[str, str]:
+    """``X-Zabbix-Token`` as a mapping of server name to token.
+
+    Two forms: a bare token (key ``"*"``), or ``name=token`` pairs separated
+    by commas for a caller that uses several Zabbix servers, so that a token
+    is only ever sent to the server it belongs to. Malformed parts are
+    dropped; the result may be empty.
+    """
+    tokens: dict[str, str] = {}
+    if not value:
+        return tokens
+    for part in value.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        name, sep, token = part.partition("=")
+        if sep:
+            name, token = name.strip(), token.strip()
+            if not _ZABBIX_SERVER_NAME_RE.match(name):
+                continue
+        else:
+            name, token = "*", part
+        if _ZABBIX_TOKEN_RE.match(token):
+            tokens[name] = token
+    return tokens
 
 
 def check_token_authorization(

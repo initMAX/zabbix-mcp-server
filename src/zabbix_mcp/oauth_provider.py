@@ -444,6 +444,11 @@ class ZmcpOAuthProvider:
         if len(uris) > _MAX_REDIRECT_URIS or any(len(u) > _MAX_REDIRECT_URI_LENGTH for u in uris):
             raise RegistrationError("invalid_redirect_uri",
                                     f"at most {_MAX_REDIRECT_URIS} redirect_uris of at most {_MAX_REDIRECT_URI_LENGTH} characters")
+        for uri in uris:
+            problem = _redirect_uri_problem(uri)
+            if problem:
+                logger.warning("OAuth client registration refused: redirect_uri %r %s", uri[:200], problem)
+                raise RegistrationError("invalid_redirect_uri", f"redirect_uri {uri[:200]!r} {problem}")
         # Mint client_id if the client did not pre-supply one (RFC 7591 §3.2.1).
         if not client_info.client_id:
             client_info.client_id = _new_secret(16)
@@ -951,6 +956,31 @@ class ZmcpOAuthProvider:
                 table.popitem(last=False)
             except KeyError:
                 return
+
+
+#: schemes a browser runs or reads locally instead of handing the code to an app
+_REFUSED_REDIRECT_SCHEMES = frozenset({"javascript", "data", "vbscript", "file", "blob", "about"})
+
+
+def _redirect_uri_problem(uri: str) -> str | None:
+    """Why *uri* may not be registered as a redirect URI, or None.
+
+    Web redirects (http, https) need a host. The custom schemes of native
+    apps (cursor://, vscode://, com.example.app:/cb) are accepted.
+    """
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(uri.strip())
+    except ValueError:
+        return "is not a valid URI"
+    scheme = parts.scheme.lower()
+    if not scheme:
+        return "has no scheme"
+    if scheme in _REFUSED_REDIRECT_SCHEMES:
+        return f"uses the scheme '{scheme}:', which is not allowed"
+    if scheme in ("http", "https") and not parts.hostname:
+        return "has no host"
+    return None
 
 
 def _audience_matches(aud: str, expected: str) -> bool:

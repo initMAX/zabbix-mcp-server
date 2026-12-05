@@ -37,6 +37,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("zabbix_mcp.admin")
 
+#: a flash message: at most this many characters, and fewer than this many bytes
+#: once percent-encoded into its cookie (a browser drops a cookie over 4 KB)
+_FLASH_MAX_CHARS = 500
+_FLASH_MAX_ENCODED = 3000
+
 TEMPLATE_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -286,6 +291,45 @@ class _SecurityHeadersMiddleware:
         await self.app(scope, receive, _wrapped_send)
 
 
+def _wants_html(headers: dict) -> bool:
+    """True for a page navigation or a plain form post of a browser.
+
+    A script (fetch, htmx, anything that asks for JSON) keeps the JSON answer.
+    """
+    accept = headers.get(b"accept", b"").decode("latin-1").lower()
+    if "application/json" in accept or b"hx-request" in headers or b"x-requested-with" in headers:
+        return False
+    return "text/html" in accept
+
+
+def _csrf_expired_page(headers: dict) -> str:
+    """The standalone page for a form whose CSRF token is stale or missing."""
+    import html as _html
+    from urllib.parse import urlsplit
+    back = "/"
+    try:
+        referer = urlsplit(headers.get(b"referer", b"").decode("latin-1"))
+        host = headers.get(b"host", b"").decode("latin-1")
+        path = referer.path
+        if (path.startswith("/") and not path.startswith("//") and "\\" not in path
+                and (not referer.netloc or referer.netloc == host)):
+            back = path
+    except ValueError:
+        pass
+    return (
+        '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        '<title>This form expired - Zabbix MCP</title>\n'
+        '<style>body{font-family:system-ui,sans-serif;max-width:34rem;margin:15vh auto;padding:0 1.5rem;'
+        'line-height:1.5;color:#0d142d;background:#fff}'
+        '@media (prefers-color-scheme:dark){body{color:#e6e9f0;background:#0d142d}a{color:#8fb4ff}}</style>\n'
+        '</head>\n<body>\n<main>\n<h1>This form expired</h1>\n'
+        '<p>The page was open too long, or you signed in again in another tab. Nothing was changed.</p>\n'
+        f'<p><a href="{_html.escape(back, quote=True)}">Go back and reload the page</a></p>\n'
+        '</main>\n</body>\n</html>\n'
+    )
+
+
 class _CsrfMiddleware:
     """ASGI middleware: validate CSRF token on unsafe methods.
 
@@ -399,10 +443,14 @@ class _CsrfMiddleware:
         import hmac as _hmac
         if not submitted or not _hmac.compare_digest(submitted, session.csrf_token):
             logger.warning("CSRF validation failed for user '%s' path=%s", session.user, path)
-            resp = JSONResponse(
-                {"error": "csrf_token_invalid", "error_description": "CSRF token missing or invalid"},
-                status_code=403,
-            )
+            if _wants_html(headers):
+                # a form posted by a browser: a page, not raw JSON
+                resp: Response = HTMLResponse(_csrf_expired_page(headers), status_code=403)
+            else:
+                resp = JSONResponse(
+                    {"error": "csrf_token_invalid", "error_description": "CSRF token missing or invalid"},
+                    status_code=403,
+                )
             await resp(scope, receive, send)
             return
 
@@ -715,15 +763,26 @@ class AdminApp:
             Route("/oauth-clients/{client_id}/scope", oauth_client_scope_update, methods=["POST"]),
             Route("/oauth-clients/{client_id}/settings", oauth_client_settings_update, methods=["POST"]),
             Route("/oauth-clients/{client_id}/revoke", oauth_client_revoke, methods=["POST"]),
+            Route("/favicon.ico", self._favicon, methods=["GET"]),
             Mount("/static", app=StaticFiles(directory=str(STATIC_DIR)), name="static"),
         ]
 
         async def not_found(request: Request, exc: Exception) -> Response:
             """Redirect 404s to dashboard (if logged in) or login."""
+            # only a navigation: a subresource a signed-in browser asks for on its
+            # own (an icon, a source map) set the flash, and the next page showed it
+            navigation = ("text/html" in request.headers.get("accept", "").lower()
+                          and "hx-request" not in request.headers)
+            if request.method == "GET" and not navigation:
+                return Response("Not Found", status_code=404, media_type="text/plain")
             if request.method == "GET":
                 session = self._get_session(request)
                 if session:
-                    return RedirectResponse("/", status_code=303)
+                    # say so: a mistyped or outdated address used to land on
+                    # the dashboard without a word
+                    path = request.url.path
+                    shown = path if len(path) <= 80 else path[:77] + "..."
+                    return self.flash_redirect("/", f"There is no page at {shown}. This is the dashboard.", "warning")
                 return RedirectResponse("/login", status_code=303)
             return HTMLResponse("Not Found", status_code=404)
 
@@ -795,9 +854,14 @@ class AdminApp:
         # Consume flash message from cookie (set by redirects)
         flash_cookie = request.cookies.get("_flash")
         flash_type_cookie = request.cookies.get("_flash_type")
+        flash_fits = bool(flash_cookie) and len(flash_cookie) < _FLASH_MAX_ENCODED
+        if flash_cookie:
+            from urllib.parse import unquote as _unquote
+            flash_cookie = _unquote(flash_cookie)
         if flash_cookie and not ctx.get("flash_message"):
-            # Validate: only accept reasonable flash messages (prevents cookie injection XSS)
-            if len(flash_cookie) <= 500 and flash_type_cookie in (None, "info", "success", "warning", "danger"):
+            # Validate: only accept reasonable flash messages (prevents cookie injection XSS).
+            # The same two limits flash_redirect writes within.
+            if flash_fits and len(flash_cookie) <= _FLASH_MAX_CHARS and flash_type_cookie in (None, "info", "success", "warning", "danger"):
                 ctx["flash_message"] = flash_cookie
                 ctx["flash_type"] = flash_type_cookie or "info"
 
@@ -817,9 +881,46 @@ class AdminApp:
     def flash_redirect(url: str, message: str, flash_type: str = "success", status_code: int = 303) -> RedirectResponse:
         """Redirect with a flash message stored in a cookie."""
         response = RedirectResponse(url, status_code=status_code)
-        response.set_cookie("_flash", message, max_age=10, httponly=True, samesite="strict")
+        if len(message) > _FLASH_MAX_CHARS:
+            # the reader of this cookie drops anything longer, and a message
+            # that long (a validation error quoting a value) was then lost whole
+            message = message[:_FLASH_MAX_CHARS - 3] + "..."
+        # percent-encoded: a cookie value is Latin-1, and a message that quotes
+        # a file name or an address with any other character (c with a caron,
+        # an ellipsis) raised UnicodeEncodeError - the user got a 500 instead
+        from urllib.parse import quote as _quote
+        encoded = _quote(message, safe=" ")
+        if len(encoded) >= _FLASH_MAX_ENCODED:
+            # 500 characters of non-Latin text are more than 4 KB encoded, and a
+            # browser drops a cookie that large: cut by the encoded size, on a
+            # character boundary
+            kept, size = [], 3
+            for char in message[:_FLASH_MAX_CHARS - 3]:
+                size += len(_quote(char, safe=" "))
+                if size >= _FLASH_MAX_ENCODED:
+                    break
+                kept.append(char)
+            encoded = _quote("".join(kept) + "...", safe=" ")
+        response.set_cookie("_flash", encoded, max_age=10, httponly=True, samesite="strict")
         response.set_cookie("_flash_type", flash_type, max_age=10, httponly=True, samesite="strict")
         return response
+
+    def refuse(self, session: Any, back: str, need: str) -> RedirectResponse:
+        """The answer to a request the signed-in role may not make.
+
+        It was a bare redirect to the list page: whoever pressed Save, Delete
+        or Add as a viewer or an operator saw the page come back as if nothing
+        had happened, with their input gone and no reason given.
+        """
+        if not session:
+            return RedirectResponse("/login", status_code=303)
+        article = "an" if need[:1] in "aeio" else "a"
+        return self.flash_redirect(
+            back,
+            f"Not done: this needs {article} {need} account, and you are signed in as "
+            f"'{session.user}' with the role {session.role}. Nothing was changed.",
+            "danger",
+        )
 
     def _get_session(self, request: Request):
         """Extract and validate session from cookie.
@@ -835,7 +936,14 @@ class AdminApp:
         session = self.sessions.validate_session(token)
         if session is None:
             return None
-        from zabbix_mcp.admin.auth import user_still_valid
+        from zabbix_mcp.admin.auth import portal_users, user_still_valid
+        if self.config_path and portal_users(self.config_path) is None:
+            # config.toml cannot be read right now (a syntax error, or an editor
+            # in the middle of writing it): nobody is vouched for, so this
+            # request is not let in - but the session is kept. Ending it meant
+            # that one unreadable moment logged every administrator out, and
+            # that after a syntax error was fixed everybody had to sign in again.
+            return None
         if not user_still_valid(self.config_path, session.user, session.role, session.password_fingerprint or None):
             self.sessions.destroy_session(token)
             logger.info("Session of '%s' ended: the user was deleted or changed", session.user)
@@ -865,6 +973,15 @@ class AdminApp:
         text = "Configuration reloaded. " + result.summary()
         return self.flash_redirect(back, text if len(text) <= 480 else text[:477] + "...",
                                    "warning" if result.pending or result.warnings else "success")
+
+    async def _favicon(self, request: Request) -> Response:
+        """The icon every browser asks for: the logo symbol, or nothing (never a 404)."""
+        icon = STATIC_DIR / "logo-symbol-color.svg"
+        try:
+            body = icon.read_bytes()
+        except OSError:
+            return Response(status_code=204)
+        return Response(body, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
 
     async def _health_api(self, request: Request) -> Response:
         """Health of the Zabbix servers for the dashboard (everything the monitor knows)."""
@@ -1012,12 +1129,14 @@ class AdminApp:
             # log, and a megabyte of it per attempt pushed real entries out.
             self.rate_limiter.check(client_ip)
             return self.render("login.html", request, {
+                "username": username[:64],       # what was typed stays in the field
                 "error": "Invalid username or password.",
             }, status_code=401)
 
         # Rate limit check
         if not self.rate_limiter.check(client_ip):
             return self.render("login.html", request, {
+                "username": username[:64],       # what was typed stays in the field
                 "error": "Too many login attempts. Please wait 5 minutes.",
             }, status_code=429)
 
@@ -1044,6 +1163,7 @@ class AdminApp:
             logger.warning("Failed login attempt for user '%s' from %s", username, client_ip)
             write_audit("login_failure", user=username, ip=client_ip)
             return self.render("login.html", request, {
+                "username": username[:64],       # what was typed stays in the field
                 "error": "Invalid username or password.",
             }, status_code=401)
 

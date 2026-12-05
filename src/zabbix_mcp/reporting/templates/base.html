@@ -15,15 +15,16 @@
   along with this program. If not, see <https://www.gnu.org/licenses/>.
 #}
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
+<title>{% block title %}Report{% endblock %}{% if company %} - {{ company }}{% endif %}</title>
 <style>
 @page {
     size: A4;
     margin: 20mm 15mm 25mm 15mm;
     @bottom-left {
-        content: "{{ generated_at }}";
+        content: "Generated {{ generated_at }}";
         font-size: 8pt;
         color: #666;
     }
@@ -104,8 +105,43 @@ tr:nth-child(even) td {
     min-width: 250px;
 }
 .check {
-    color: #4caf50;
+    color: #2e7d32;
     font-size: 14pt;
+}
+/* a day without data: readable grey (4.5:1 on white and on the striped row) */
+.nodata {
+    color: #6b6b6b;
+}
+/* numbers line up: right-aligned, every digit the same width */
+.num, th.num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.empty-note {
+    color: #555;
+    font-style: italic;
+    margin: 8px 0 14px;
+}
+.legend {
+    font-size: 8pt;
+    color: #555;
+    margin: 6px 0 0;
+}
+/* what belongs together stays on one page */
+h1, h2, h3 {
+    break-after: avoid;
+    page-break-after: avoid;
+}
+tr, .gauge-container, .metric-box {
+    break-inside: avoid;
+    page-break-inside: avoid;
+}
+thead {
+    display: table-header-group;      /* the header row repeats on every page of a long table */
+}
+td, th {
+    overflow-wrap: break-word;        /* a long host or interface name wraps instead of widening the table */
 }
 .cross {
     color: #d32f2f;
@@ -133,6 +169,7 @@ tr:nth-child(even) td {
     background: #e0e0e0;
     border-radius: 6px;
     position: relative;
+    overflow: hidden;                 /* a value over 100 % does not leave its track */
 }
 .bar-fill {
     height: 100%;
@@ -150,6 +187,7 @@ tr:nth-child(even) td {
 .page-break {
     page-break-before: always;
 }
+{% block extra_style %}{% endblock %}
 </style>
 </head>
 <body>

@@ -552,9 +552,13 @@ def _handle_consent_step(
     if not granted:
         # The operator unticked everything -- treat as a deny since an
         # empty grant is functionally useless and likely an accident.
+        # The sign-in is still open (nothing was consumed), so the way out
+        # is one step back. The page used to stop at "pick at least one
+        # scope" with no form to pick it on.
         return _render_error_page(
-            "You did not grant any scope. Either pick at least one scope "
-            "or click Deny to cancel.",
+            "Nothing was granted: no scope was ticked. Go back one page in "
+            "your browser, tick at least one scope and press Allow again, "
+            "or press Deny there to cancel the sign-in.",
             status_code=400,
         )
 

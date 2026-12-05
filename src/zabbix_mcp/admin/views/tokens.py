@@ -171,6 +171,9 @@ def _get_global_context(admin_app) -> dict:
 BULK_DELETE_MAX = 500
 
 
+_NO_SERVER_PICKED = "Pick at least one Zabbix server, or choose All servers."
+
+
 def _validate_and_dedupe_ips(ip_lines: list[str]) -> tuple[list[str], str | None]:
     """Validate and deduplicate an IP allowlist (token IP Restriction).
 
@@ -220,6 +223,15 @@ def _beyond_role(role: str, scopes) -> list[str]:
         allowed.update(TOOL_GROUPS.get(group, []))
     return [s for s in (scopes or ["*"]) if s not in allowed]
 
+def _role_scope_cap(role: str) -> list[str]:
+    """The scope groups *role* may put on a token, for the form's default
+    and its hints: ["*"] for an admin, the role's cap otherwise."""
+    if role == "admin":
+        return ["*"]
+    from zabbix_mcp.oauth_login import _scope_cap_for_role
+    return sorted(_scope_cap_for_role(role))
+
+
 async def token_list(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
@@ -230,6 +242,10 @@ async def token_list(request: Request) -> Response:
     return admin_app.render("tokens/list.html", request, {
         "active": "tokens",
         "tokens": tokens,
+        # the tokens this role may edit, duplicate, revoke or regenerate: the
+        # page offered all of that on every token and the handler then refused
+        "manageable_token_ids": [t.id for t in tokens
+                                 if session.role != "viewer" and not _beyond_role(session.role, t.scopes)],
     })
 
 
@@ -239,12 +255,7 @@ async def token_create(request: Request) -> Response:
     if not session:
         return RedirectResponse("/login", status_code=303)
     if session.role == "viewer":
-        return admin_app.render("tokens/list.html", request, {
-            "active": "tokens",
-            "tokens": admin_app.token_store.list_tokens(),
-            "flash_message": "Insufficient permissions.",
-            "flash_type": "danger",
-        })
+        return admin_app.refuse(session, "/tokens", "operator")
 
     # Capture return_to so the form (and any error re-renders) can pass
     # it through. Used by the Client Wizard chain: /tokens/create?return_to=/wizard...
@@ -277,6 +288,7 @@ async def token_create(request: Request) -> Response:
                 ctx["form_timezone"] = getattr(src, "timezone", None) or ""
                 ctx["duplicated_from_name"] = src.name
         ctx.update(_get_global_context(admin_app))
+        ctx["role_scope_cap"] = _role_scope_cap(session.role)
         return admin_app.render("tokens/create.html", request, ctx)
 
     # POST — create token
@@ -306,6 +318,7 @@ async def token_create(request: Request) -> Response:
             "form_timezone": str(form.get("timezone", "") or ""),
         }
         ctx.update(_get_global_context(admin_app))
+        ctx["role_scope_cap"] = _role_scope_cap(session.role)
         return admin_app.render("tokens/create.html", request, ctx)
 
     if not name:
@@ -379,8 +392,13 @@ async def token_create(request: Request) -> Response:
     # configured Zabbix server (or is the wildcard '*'). Without this
     # check a typo silently locks the token out of every server at
     # call time with no UI hint where the mismatch is.
-    servers_raw = str(form.get("allowed_servers", "*")).strip()
-    allowed_servers = [s.strip() for s in servers_raw.split(",") if s.strip()] if servers_raw else ["*"]
+    # No chip selected arrives as an empty value, and that was stored as ["*"]:
+    # every server, the opposite of what was chosen. "*" is stored only when
+    # the form sends it.
+    servers_raw = str(form.get("allowed_servers", "") or "").strip()
+    allowed_servers = [s.strip() for s in servers_raw.split(",") if s.strip()]
+    if not allowed_servers:
+        return _err(_NO_SERVER_PICKED)
     known_servers = set(admin_app.client_manager.server_names)
     for sname in allowed_servers:
         if sname == "*":
@@ -447,11 +465,8 @@ async def token_create(request: Request) -> Response:
         write_audit("token_create", user=session.user, target_type="token", target_id=token_id, ip=client_ip)
     except Exception as e:
         logger.error("Failed to create token: %s", e)
-        return admin_app.render("tokens/create.html", request, {
-            "active": "tokens",
-            "return_to": return_to,
-            "error": f"Failed to save: {e}",
-        })
+        # through _err: the form comes back with what was typed, not empty
+        return _err(f"Not created: config.toml could not be updated ({e.__class__.__name__}: {e}).")
 
     # If the operator started from the wizard, build a continue link
     # back to it with the new token id appended.
@@ -482,6 +497,9 @@ async def token_detail(request: Request) -> Response:
     if not token:
         return RedirectResponse("/tokens", status_code=303)
 
+    if request.method == "POST" and session.role == "viewer":
+        # it fell through to the page as if the save had simply done nothing
+        return admin_app.refuse(session, f"/tokens/{token_id}", "operator")
     if request.method == "POST" and session.role != "viewer" and _beyond_role(session.role, token.scopes):
         return admin_app.flash_redirect(
             f"/tokens/{token_id}",
@@ -595,19 +613,24 @@ async def token_detail(request: Request) -> Response:
                 )
             updates["expires_at"] = expires_at
 
-        servers_raw = str(form.get("allowed_servers", "*")).strip()
-        servers_list = [s.strip() for s in servers_raw.split(",") if s.strip()] if servers_raw else ["*"]
-        known_servers = set(admin_app.client_manager.server_names)
-        for sname in servers_list:
-            if sname == "*":
-                continue
-            if sname not in known_servers:
-                return admin_app.flash_redirect(
-                    f"/tokens/{token_id}",
-                    f"Allowed server '{sname}' is not a configured Zabbix server. Known: {', '.join(sorted(known_servers)) or '(none)'}.",
-                    "danger",
-                )
-        updates["allowed_servers"] = servers_list
+        # An empty selection is refused (it was stored as ["*"], every server).
+        # A form without the field at all leaves the stored list as it is.
+        if "allowed_servers" in form:
+            servers_raw = str(form.get("allowed_servers", "") or "").strip()
+            servers_list = [s.strip() for s in servers_raw.split(",") if s.strip()]
+            if not servers_list:
+                return admin_app.flash_redirect(f"/tokens/{token_id}", _NO_SERVER_PICKED, "danger")
+            known_servers = set(admin_app.client_manager.server_names)
+            for sname in servers_list:
+                if sname == "*":
+                    continue
+                if sname not in known_servers:
+                    return admin_app.flash_redirect(
+                        f"/tokens/{token_id}",
+                        f"Allowed server '{sname}' is not a configured Zabbix server. Known: {', '.join(sorted(known_servers)) or '(none)'}.",
+                        "danger",
+                    )
+            updates["allowed_servers"] = servers_list
 
         # Per-client time zone (issue #75). Text field: a value is
         # validated and written, blank clears the key (= inherit) so
@@ -679,6 +702,8 @@ async def token_detail(request: Request) -> Response:
             ctx["usage_30d"] = stats.summary(now - 30 * 86400, now, caller=token_id)["total"]
     except Exception:  # noqa: BLE001 - the page works without the numbers
         logger.debug("Usage of token %s not read", token_id, exc_info=True)
+    ctx["can_manage"] = session.role != "viewer" and not _beyond_role(session.role, token.scopes)
+    ctx["role_scope_cap"] = _role_scope_cap(session.role)
     return admin_app.render("tokens/detail.html", request, ctx)
 
 
@@ -686,7 +711,7 @@ async def token_revoke(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
     if not session or session.role == "viewer":
-        return RedirectResponse("/tokens", status_code=303)
+        return admin_app.refuse(session, "/tokens", "operator")
 
     token_id = request.path_params["token_id"]
     existing = admin_app.token_store.get_token(token_id)
@@ -732,7 +757,7 @@ async def token_regenerate(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
     if not session or session.role == "viewer":
-        return RedirectResponse("/tokens", status_code=303)
+        return admin_app.refuse(session, "/tokens", "operator")
 
     token_id = request.path_params["token_id"]
     token = admin_app.token_store.get_token(token_id)
@@ -772,7 +797,7 @@ async def token_delete(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
     if not session or session.role != "admin":
-        return RedirectResponse("/tokens", status_code=303)
+        return admin_app.refuse(session, "/tokens", "admin")
 
     token_id = request.path_params["token_id"]
     try:
@@ -814,7 +839,7 @@ async def token_bulk_delete(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
     if not session or session.role != "admin":
-        return RedirectResponse("/tokens", status_code=303)
+        return admin_app.refuse(session, "/tokens", "admin")
 
     form = await request.form()
     ids = [str(s).strip() for s in form.getlist("ids") if str(s).strip()]

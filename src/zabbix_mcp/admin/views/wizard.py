@@ -250,6 +250,9 @@ def _resolve_url_context(
             "needs_override": False,
             "detected_ips": [],
             "url": url,
+            # scheme://host[:port] without the transport path: the OAuth
+            # endpoints live at the root, not under /mcp
+            "origin": url[: -len(path)],
             "public_url_locked": True,
         }
 
@@ -275,6 +278,7 @@ def _resolve_url_context(
         "needs_override": needs_override,
         "detected_ips": detected_ips,
         "url": url,
+        "origin": url.rsplit("/", 1)[0] if url.rsplit("/", 1)[-1] in ("mcp", "sse") else url,
         "public_url_locked": False,
     }
 
@@ -298,10 +302,12 @@ def _render_snippet(
     if auth_mode == "oauth":
         tmpl_str = client_meta.get("oauth_template") or tmpl_str
     try:
+        origin = url.rsplit("/", 1)[0] if url.rsplit("/", 1)[-1] in ("mcp", "sse") else url
         return Template(tmpl_str).render(
             server_key=server_key,
             transport=transport,
             url=url,
+            origin=origin,
             token=token,
         )
     except Exception as exc:
@@ -420,7 +426,9 @@ async def wizard_view(request: Request) -> Response:
     # "oauth" in its auth_modes. The default falls back to bearer so a
     # bookmark from before the OAuth feature still renders correctly.
     client_auth_modes: list[str] = ["bearer"]
-    effective_auth_mode = "bearer"
+    # before a client is chosen the requested mode stands (it used to fall
+    # back to bearer, so picking OAuth in step 2 led to a Bearer step 4)
+    effective_auth_mode = "oauth" if (auth_mode == "oauth" and oauth_enabled) else "bearer"
     auth_mode_choices: list[str] = []
     if selected_client:
         client_auth_modes = list(selected_client.get("auth_modes") or ["bearer"])
@@ -503,7 +511,27 @@ async def wizard_view(request: Request) -> Response:
             return_to += f"&client={quote_plus(client_id)}"
 
 
+    # Zabbix servers that take the caller's own Zabbix API token (header
+    # X-Zabbix-Token, [zabbix.<name>].user_token), as the running server has
+    # them now; empty while [server].allow_user_token is off.
+    caller_token_servers: list[dict] = []
+    try:
+        live = admin_app.config
+        if getattr(live.server, "allow_user_token", False):
+            for zname, zcfg in live.zabbix_servers.items():
+                mode = getattr(zcfg, "user_token", "off")
+                if mode in ("allowed", "required"):
+                    caller_token_servers.append({"name": zname, "mode": mode})
+    except Exception:  # noqa: BLE001 - the wizard is shown without the hint
+        caller_token_servers = []
+    if len(caller_token_servers) == 1:
+        caller_token_header = "<your Zabbix API token>"
+    else:
+        caller_token_header = ", ".join(f"{c['name']}=<Zabbix API token for {c['name']}>" for c in caller_token_servers)
+
     return admin_app.render("wizard.html", request, {
+        "caller_token_servers": caller_token_servers,
+        "caller_token_header": caller_token_header,
         "active": "wizard",
         "page_title": "Client MCP Wizard",
         # Step 1 data

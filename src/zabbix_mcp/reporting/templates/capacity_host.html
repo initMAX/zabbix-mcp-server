@@ -16,6 +16,8 @@
 #}
 {% extends "base.html" %}
 
+{% block title %}Host Capacity Report{% endblock %}
+
 {% block content %}
 <div class="header">
     <div class="header-left">
@@ -23,44 +25,50 @@
     </div>
     {% if logo_base64 %}
     <div class="header-right">
-        <img src="{{ logo_base64 }}" alt="Logo">
+        <img src="{{ logo_base64 }}" alt="{{ company or 'Company' }} logo">
     </div>
     {% endif %}
 </div>
 
-<h1>{{ company }} / Capacity Report</h1>
+<h1>{% if company %}{{ company }} / {% endif %}Capacity Report</h1>
 
 <h2>General Information</h2>
 <table class="info-table">
     <tr>
-        <th>Company</th>
+        <th scope="row">Company</th>
         <td>{{ company }}</td>
     </tr>
     <tr>
-        <th>Report Type</th>
+        <th scope="row">Report Type</th>
         <td>Host</td>
     </tr>
     <tr>
-        <th>Report Period</th>
-        <td>{{ period_from }} &mdash; {{ period_to }}</td>
+        <th scope="row">Report Period</th>
+        <td>{{ period_from }} - {{ period_to }}</td>
     </tr>
     <tr>
-        <th>Number of Hosts</th>
+        <th scope="row">Number of Hosts</th>
         <td>{{ hosts | length }}</td>
     </tr>
 </table>
 
 <h2>Average Component Usage per Host</h2>
 
+{% if not metrics %}
+<p class="empty-note">No hosts were found for this selection.</p>
+{% endif %}
 {% for metric in metrics %}
 <h3>{{ metric.label }}</h3>
+{% if not metric.rows %}
+<p class="empty-note">No data for this metric in the period: no host of the selection has a matching item with trend data.</p>
+{% else %}
 <table>
     <thead>
         <tr>
-            <th style="width: 30%;">Endpoint</th>
-            <th style="width: 30%;">Avg Usage</th>
-            <th style="width: 20%;">Min Usage</th>
-            <th style="width: 20%;">Max Usage</th>
+            <th scope="col" style="width: 30%;">Endpoint</th>
+            <th scope="col" style="width: 30%;">Avg Usage</th>
+            <th scope="col" class="num" style="width: 20%;">Min Usage</th>
+            <th scope="col" class="num" style="width: 20%;">Max Usage</th>
         </tr>
     </thead>
     <tbody>
@@ -71,16 +79,22 @@
                 <div style="display: flex; align-items: center; gap: 8px;">
                     <div class="bar" style="flex: 1;">
                         <div class="bar-fill {% if row.avg < 60 %}green{% elif row.avg < 85 %}yellow{% else %}red{% endif %}"
-                             style="width: {{ row.avg }}%;"></div>
+                             style="width: {{ [[row.avg, 0] | max, 100] | min }}%;"></div>
                     </div>
                     <span>{{ "%.1f"|format(row.avg) }}%</span>
                 </div>
             </td>
-            <td>{{ "%.1f"|format(row.min) }}%</td>
-            <td>{{ "%.1f"|format(row.max) }}%</td>
+            <td class="num">{{ "%.1f"|format(row.min) }}%</td>
+            <td class="num">{{ "%.1f"|format(row.max) }}%</td>
         </tr>
         {% endfor %}
     </tbody>
 </table>
+{% if hosts is defined and (hosts | length) > (metric.rows | length) %}
+<p class="legend">{{ (hosts | length) - (metric.rows | length) }} of {{ hosts | length }} hosts have no data for this metric and are not listed.</p>
+{% endif %}
+{% endif %}
 {% endfor %}
+{% if metrics | selectattr("rows") | list %}<p class="legend">Bar colour: green below 60&nbsp;%, orange from 60&nbsp;%, red from 85&nbsp;% average usage.</p>
+{% endif %}
 {% endblock %}

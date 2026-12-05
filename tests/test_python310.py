@@ -57,3 +57,55 @@ class TestPython310(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestGlobalBeforeUse(unittest.TestCase):
+    """``global X`` after X is used or assigned in the same function is a SyntaxError
+    on Python 3.10 - 3.12 and accepted by newer ones. The unit run here is on a
+    newer Python, so this is checked on the syntax tree. v1.46 nearly shipped
+    such a function in the audit writer: the server would not have started on
+    Ubuntu 22.04."""
+
+    def test_no_function_declares_a_global_after_touching_the_name(self):
+        import ast
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent / "src" / "zabbix_mcp"
+        offenders = []
+        for path in sorted(root.rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for func in ast.walk(tree):
+                if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                def own(node):
+                    """The nodes of this function's own scope (nested functions and classes are scopes of their own)."""
+                    for child in ast.iter_child_nodes(node):
+                        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                            continue
+                        yield child
+                        yield from own(child)
+                nodes = list(own(func))
+                declared = {}
+                for node in nodes:
+                    if isinstance(node, (ast.Global, ast.Nonlocal)):
+                        for name in node.names:
+                            declared.setdefault(name, node)
+                if not declared:
+                    continue
+                # Python <= 3.12 walks a try statement as body, else, handlers,
+                # finally - not in source order - so "earlier line" is not the
+                # rule. The rule checked: within this function, the name occurs
+                # only AFTER the declaration and in the same block as it (the
+                # statements that follow it in the list it stands in).
+                for name, decl in declared.items():
+                    allowed: set[int] = set()
+                    for holder in [func] + nodes:
+                        for field in ("body", "orelse", "finalbody"):
+                            block = getattr(holder, field, None)
+                            if isinstance(block, list) and decl in block:
+                                for stmt in block[block.index(decl) + 1:]:
+                                    allowed.update(id(n) for n in ast.walk(stmt))
+                    for node in nodes:
+                        if isinstance(node, ast.Name) and node.id == name and id(node) not in allowed:
+                            offenders.append(f"{path.relative_to(root)}:{node.lineno} {name} is used outside the "
+                                             f"statements that follow its global/nonlocal declaration (line {decl.lineno})")
+        self.assertEqual(offenders, [])

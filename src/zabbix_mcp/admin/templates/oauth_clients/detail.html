@@ -14,30 +14,32 @@
         <p class="page-subtitle">OAuth client registration details. <a href="/oauth-clients">Back to all clients</a>.</p>
     </div>
     {% if can_revoke %}
-    <form method="post" action="/oauth-clients/{{ client.id | urlencode }}/revoke" style="display:inline;" onsubmit="return confirm('Revoke OAuth client &quot;' + {{ client.name | tojson | forceescape }} + '&quot;? This deletes the registration AND invalidates every access/refresh token it currently holds.');">
+    <form id="revoke-client-form" method="post" action="/oauth-clients/{{ client.id | urlencode }}/revoke" style="display:inline;">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <button type="submit" class="btn btn-danger">Revoke client</button>
+        {# The name goes through a data attribute (autoescaped), not into
+           an inline handler, so quotes in it cannot break the markup. #}
+        <button type="button" class="btn btn-danger" id="revoke-client-btn" data-client-name="{{ client.name }}">Revoke client</button>
     </form>
     {% endif %}
 </div>
 
 <div class="card">
-    <h3 class="card-title">
+    <h2 class="card-title">
         Identity
         <span class="tooltip-icon" tabindex="0" data-tooltip="Client metadata stored in [oauth_clients.<id>] in config.toml. Persists across server restart; only revoke removes it.">&#x1F6C8;</span>
-    </h3>
+    </h2>
     <table class="data-table" style="margin-top: 10px;">
         <tbody>
             <tr>
-                <td style="width: 220px;"><strong>Client name</strong></td>
+                <th scope="row" class="kv" style="width: 220px;">Client name</th>
                 <td>{{ client.name }}</td>
             </tr>
             <tr>
-                <td><strong>Client ID</strong></td>
+                <th scope="row" class="kv">Client ID</th>
                 <td><code style="word-break: break-all;">{{ client.id }}</code></td>
             </tr>
             <tr>
-                <td><strong>Token endpoint auth</strong></td>
+                <th scope="row" class="kv">Token endpoint auth</th>
                 <td>
                     {% if client.token_endpoint_auth_method == "none" %}
                         <span class="badge badge-muted">public (PKCE only)</span>
@@ -48,18 +50,18 @@
                 </td>
             </tr>
             <tr>
-                <td><strong>Registered</strong></td>
-                <td>{{ client.issued_human }}</td>
+                <th scope="row" class="kv">Registered</th>
+                <td>{% if client.client_id_issued_at %}<time class="js-local-time" data-epoch="{{ client.client_id_issued_at }}">{{ client.issued_human }}</time>{% else %}{{ client.issued_human }}{% endif %}</td>
             </tr>
         </tbody>
     </table>
 </div>
 
 <div class="card" style="margin-top: 16px;">
-    <h3 class="card-title">
+    <h2 class="card-title">
         Redirect URIs ({{ client.redirect_uris | length }})
         <span class="tooltip-icon" tabindex="0" data-tooltip="OAuth-spec exact match: only these URIs may receive the authorization code. Anything else returns invalid_redirect_uri at /authorize. Set at registration time and immutable from this UI - revoke + re-register the client to change them.">&#x1F6C8;</span>
-    </h3>
+    </h2>
     <div class="text-sm text-muted" style="margin-bottom: 8px;">
         OAuth-spec exact match: a token will be issued only when the client redirects the user-agent to one of these exact URIs.
     </div>
@@ -75,10 +77,10 @@
 </div>
 
 <div class="card" style="margin-top: 16px;">
-    <h3 class="card-title">
+    <h2 class="card-title">
         Granted scope
         <span class="tooltip-icon" tabindex="0" data-tooltip="Tool groups the client may request at /authorize. Operator can narrow / widen this without revoking the client. Active sessions keep the scopes they were minted with; the change applies to the next /authorize the client runs.">&#x1F6C8;</span>
-    </h3>
+    </h2>
     {% if can_edit %}
     <form method="post" action="/oauth-clients/{{ client.id | urlencode }}/scope">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -87,6 +89,7 @@
             valid until they expire - revoke the client to invalidate them
             immediately.
         </div>
+        <div role="group" aria-label="Scopes the client may request">
         {% for s in scope_catalog %}
         <label style="display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border: 1px solid var(--border-color); border-radius: var(--radius-md); margin-bottom: 6px; background: var(--bg-input); {% if s.is_wildcard %}border-color: var(--color-warning); background: var(--color-warning-light);{% endif %}">
             <input type="checkbox" name="scope" value="{{ s.id }}" {% if s.checked %}checked{% endif %} style="width: 16px; height: 16px; flex-shrink: 0; margin-top: 2px; accent-color: var(--color-primary);">
@@ -100,6 +103,7 @@
             </div>
         </label>
         {% endfor %}
+        </div>
         <button type="submit" class="btn btn-primary" style="margin-top: 10px;">Save scope</button>
     </form>
     {% else %}
@@ -113,26 +117,26 @@
 
 {% if can_edit %}
 <div class="card" style="margin-top: 16px;">
-    <h3 class="card-title">
+    <h2 class="card-title">
         Hardening
         <span class="tooltip-icon" tabindex="0" data-tooltip="Per-client IP allowlist and TTL overrides. Both override the [oauth] global defaults; leave TTL fields empty to inherit. Active access tokens stay valid until they naturally expire; the new TTL applies to the next /token from this client.">&#x1F6C8;</span>
-    </h3>
+    </h2>
     <form method="post" action="/oauth-clients/{{ client.id | urlencode }}/settings">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="form-group">
             <label class="form-label" for="allowed_ips">Allowed IP addresses / CIDR ranges (one per line)</label>
-            <textarea id="allowed_ips" name="allowed_ips" class="form-input" rows="3" placeholder="e.g.&#10;185.74.63.151&#10;10.0.0.0/24" style="font-family: var(--font-mono); font-size: 0.85rem;">{{ client.allowed_ips | join('\n') }}</textarea>
+            <textarea id="allowed_ips" name="allowed_ips" spellcheck="false" autocomplete="off" class="form-input" rows="3" placeholder="e.g.&#10;203.0.113.10&#10;10.0.0.0/24" style="font-family: var(--font-mono); font-size: 0.85rem;">{{ client.allowed_ips | join('\n') }}</textarea>
             <div class="text-sm text-muted" style="margin-top: 4px;">Empty = no restriction. The check runs on /token (authorization-code exchange) so a client whose IP changes mid-session keeps its existing access token until expiry, but cannot get a fresh one without satisfying the allowlist again. CIDR notation supported (parity with [tokens.X].allowed_ips).</div>
         </div>
         <div style="display: flex; gap: 16px; flex-wrap: wrap;">
             <div class="form-group" style="flex: 1; min-width: 240px;">
                 <label class="form-label" for="access_token_ttl_seconds">Access token TTL (seconds)</label>
-                <input type="text" id="access_token_ttl_seconds" name="access_token_ttl_seconds" class="form-input" value="{{ client.access_token_ttl_seconds }}" placeholder="default ({{ default_access_ttl }})">
+                <input type="number" min="60" max="2592000" step="1" inputmode="numeric" id="access_token_ttl_seconds" name="access_token_ttl_seconds" class="form-input" value="{{ client.access_token_ttl_seconds }}" placeholder="default ({{ default_access_ttl }})">
                 <div class="text-sm text-muted" style="margin-top: 4px;">60-2592000. Empty = use [oauth].access_token_ttl_seconds.</div>
             </div>
             <div class="form-group" style="flex: 1; min-width: 240px;">
                 <label class="form-label" for="refresh_token_ttl_seconds">Refresh token TTL (seconds)</label>
-                <input type="text" id="refresh_token_ttl_seconds" name="refresh_token_ttl_seconds" class="form-input" value="{{ client.refresh_token_ttl_seconds }}" placeholder="default ({{ default_refresh_ttl }})">
+                <input type="number" min="60" max="31536000" step="1" inputmode="numeric" id="refresh_token_ttl_seconds" name="refresh_token_ttl_seconds" class="form-input" value="{{ client.refresh_token_ttl_seconds }}" placeholder="default ({{ default_refresh_ttl }})">
                 <div class="text-sm text-muted" style="margin-top: 4px;">60-31536000 (365 days). Empty = use [oauth].refresh_token_ttl_seconds.</div>
             </div>
         </div>
@@ -142,21 +146,21 @@
 {% endif %}
 
 <div class="card" style="margin-top: 16px;">
-    <h3 class="card-title">
+    <h2 class="card-title">
         Live tokens
-        <span class="tooltip-icon" tabindex="0" data-tooltip="Access tokens (1h TTL) and refresh tokens (30-day TTL, rotated on each use) currently held in memory for this client. Server restart drops them; clients then re-auth via the refresh-token rotation flow or trigger a fresh /oauth/login.">&#x1F6C8;</span>
-    </h3>
+        <span class="tooltip-icon" tabindex="0" data-tooltip="Access tokens (they live {{ client.access_token_ttl_seconds or default_access_ttl }} s) and refresh tokens (they live {{ client.refresh_token_ttl_seconds or default_refresh_ttl }} s and are rotated on each use) currently held in memory for this client. Server restart drops them; clients then re-auth via the refresh-token rotation flow or trigger a fresh /oauth/login.">&#x1F6C8;</span>
+    </h2>
     <div class="text-sm text-muted" style="margin-bottom: 8px;">
         Tokens currently held in memory by the running MCP server. Server restart drops these (clients re-authenticate via refresh or fresh login).
     </div>
     <table class="data-table">
         <tbody>
             <tr>
-                <td style="width: 220px;"><strong>Active access tokens</strong></td>
+                <th scope="row" class="kv" style="width: 220px;">Active access tokens</th>
                 <td><span class="badge badge-success">{{ client.active_access_tokens }}</span></td>
             </tr>
             <tr>
-                <td><strong>Active refresh tokens</strong></td>
+                <th scope="row" class="kv">Active refresh tokens</th>
                 <td><span class="badge badge-muted">{{ client.active_refresh_tokens }}</span></td>
             </tr>
         </tbody>
@@ -164,10 +168,10 @@
 </div>
 
 <div class="card" style="margin-top: 16px;">
-    <h3 class="card-title">
+    <h2 class="card-title">
         Grant types
         <span class="tooltip-icon" tabindex="0" data-tooltip="Which OAuth 2.1 grant types this client is allowed to use at /token. authorization_code is the browser flow, refresh_token rotates expired access tokens.">&#x1F6C8;</span>
-    </h3>
+    </h2>
     {% if client.grant_types %}
     {% for gt in client.grant_types %}
     <code style="margin-right: 6px;">{{ gt }}</code>
@@ -176,4 +180,23 @@
     <span class="text-muted">none</span>
     {% endif %}
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// The same confirm modal as on the list of clients, not the browser's own.
+(function() {
+    var btn = document.getElementById('revoke-client-btn');
+    if (!btn) return;
+    btn.addEventListener('click', function() {
+        showConfirm(
+            'Revoke OAuth client',
+            'Revoke \u201c' + (btn.dataset.clientName || '(unknown)') + '\u201d? This deletes the registration AND invalidates every access/refresh token it currently holds.',
+            'Revoke',
+            'btn-danger',
+            function() { document.getElementById('revoke-client-form').submit(); }
+        );
+    });
+})();
+</script>
 {% endblock %}

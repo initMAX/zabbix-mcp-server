@@ -135,6 +135,19 @@ def graph_render(
         if not 50 <= height <= 2048:
             return _error_json(f"height must be between 50 and 2048, got {height}.")
 
+        # With [zabbix.<server>].user_token on and a token from the caller,
+        # the picture itself is still fetched with the server's frontend
+        # credentials (chart2.php takes no API token on Zabbix 6.0+), so the
+        # caller's right to see this graph is asked of Zabbix first, under
+        # the caller's own token. Raises when the mode is "required" and the
+        # request has no token.
+        if client_manager.caller_token(server_name) is not None:
+            visible = client_manager.call(
+                server_name, "graph.get", {"graphids": [graphid], "output": ["graphid"]})
+            if not visible:
+                return _error_json(
+                    f"Graph {graphid} does not exist or your Zabbix user has no permission to it.")
+
         # --- Resolve Zabbix frontend URL ---
         srv_config = client_manager.get_server_config(server_name)
         base_url = srv_config.url.rstrip("/")

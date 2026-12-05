@@ -111,6 +111,26 @@ class RateLimitError(Exception):
     """Raised when the rate limit is exceeded."""
 
 
+# What the Zabbix calls of the current tool call actually used, for its audit
+# row: the tool wrapper puts an empty dict here and ``ClientManager.call``
+# fills it in. A dict, not a value: the calls run in worker threads with a
+# copy of the context, and a copy shares the dict but not a rebinding.
+import contextvars as _contextvars
+
+current_call_record: "_contextvars.ContextVar[dict | None]" = _contextvars.ContextVar(
+    "current_call_record", default=None)
+# True while one tool call makes many Zabbix calls of its own (a report over a
+# host group): the tool call was counted once against the caller's rate limit,
+# its internal calls are not counted again (a report over 50 hosts made more
+# than 300 of them and so could never be generated with the default limit).
+rate_limit_counted: "_contextvars.ContextVar[bool]" = _contextvars.ContextVar(
+    "rate_limit_counted", default=False)
+
+
+class CallerTokenRequired(ValueError):
+    """The Zabbix server takes the caller's own Zabbix API token and the request did not bring a usable one."""
+
+
 class UnknownOutcomeError(Exception):
     """The connection broke after a method that changes something had been
     sent: Zabbix may or may not have applied it, so it is not sent again."""
@@ -586,6 +606,28 @@ class ClientManager:
         headers = {"Content-Type": "application/json-rpc"}
         if method != "user.checkAuthentication" and not auth_in_body:
             headers["Authorization"] = f"Bearer {sessionid}"
+        if method in ("user.login", "apiinfo.version"):
+            # Zabbix refuses these two when they come with credentials
+            headers.pop("Authorization", None)
+            request.pop("auth", None)
+            body = _json.dumps(request).encode("utf-8")
+        # The same browser-shaped headers the shared connection sends (see
+        # _patched_urlopen above): a WAF in front of Zabbix refuses most
+        # requests without them, and this path (a caller's own session or
+        # API token) went out bare.
+        try:
+            from urllib.parse import urlsplit as _urlsplit
+            _parts = _urlsplit(url)
+            _origin = f"{_parts.scheme}://{_parts.netloc}"
+            headers.update({
+                "User-Agent": globals().get("_BROWSER_UA", "Mozilla/5.0"),
+                "Accept": "application/json, text/plain, */*",
+                "Accept-Language": "en-US,en;q=0.9",
+                "Origin": _origin,
+                "Referer": _origin + "/",
+            })
+        except Exception:  # noqa: BLE001 - the call goes out without them
+            pass
         req = _urllib_request.Request(url, data=body, headers=headers)
         # the same rule as _connect: 0 (or nothing) is the 300 s default. urllib reads
         # timeout=0 as "do not wait at all" and fails before the request is sent.
@@ -639,7 +681,15 @@ class ClientManager:
                 "server's own Zabbix connection and break every later call. Use the user_logout "
                 "tool with auth_sessionid set to the session id that user_login returned."
             )
-        self._rate_limiter.check(_calling_client())
+        if not rate_limit_counted.get():
+            self._rate_limiter.check(_calling_client())
+        caller_token = self.caller_token(server)
+        record = current_call_record.get()
+        if record is not None:
+            record["server"] = server
+            record["identity"] = "caller's token" if caller_token is not None else "shared token"
+        if caller_token is not None:
+            return self._call_as_caller(server, method, params, caller_token)
         client = self._get_client(server)
         try:
             return self._do_call(client, method, params)
@@ -677,6 +727,112 @@ class ClientManager:
                 ) from e
             client = self._reconnect(server)
             return self._do_call(client, method, params)
+
+    # -- the caller's own Zabbix token ([zabbix.<name>].user_token) ---------
+
+    def caller_token(self, server: str) -> str | None:
+        """The Zabbix API token this request brought for *server*, or None
+        when the shared credential is to be used.
+
+        Raises ``CallerTokenRequired`` when the server is set to
+        ``user_token = "required"`` and the request has none. Outside an MCP
+        HTTP request (stdio, the admin portal, background work) there is no
+        caller, so the shared credential is used whatever the mode.
+        """
+        srv = self._config.zabbix_servers.get(server)
+        mode = getattr(srv, "user_token", "off") if srv is not None else "off"
+        if mode == "off":
+            return None
+        from zabbix_mcp.token_store import ZABBIX_TOKEN_HEADER, current_zabbix_tokens
+        sent = current_zabbix_tokens.get()
+        if sent is None:
+            return None
+        if not getattr(self._config.server, "allow_user_token", False):
+            # switched off for the whole installation ([server].allow_user_token)
+            if mode == "required":
+                raise CallerTokenRequired(
+                    f"Zabbix server '{server}' is set to serve calls only under the caller's own "
+                    f"Zabbix API token (user_token = \"required\"), and that is switched off for this "
+                    f"MCP server as a whole ([server].allow_user_token is not true; in the admin portal: "
+                    f"Settings - TLS & Network Security - Caller's Zabbix token). An administrator has "
+                    f"to change one of the two; until then this Zabbix server takes no tool calls.")
+            return None
+        token = sent.get(server)
+        if token is None and "*" in sent:
+            enabled = [n for n, c in self._config.zabbix_servers.items()
+                       if getattr(c, "user_token", "off") != "off"]
+            if len(enabled) > 1:
+                # a token without a name would be sent to whichever of them
+                # is called, and so shown to a Zabbix it was not issued by
+                raise CallerTokenRequired(
+                    f"{ZABBIX_TOKEN_HEADER} carries a token without a server name, and more than "
+                    f"one Zabbix server here takes a caller's token ({', '.join(sorted(enabled))}). "
+                    f"Send it as '{ZABBIX_TOKEN_HEADER}: <server>=<token>' (several pairs separated "
+                    f"by commas), so each token only reaches the Zabbix it belongs to.")
+            token = sent["*"]
+        if token is None and mode == "required":
+            raise CallerTokenRequired(
+                f"Zabbix server '{server}' only serves calls made with the caller's own Zabbix API "
+                f"token. Create an API token for your user in Zabbix (Users - API tokens) and send it "
+                f"with every request in the header '{ZABBIX_TOKEN_HEADER}: <token>' "
+                f"(or '{ZABBIX_TOKEN_HEADER}: {server}=<token>').")
+        return token
+
+    def acts_as_caller(self, server: str) -> bool:
+        """Whether a call to *server* in this request runs under the caller's token (for the audit log)."""
+        try:
+            return self.caller_token(server) is not None
+        except CallerTokenRequired:
+            return False
+
+    def _call_as_caller(self, server: str, method: str, params: Any, token: str) -> Any:
+        """One Zabbix call signed with the caller's token instead of the shared one.
+
+        Nothing is cached and nothing is retried under another identity: a
+        token Zabbix refuses is the caller's error to read. A read is asked
+        once more when the connection broke; a write is not (see ``call``).
+        """
+        import socket
+        import ssl
+        import urllib.error
+        if not self._METHOD_RE.match(method):
+            raise ValueError(
+                f"Invalid API method format: '{method}'. "
+                f"Expected 'object.method' (e.g. 'host.get')."
+            )
+        if str(method) == "user.checkAuthentication":
+            # an API token is checked as "token", a session id as "sessionid":
+            # call_with_session fills in the latter, which Zabbix answers with
+            # "Session terminated" for a token
+            params = dict(params or {})
+            if not params.get("sessionid"):
+                params.setdefault("token", token)
+        try:
+            return self.call_with_session(server, method, params, token)
+        except urllib.error.HTTPError:
+            raise
+        except urllib.error.URLError as e:
+            reason = getattr(e, "reason", None)
+            if isinstance(reason, (ConnectionRefusedError, socket.gaierror)):
+                # nothing was sent: the connection was never made, so there is
+                # no doubt about the outcome (it used to be reported as unknown)
+                raise ConnectionError(
+                    f"Zabbix server '{server}' could not be reached ({reason}); {method} was not sent.") from e
+            if not resend_is_safe(method):
+                raise UnknownOutcomeError(
+                    f"The connection to Zabbix broke while {method} was waiting for its answer "
+                    f"({type(e).__name__}: {e}). Zabbix may or may not have applied it, so the call "
+                    f"was not sent again. Read the object back with a get call before repeating it."
+                ) from e
+            return self.call_with_session(server, method, params, token)
+        except (ConnectionError, TimeoutError, ssl.SSLError, OSError) as e:
+            if not resend_is_safe(method):
+                raise UnknownOutcomeError(
+                    f"The connection to Zabbix broke while {method} was waiting for its answer "
+                    f"({type(e).__name__}: {e}). Zabbix may or may not have applied it, so the call "
+                    f"was not sent again. Read the object back with a get call before repeating it."
+                ) from e
+            return self.call_with_session(server, method, params, token)
 
     # Strict format: "object.method" — only ASCII letters, single dot separator.
     _METHOD_RE = re.compile(r"^[a-zA-Z]+\.[a-zA-Z]+$")

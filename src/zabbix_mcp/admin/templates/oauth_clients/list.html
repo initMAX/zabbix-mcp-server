@@ -11,16 +11,16 @@
 <div class="page-header">
     <div>
         <h1 class="page-title">OAuth Clients</h1>
-        <p class="page-subtitle">Third-party MCP clients (ChatGPT custom apps, Claude Desktop, MCP Inspector, ...) that registered themselves against the embedded OAuth 2.1 authorization server.</p>
+        <p class="page-subtitle">Third-party MCP clients (ChatGPT custom apps, Claude Desktop, MCP Inspector, …) that registered themselves against the embedded OAuth 2.1 authorization server.</p>
     </div>
 </div>
 
 {% if not oauth_enabled %}
 <div class="card">
-    <h3 class="card-title">
+    <h2 class="card-title">
         OAuth is not enabled
         <span class="tooltip-icon" tabindex="0" data-tooltip="The embedded OAuth 2.1 authorization server is the auth layer ChatGPT custom apps and Claude Desktop remote connectors expect. Until it is enabled, those clients see a 404 on .well-known/oauth-authorization-server and bail out before they can even prompt for login.">&#x1F6C8;</span>
-    </h3>
+    </h2>
     <p class="text-muted" style="margin-top: 8px;">
         Turn on the embedded OAuth 2.1 authorization server so MCP clients that auto-discover authentication (ChatGPT custom apps, Claude Desktop remote, MCP Inspector) can sign in against this deployment. Login uses the existing admin-portal users; no separate identity store.
     </p>
@@ -30,7 +30,7 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 
         <div class="form-group">
-            <label for="oauth-public-url">
+            <label class="form-label" for="oauth-public-url">
                 Public URL
                 <span class="tooltip-icon" tabindex="0" data-tooltip="The externally-reachable HTTPS URL for this server. MUST be a DNS name (e.g. mcp.example.com), not an IP address - public CAs don't issue TLS certificates for IPs, and ChatGPT/Claude Desktop both require a valid cert. For local testing only, http://localhost:PORT is allowed. If the server runs behind a reverse proxy, this is the proxy's public URL.">&#x1F6C8;</span>
             </label>
@@ -38,10 +38,10 @@
                    value="{{ public_url }}"
                    placeholder="https://mcp.example.com"
                    required
-                   pattern="^(https://([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}(:\d+)?(/.*)?|http://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(/.*)?)$"
+                   pattern="^(https://([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}(:\d+)?(/.*)?|http://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(/.*)?)$"
                    title="Must be https://<DNS name> (e.g. https://mcp.example.com). IP addresses are rejected because public CAs don't issue certs for IPs. http://localhost is allowed for local testing only.">
             <div class="form-hint" style="margin-top: 4px;">
-                Must be <strong>https://</strong> with a valid <strong>DNS name</strong> (IP addresses won't work - public CAs don't issue certs for IPs). The setting is also writable in <a href="/settings#mcp-server">Settings &rarr; MCP Server &rarr; Public URL</a>. No HTTPS yet? Run <code>sudo ./deploy/install.sh request-tls --hostname mcp.example.com</code> on the server to get a Let's Encrypt cert in one command.
+                Must be <strong>https://</strong> with a valid <strong>DNS name</strong> (IP addresses won't work - public CAs don't issue certs for IPs). The setting is also writable in <a href="/settings#public-url">Settings &rarr; MCP Server &rarr; Public URL</a>. No HTTPS yet? Run <code>sudo ./deploy/install.sh request-tls --hostname mcp.example.com</code> on the server to get a Let's Encrypt cert in one command.
             </div>
         </div>
 
@@ -52,8 +52,8 @@
                     <span class="toggle-slider"></span>
                 </span>
                 Allow dynamic client registration (RFC 7591)
-                <span class="tooltip-icon" tabindex="0" data-tooltip="When on, any MCP client can POST /register to add itself - this is what ChatGPT and Claude Desktop expect out-of-the-box. Turn off to lock the AS down to clients you manually pre-register in [oauth_clients.*]; new clients then get a 403 on /register and the operator has to add them by hand.">&#x1F6C8;</span>
             </label>
+            <span class="tooltip-icon" tabindex="0" data-tooltip="When on, any MCP client can POST /register to add itself - this is what ChatGPT and Claude Desktop expect out-of-the-box. Turn off to lock the AS down to clients you manually pre-register in [oauth_clients.*]; new clients then get a 403 on /register and the operator has to add them by hand.">&#x1F6C8;</span>
         </div>
 
         <button type="submit" class="btn btn-primary" style="margin-top: 16px;">
@@ -64,39 +64,54 @@
         </p>
     </form>
     <script>
-    function validateOauthEnable(form) {
-        var url = form.public_url.value.trim();
-        if (!url) {
-            alert('Public URL is required.');
-            return false;
-        }
+    // What is wrong with the Public URL, as one sentence, or '' when it
+    // can be used. The answer is set as the field's validity, so it shows
+    // under the field like every other form error (no alert box).
+    function oauthPublicUrlProblem(url) {
+        if (!url) return 'Public URL is required.';
         var u;
         try { u = new URL(url); } catch (e) {
-            alert('Public URL is not a valid URL: ' + e.message);
-            return false;
+            return 'Public URL is not a valid URL. Use the form https://mcp.example.com';
         }
         var host = u.hostname;
-        var isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+        var isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
         if (u.protocol !== 'https:' && !isLocal) {
-            alert('Public URL must use https://. OAuth over plain HTTP is rejected by ChatGPT and Claude Desktop.\n\nGot: ' + u.protocol + '//' + host);
-            return false;
+            return 'Public URL must use https://. OAuth over plain HTTP is rejected by ChatGPT and Claude Desktop. Got: ' + u.protocol + '//' + host;
         }
         // IP literal check - public CAs don't issue certs for IPs.
         // IPv4: pure dotted decimal. IPv6: bracketed.
         var ipv4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
         var ipv6 = host.startsWith('[') || /^[0-9a-fA-F:]+$/.test(host);
         if ((ipv4 || ipv6) && !isLocal) {
-            alert('Public URL must be a DNS name, not an IP address.\n\nPublic CAs (Let\'s Encrypt, DigiCert, ...) do not issue TLS certificates for raw IPs, so ChatGPT and Claude Desktop will reject the cert chain. Set up a DNS name pointing at this host (e.g. mcp.your-domain.tld) and use that instead.\n\nGot: ' + host);
-            return false;
+            return 'Public URL must be a DNS name, not an IP address: public CAs do not issue TLS certificates for raw IPs, so ChatGPT and Claude Desktop reject the certificate. Point a DNS name at this host (e.g. mcp.your-domain.tld) and use that. Got: ' + host;
         }
-        // Bare hostname without TLD (e.g. https://server) won't satisfy
-        // the URL field's pattern but double-check here for the alert.
         if (!isLocal && !host.includes('.')) {
-            alert('Public URL must be a fully-qualified DNS name (e.g. mcp.example.com), not just a bare hostname.\n\nGot: ' + host);
-            return false;
+            return 'Public URL must be a fully-qualified DNS name (e.g. mcp.example.com), not a bare hostname. Got: ' + host;
         }
-        return true;
+        return '';
     }
+    function validateOauthEnable(form) {
+        var input = form.public_url;
+        input.setCustomValidity(oauthPublicUrlProblem(input.value.trim()));
+        // reportValidity() fires "invalid", which base.html turns into the
+        // inline message and focuses the field.
+        return input.reportValidity();
+    }
+    (function() {
+        var input = document.getElementById('oauth-public-url');
+        if (!input) return;
+        function check() {
+            input.setCustomValidity(input.value.trim() ? oauthPublicUrlProblem(input.value.trim()) : '');
+            if (input.validity.valid) {
+                input.classList.remove('input-invalid');
+                input.removeAttribute('aria-invalid');
+                var old = input.parentElement.querySelector('.form-invalid-msg');
+                if (old) old.remove();
+            }
+        }
+        input.addEventListener('input', check);
+        check();
+    })();
     </script>
     {% else %}
     <p class="text-muted" style="margin-top: 16px;">
@@ -105,50 +120,52 @@
     {% endif %}
 
     <p class="text-muted text-sm" style="margin-top: 16px;">
-        Full walkthrough (TLS options, reverse-proxy snippets, role caps, refresh-token reuse detection) in <a href="https://github.com/initMAX/zabbix-mcp-server/blob/main/docs/OAUTH.md" target="_blank">docs/OAUTH.md</a>.
+        Full walkthrough (TLS options, reverse-proxy snippets, role caps, refresh-token reuse detection) in <a href="https://github.com/initMAX/zabbix-mcp-server/blob/main/docs/OAUTH.md" target="_blank" rel="noopener">docs/OAUTH.md</a>.
     </p>
 </div>
 {% else %}
 
 <div class="card" style="margin-bottom: 16px;">
-    <h3 class="card-title">
+    <h2 class="card-title">
         Discovery
         <span class="tooltip-icon" tabindex="0" data-tooltip="MCP clients (ChatGPT, Claude Desktop, MCP Inspector) probe these well-known URLs to find your OAuth server before they ever ask for a login. If they 404 here, the client cannot register and the connector handshake fails before the user is even prompted.">&#x1F6C8;</span>
-    </h3>
+    </h2>
     <div class="text-sm text-muted">
         Clients auto-discover this server's OAuth endpoints via the well-known URLs. If a client cannot reach these, it cannot register or authenticate.
     </div>
+    <div class="table-container" style="border:none;">
     <table class="data-table" style="margin-top: 10px;">
         <tbody>
             <tr>
-                <td style="width: 250px;"><strong>Authorization server metadata</strong></td>
+                <th scope="row" class="kv" style="width: 250px; max-width: 40%;">Authorization server metadata</th>
                 <td><code>{{ public_url }}/.well-known/oauth-authorization-server</code></td>
             </tr>
             <tr>
-                <td><strong>Protected resource metadata</strong></td>
+                <th scope="row" class="kv">Protected resource metadata</th>
                 <td><code>{{ public_url }}/.well-known/oauth-protected-resource</code></td>
             </tr>
             <tr>
-                <td><strong>Dynamic registration (RFC 7591)</strong></td>
+                <th scope="row" class="kv">Dynamic registration (RFC 7591)</th>
                 <td><code>POST {{ public_url }}/register</code></td>
             </tr>
             <tr>
-                <td><strong>Authorize / token / revoke</strong></td>
+                <th scope="row" class="kv">Authorize / token / revoke</th>
                 <td><code>{{ public_url }}/authorize</code> &middot; <code>{{ public_url }}/token</code> &middot; <code>{{ public_url }}/revoke</code></td>
             </tr>
             <tr>
-                <td><strong>Operator login</strong></td>
+                <th scope="row" class="kv">Operator login</th>
                 <td><code>{{ public_url }}/oauth/login</code> (Zabbix MCP admin-portal users)</td>
             </tr>
         </tbody>
     </table>
+    </div>
 </div>
 
 <div class="card">
-    <h3 class="card-title">
+    <h2 class="card-title">
         Registered clients ({{ clients | length }})
         <span class="tooltip-icon" tabindex="0" data-tooltip="Every third-party MCP client that completed RFC 7591 dynamic registration against this server. Each entry is a public client (PKCE-only, no shared secret). Revoking a row deletes the registration AND drops every access/refresh token the client currently holds, so the next request from it gets 401 and the operator has to log in again.">&#x1F6C8;</span>
-    </h3>
+    </h2>
 
     {% if not clients %}
     <p class="text-muted" style="margin-top: 8px;">
@@ -190,17 +207,17 @@
                         {% endif %}
                     </td>
                     <td>
-                        <span class="badge badge-success" title="Currently issued, not yet expired">{{ c.active_access_tokens }} access</span>
-                        <span class="badge badge-muted" title="Refresh tokens still valid">{{ c.active_refresh_tokens }} refresh</span>
+                        <span class="badge badge-success" tabindex="0" data-tooltip="Access tokens currently issued and not yet expired">{{ c.active_access_tokens }} access</span>
+                        <span class="badge badge-muted" tabindex="0" data-tooltip="Refresh tokens that are still valid">{{ c.active_refresh_tokens }} refresh</span>
                     </td>
-                    <td class="text-sm text-muted">{{ c.issued_human }}</td>
+                    <td class="text-sm text-muted">{% if c.client_id_issued_at %}<time class="js-local-time" data-epoch="{{ c.client_id_issued_at }}">{{ c.issued_human }}</time>{% else %}{{ c.issued_human }}{% endif %}</td>
                     {% if can_revoke %}
                     <td>
                         <form id="revoke-form-{{ loop.index }}" method="post" action="/oauth-clients/{{ c.id | urlencode }}/revoke" style="display:inline;">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                             <button type="button" class="btn btn-sm btn-danger js-revoke-oauth-client"
                                     data-form-id="revoke-form-{{ loop.index }}"
-                                    data-client-name="{{ c.name }}">Revoke</button>
+                                    data-client-name="{{ c.name }}" aria-label="Revoke {{ c.name }}">Revoke</button>
                         </form>
                     </td>
                     {% endif %}
@@ -232,7 +249,7 @@ document.querySelectorAll('.js-revoke-oauth-client').forEach(function(btn) {
         var formId = btn.dataset.formId;
         showConfirm(
             'Revoke OAuth client',
-            'Revoke "' + name + '"? This deletes the registration AND invalidates every access/refresh token it currently holds.',
+            'Revoke \u201c' + name + '\u201d? This deletes the registration AND invalidates every access/refresh token it currently holds.',
             'Revoke',
             'btn-danger',
             function() {

@@ -108,7 +108,8 @@ class TestUsage(unittest.TestCase):
         self.assertEqual((filtered["total"]["calls"], filtered["total"]["errors"]), (1, 1))
         detail = portal.get("/tokens/all")
         self.assertIn("Last 30 days", detail)
-        self.assertIn("/usage?period=30d&token=all", detail)
+        import html as _html
+        self.assertIn("/usage?period=30d&token=all", _html.unescape(detail))   # "&amp;" in the page
 
     def test_2_the_export_is_one_row_per_hour_token_and_tool(self):
         text = self.portal.get("/usage/export?period=1h")

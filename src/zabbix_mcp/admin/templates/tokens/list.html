@@ -18,9 +18,13 @@
     {% endif %}
 </div>
 
-{% if current_user_role != 'viewer' and tokens %}
+{# Deleting (one or many) is for an admin only: the handlers refuse
+   every other role, so the selection column and the bar are not shown. #}
+{% set can_delete = current_user_role == 'admin' %}
+{% set can_edit = current_user_role != 'viewer' %}
+{% if can_delete and tokens %}
 <div id="bulk-bar" class="bulk-bar" hidden>
-    <span><span class="bulk-bar-count" id="bulk-count">0</span> token(s) selected</span>
+    <span aria-live="polite"><span class="bulk-bar-count" id="bulk-count">0</span> <span id="bulk-noun" data-one="token" data-many="tokens">tokens</span> selected</span>
     <button type="button" class="btn btn-danger btn-sm" onclick="bulkDelete('token', '/tokens/bulk-delete')">Delete selected</button>
     <button type="button" class="btn btn-ghost btn-sm" onclick="bulkSelectAll(false)">Clear selection</button>
 </div>
@@ -33,7 +37,7 @@
     <table class="tokens-list">
         <thead>
             <tr>
-                {% if current_user_role != 'viewer' %}
+                {% if can_delete %}
                 <th class="bulk-select-cell">
                     <input type="checkbox" id="bulk-select-all" onchange="bulkSelectAll(this.checked)" aria-label="Select all">
                 </th>
@@ -43,8 +47,8 @@
                 <th class="sortable">Prefix{{ _arrows }}</th>
                 <th class="sortable">Scopes{{ _arrows }}</th>
                 <th class="sortable">Servers{{ _arrows }}</th>
-                <th class="sortable" title="Read-only / Read-Write">Mode{{ _arrows }}</th>
-                <th class="sortable" title="Allowed IP ranges">IPs{{ _arrows }}</th>
+                <th class="sortable" data-tooltip="RO = read-only, RW = read and write" aria-label="Mode: read-only or read/write">Mode{{ _arrows }}</th>
+                <th class="sortable" data-tooltip="Client addresses this token is accepted from" aria-label="IPs: allowed client addresses">IPs{{ _arrows }}</th>
                 <th class="sortable">Status{{ _arrows }}</th>
                 <th class="sortable">Last Used{{ _arrows }}</th>
                 <th>Actions</th>
@@ -54,7 +58,7 @@
             {% if tokens %}
             {% for token in tokens %}
             <tr id="token-{{ token.id }}">
-                {% if current_user_role != 'viewer' %}
+                {% if can_delete %}
                 <td class="bulk-select-cell">
                     <input type="checkbox" class="bulk-select" value="{{ token.id }}" aria-label="Select {{ token.name }}">
                 </td>
@@ -77,8 +81,8 @@
                        is plenty of room. #}
                     {% if token.is_legacy %}
                     <span class="badge badge-warning tooltip-right"
-                          style="margin-right:6px; cursor:pointer; min-width:20px; padding:2px 6px; justify-content:center; vertical-align:middle;"
-                          tabindex="0" role="button"
+                          style="margin-right:6px; min-width:20px; padding:2px 6px; justify-content:center; vertical-align:middle;"
+                          tabindex="0"
                           aria-label="Legacy token migrated from auth_token"
                           data-tooltip="Legacy: migrated from the legacy auth_token in config.toml. Recommended: create a new token with proper scopes, server restrictions and IP limits, then remove the legacy auth_token from config.">!</span>
                     {% endif %}
@@ -124,7 +128,7 @@
                         {% for s in sorted_scopes[:2] %}
                         <span class="badge badge-primary">{{ s }}</span>
                         {% endfor %}
-                        <span class="badge badge-muted tooltip-right" tabindex="0" role="button" data-tooltip="{{ sorted_scopes | join(', ') }}">+{{ sorted_scopes | length - 2 }} more</span>
+                        <span class="badge badge-muted tooltip-right" tabindex="0" data-tooltip="{{ sorted_scopes | join(', ') }}">+{{ sorted_scopes | length - 2 }} more</span>
                     {% endif %}
                 </td>
                 <td>
@@ -143,7 +147,7 @@
                         {% for s in sorted_servers[:2] %}
                         <span class="badge badge-primary">{{ s }}</span>
                         {% endfor %}
-                        <span class="badge badge-muted tooltip-right" tabindex="0" role="button" data-tooltip="{{ sorted_servers | join(', ') }}">+{{ sorted_servers | length - 2 }} more</span>
+                        <span class="badge badge-muted tooltip-right" tabindex="0" data-tooltip="{{ sorted_servers | join(', ') }}">+{{ sorted_servers | length - 2 }} more</span>
                     {% endif %}
                 </td>
                 <td>
@@ -153,26 +157,26 @@
                        a 1200px viewport. Same color cues. #}
                     {% if token.read_only %}
                     <span class="badge badge-warning"
-                          tabindex="0" role="button"
+                          tabindex="0"
                           data-tooltip="Read-only - this token cannot perform create / update / delete operations.">RO</span>
                     {% else %}
                     <span class="badge badge-muted"
-                          tabindex="0" role="button"
+                          tabindex="0"
                           data-tooltip="Read/Write - this token can perform create / update / delete operations.">RW</span>
                     {% endif %}
                     {% if token.allow_report_email %}
                     <span class="badge badge-muted"
-                          tabindex="0" role="button"
+                          tabindex="0"
                           data-tooltip="Report e-mail - token may send generated reports to the allowed recipients, without any other write.">@</span>
                     {% endif %}
                     {% if not token.allow_report %}
                     <span class="badge badge-muted"
-                          tabindex="0" role="button"
+                          tabindex="0"
                           data-tooltip="No reports - report_generate is turned off for this token.">no PDF</span>
                     {% endif %}
                     {% if token.allow_raw_json %}
                     <span class="badge badge-danger"
-                          tabindex="0" role="button"
+                          tabindex="0"
                           data-tooltip="raw_json - token may call tools with raw_json=true, which strips the prompt-injection mitigation preamble. Only safe for non-LLM clients.">!</span>
                     {% endif %}
                 </td>
@@ -187,12 +191,12 @@
                     {% if token.revoked %}
                     <span class="badge badge-danger" style="min-width:54px; text-align:center; display:inline-block;">Revoked</span>
                     {% elif token.is_expired %}
-                    <span class="badge badge-warning" style="min-width:54px; text-align:center; display:inline-block;" title="Expired at {{ token.expires_at }}">Expired</span>
+                    <span class="badge badge-warning" style="min-width:54px; text-align:center; display:inline-block;" tabindex="0" data-tooltip="Expired at {{ token.expires_at }}" data-tooltip-time="{{ token.expires_at }}" data-tooltip-template="Expired at {time}">Expired</span>
                     {% else %}
                     <span class="badge badge-success" style="min-width:54px; text-align:center; display:inline-block;">Active</span>
                     {% endif %}
                 </td>
-                <td class="text-sm text-muted">{{ token.last_used_at or 'Never' }}</td>
+                <td class="text-sm text-muted" data-sort-value="{{ token.last_used_at or '' }}">{% if token.last_used_at %}<time datetime="{{ token.last_used_at }}" class="js-local-time">{{ token.last_used_at }}</time>{% else %}Never{% endif %}</td>
                 <td class="col-actions">
                     <div class="actions">
                         {# Action buttons collapsed to icon-only with
@@ -206,7 +210,10 @@
                            is the destructive action and operators
                            rely on reading the word before they click
                            it. #}
-                        {% if current_user_role != 'viewer' %}
+                        {# can_manage is false for a token whose scopes are above the
+                           signed-in role: the handlers refuse it, so no buttons. #}
+                        {% set _manage = can_edit and ((token.id in manageable_token_ids) if manageable_token_ids is defined else true) %}
+                        {% if _manage %}
                         <a href="/tokens/create?duplicate_from={{ token.id | urlencode }}"
                            class="btn btn-ghost btn-sm btn-icon"
                            title="Duplicate (clone settings into a new token)"
@@ -216,7 +223,6 @@
                             <path d="M5 11H3.5A1.5 1.5 0 0 1 2 9.5v-7A1.5 1.5 0 0 1 3.5 1h7A1.5 1.5 0 0 1 12 2.5V4"/>
                           </svg>
                         </a>
-                        {% endif %}
                         {% if token.revoked %}
                         <form method="post" action="/tokens/{{ token.id }}/revoke" style="display:inline;">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -229,11 +235,14 @@
                             </button>
                         </form>
                         {% else %}
-                        <form method="post" action="/tokens/{{ token.id }}/revoke" style="display:inline;">
+                        <form method="post" action="/tokens/{{ token.id }}/revoke" style="display:inline;" id="revoke-form-{{ loop.index }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                            <button type="submit" class="btn btn-ghost btn-sm btn-icon"
+                            {# Asks first, like the detail page; the name goes
+                               through a data attribute, not into the handler. #}
+                            <button type="button" class="btn btn-ghost btn-sm btn-icon js-revoke-token"
+                                    data-form-id="revoke-form-{{ loop.index }}" data-token-name="{{ token.name }}"
                                     title="Revoke token (deactivate without deleting)"
-                                    aria-label="Revoke token">
+                                    aria-label="Revoke token {{ token.name }}">
                               <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
                                 <circle cx="8" cy="8" r="6"/>
                                 <path d="M3.7 3.7l8.6 8.6" stroke-linecap="round"/>
@@ -241,22 +250,29 @@
                             </button>
                         </form>
                         {% endif %}
-                        <button class="btn btn-danger btn-sm"
+                        {% endif %}
+                        {% if can_delete %}
+                        <button type="button" class="btn btn-danger btn-sm"
                                 onclick="openModal('delete-modal-' + {{ token.id | tojson | forceescape }})">Delete</button>
+                        {% endif %}
+                        {% if not _manage %}
+                        <a href="/tokens/{{ token.id }}" class="btn btn-ghost btn-sm">View</a>
+                        {% endif %}
                     </div>
 
+                    {% if can_delete %}
                     <!-- Delete confirmation modal -->
                     <div class="modal-overlay" id="delete-modal-{{ token.id }}" hidden>
-                        <div class="modal">
+                        <div class="modal" role="dialog" aria-modal="true">
                             <div class="modal-header">
                                 <h3 class="modal-title">Delete Token</h3>
-                                <button class="modal-close" onclick="closeModal('delete-modal-' + {{ token.id | tojson | forceescape }})">&times;</button>
+                                <button type="button" aria-label="Close" class="modal-close" onclick="closeModal('delete-modal-' + {{ token.id | tojson | forceescape }})">&times;</button>
                             </div>
                             <div class="modal-body">
                                 Are you sure you want to delete the token <strong>{{ token.name }}</strong>? This action cannot be undone.
                             </div>
                             <div class="modal-footer">
-                                <button class="btn btn-ghost" onclick="closeModal('delete-modal-' + {{ token.id | tojson | forceescape }})">Cancel</button>
+                                <button type="button" class="btn btn-ghost" onclick="closeModal('delete-modal-' + {{ token.id | tojson | forceescape }})">Cancel</button>
                                 <form method="post" action="/tokens/{{ token.id }}/delete" style="display:inline;">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                                     <button type="submit" class="btn btn-danger"
@@ -265,16 +281,21 @@
                             </div>
                         </div>
                     </div>
+                    {% endif %}
                 </td>
             </tr>
             {% endfor %}
             {% else %}
             <tr data-empty="true">
-                <td colspan="{% if current_user_role != 'viewer' %}10{% else %}9{% endif %}">
+                <td colspan="{% if can_delete %}10{% else %}9{% endif %}">
                     <div class="empty-state">
-                        <div class="empty-state-icon">&#x1F511;</div>
+                        <div class="empty-state-icon" aria-hidden="true">&#x1F511;</div>
                         <div class="empty-state-text">No tokens created yet</div>
+                        {% if can_edit %}
                         <a href="/tokens/create" class="btn btn-primary">Create your first token</a>
+                        {% else %}
+                        <div class="text-muted text-sm">An operator or an administrator creates tokens.</div>
+                        {% endif %}
                     </div>
                 </td>
             </tr>
@@ -301,5 +322,34 @@
         }
     });
 })();
+</script>
+<script>
+// "1 token selected" / "2 tokens selected": the count is written by the
+// shared bulk helpers in base.html, the noun follows it here.
+(function() {
+    var count = document.getElementById('bulk-count'), noun = document.getElementById('bulk-noun');
+    if (!count || !noun || !window.MutationObserver) return;
+    new MutationObserver(function() {
+        noun.textContent = count.textContent.trim() === '1' ? noun.dataset.one : noun.dataset.many;
+    }).observe(count, {childList: true, characterData: true, subtree: true});
+})();
+</script>
+<script>
+// Revoke from the list asks first, as the detail page does (it can be
+// undone with Activate, but a client stops working the moment it is done).
+document.querySelectorAll('.js-revoke-token').forEach(function(btn) {
+    btn.addEventListener('click', function() {
+        showConfirm(
+            'Revoke Token',
+            '\u201c' + (btn.dataset.tokenName || 'This token') + '\u201d will immediately stop working for MCP authentication. You can activate it again later.',
+            'Revoke',
+            'btn-warning',
+            function() {
+                var form = document.getElementById(btn.dataset.formId);
+                if (form) form.submit();
+            }
+        );
+    });
+});
 </script>
 {% endblock %}

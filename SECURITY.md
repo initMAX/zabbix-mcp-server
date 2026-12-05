@@ -81,6 +81,8 @@ Zabbix 5.0 and 5.2 have no API tokens (introduced in 5.4) and are out of upstrea
 - **`X-Forwarded-*` is read from listed proxies only.** A peer that is not in `[server].trusted_proxies` is never believed, a proxy on the server's own host included: the HTTP server (uvicorn) runs without its own proxy handling, which believed every loopback peer whether it was listed or not (v1.42; before, a local proxy or relay that passed the client's header through let the client name its own address). `allowed_hosts`, a token's `allowed_ips`, the login limits, the audit log and the `Secure` flag of the portal cookie go by the address and the scheme a listed proxy reports. The proxy must set or append `X-Forwarded-For` itself (nginx: `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`): one that is listed and passes the client's header through still hands the client the choice of its address. A request from loopback that carries `X-Forwarded-For` while that address is not listed is a forwarded request whose client nobody vouched for: `allowed_hosts`, a token's `allowed_ips` and an OAuth client's allowlist refuse it, also where the list contains `127.0.0.1`. `allowed_hosts` goes by the client's address; a listed proxy on another host whose own address the list contains (by itself or inside a network) lets every client behind it through, as before v1.42
 - CORS control — set `cors_origins` to restrict which web origins may access the server; omit to disable CORS entirely
 - The `rate_limit` config option protects the Zabbix API from being overwhelmed (default: 300 calls/minute per client)
+- Request body limit on the MCP port (v1.46): 64 KB for the OAuth sign-in form, 4 MiB for every other path, answered with HTTP 413 before the request is parsed, with or without a `Content-Length`. The admin portal has its own limits (v1.42)
+- **The caller's own Zabbix token is off by default, twice** (v1.46): `[server].allow_user_token` for the installation and `[zabbix.<name>].user_token` for a Zabbix server. When on, the `X-Zabbix-Token` header of a request signs that request's Zabbix calls and nothing else: it is not stored, logged or kept for the session, a named token only reaches the server it names, and a token Zabbix refuses is never replaced by the shared one. The MCP token's scopes, `read_only`, `allowed_servers`, disabled tools and the rate limit are checked first, so it can narrow what a caller sees in Zabbix but not widen what this server allows. With `user_token = "required"` and the installation switch off, the server refuses that Zabbix server's tool calls instead of falling back to the shared token. Send it over HTTPS only
 - SSRF prevention — server test endpoint validates URL scheme and resolves DNS to block private/loopback/reserved IPs
 
 ### Origin / Host validation (DNS rebinding protection)
@@ -146,16 +148,18 @@ The route is served outside the MCP endpoint's `TransportSecuritySettings`, so i
 
 ### Audit Logging
 
-- All admin portal and OAuth actions logged to `/var/log/zabbix-mcp/audit.log` (JSON lines). MCP tool calls are not recorded there: writes made through the tools appear in Zabbix's own audit log under the user that owns the API token, and reads only in the server log with `log_level = "debug"`
+- All admin portal and OAuth actions logged to `/var/log/zabbix-mcp/audit.log` (JSON lines)
+- **MCP tool calls are in it since v1.46** (action `tool_call`): the MCP token or OAuth client, the tool, the Zabbix server, whether Zabbix was called under the shared API token or the caller's own, the outcome with the reason of a failure, the duration and the client address. By default every call of a tool that changes something; `[server].audit_tool_calls = "all"` adds the reads, `"off"` switches it off. The arguments and the answer of a call are never written, and in the reason of a failure every argument value the message quoted is replaced by `[argument]`, so a password or a macro value that passed through a tool does not end up in a log every portal role can read. A write also appears in Zabbix's own audit log, under the user that owns the token it was made with
 - Tracked actions: login, logout, token CRUD, user CRUD, server CRUD, settings changes, uploads
-- Log rotation at 50 MB with backup scheme
+- Log rotation at 50 MB with backup scheme; the portal reads the rotated files too
 - Audit log viewable and exportable (CSV) via admin portal
 
 ## Supported Versions
 
 | Version | Supported |
 |---|---|
-| 1.45 (latest) | Yes |
+| 1.46 (latest) | Yes |
+| 1.45 | Yes |
 | 1.44 | Yes - with OAuth on a local http address (the shipped docker-compose.yml), upgrade: 1.44 does not start there, see the changelog of 1.45 |
 | 1.43 | Yes |
 | 1.42.4 | Yes |

@@ -155,6 +155,22 @@ def _get_custom_templates(config_path: str) -> list[dict]:
         return []
 
 
+def _save_refusal(config_path: str, html_content: str, display_name: str, own_id: str | None = None) -> str | None:
+    """Why a template may not be saved as it is: no content, or a display name that is taken."""
+    if not html_content.strip():
+        return "The template is empty. Add some content before saving."
+    wanted = display_name.strip().casefold()
+    if wanted:
+        for other in _get_builtin_templates() + _get_custom_templates(config_path):
+            if other["id"] == own_id and not other["builtin"]:
+                continue
+            if str(other["name"]).strip().casefold() == wanted:
+                kind = "the built-in template" if other["builtin"] else "another template"
+                return (f"The name '{display_name.strip()}' is already used by {kind} "
+                        f"'{other['id']}'. Pick a different display name.")
+    return None
+
+
 async def template_list(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
@@ -176,7 +192,7 @@ async def template_create(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
     if not session or session.role == "viewer":
-        return RedirectResponse("/templates", status_code=303)
+        return admin_app.refuse(session, "/templates", "operator")
 
     if request.method == "GET":
         # Check if duplicating a built-in
@@ -239,7 +255,8 @@ async def template_create(request: Request) -> Response:
     # Validate Jinja syntax before write so we never ship a broken
     # template into the templates directory (and then hit the same
     # error on every preview/PDF attempt).
-    validation_error = _template_refusal(html_content)
+    validation_error = (_save_refusal(admin_app.config_path, html_content, display_name)
+                        or _template_refusal(html_content))
     if validation_error:
         return admin_app.render("report_templates/edit.html", request, {
             "active": "templates",
@@ -281,15 +298,24 @@ async def template_create(request: Request) -> Response:
         write_audit("template_create", user=session.user, target_type="template", target_id=safe_name, ip=request.client.host if request.client else "")
     except Exception as e:
         logger.error("Failed to save template config: %s", e)
+        return admin_app.render("report_templates/edit.html", request, {
+            "active": "templates",
+            "create_mode": True,
+            "error": f"Not created: config.toml could not be updated ({e.__class__.__name__}: {e}).",
+            "initial_content": html_content,
+            "initial_name": name,
+            "initial_description": description,
+            **_ai_template_ctx(admin_app.config),
+        })
 
-    return RedirectResponse("/templates", status_code=303)
+    return admin_app.flash_redirect("/templates", f"Template '{display_name}' created.", "success")
 
 
 async def template_edit(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
     if not session or session.role == "viewer":
-        return RedirectResponse("/templates", status_code=303)
+        return admin_app.refuse(session, "/templates", "operator")
 
     template_id = request.path_params["template_id"]
 
@@ -318,22 +344,30 @@ async def template_edit(request: Request) -> Response:
         description = str(form.get("description", "")).strip()
         html_content = str(form.get("html_content", ""))
 
-        # Validate Jinja syntax before overwriting the saved file so a
-        # typo never replaces a working template with a broken one.
-        validation_error = _template_refusal(html_content)
-        if validation_error:
+        def _again(error: str) -> Response:
+            """The editor again, with what was typed and why it was not saved.
+            The template is passed as ``template``: the page reads that name
+            (it used to get ``t``, which the page overwrites, and came back
+            as an empty "New Template" that would have created a second one)."""
             return admin_app.render("report_templates/edit.html", request, {
                 "active": "templates",
-                "t": {
-                    "id": template_id,
-                    "name": display_name or tmpl["name"],
-                    "description": description,
-                },
+                "template": {**tmpl, "name": display_name or tmpl["name"], "description": description},
+                "template_id": template_id,
                 "unsafe_markup": bool(_unsafe(html_content)),
-                "error": validation_error,
+                "error": error,
                 "initial_content": html_content,
                 **_ai_template_ctx(admin_app.config),
             })
+
+        # Validate Jinja syntax before overwriting the saved file so a
+        # typo never replaces a working template with a broken one.
+        # the name is checked when it changes: a template that already shares
+        # its name with another one can still be edited
+        renamed = display_name if display_name.casefold() != str(tmpl["name"]).strip().casefold() else ""
+        validation_error = (_save_refusal(admin_app.config_path, html_content, renamed, template_id)
+                            or _template_refusal(html_content))
+        if validation_error:
+            return _again(validation_error)
 
         # Update file
         try:
@@ -341,6 +375,8 @@ async def template_edit(request: Request) -> Response:
             file_path.write_text(html_content, encoding="utf-8")
         except Exception as e:
             logger.error("Failed to write template file: %s", e)
+            # it was logged and the page came back as if saved
+            return _again(f"Not saved: the template file could not be written ({e.__class__.__name__}: {e}).")
 
         # Update config
         try:
@@ -357,8 +393,12 @@ async def template_edit(request: Request) -> Response:
             write_audit("template_edit", user=session.user, target_type="template", target_id=template_id, ip=request.client.host if request.client else "")
         except Exception as e:
             logger.error("Failed to update template config: %s", e)
+            return admin_app.flash_redirect(
+                f"/templates/{template_id}",
+                f"The template text was saved, but its name and description were not: config.toml could not be updated ({e.__class__.__name__}: {e}).",
+                "warning")
 
-        return RedirectResponse(f"/templates/{template_id}", status_code=303)
+        return admin_app.flash_redirect(f"/templates/{template_id}", "Template saved.", "success")
 
     return admin_app.render("report_templates/edit.html", request, {
         "active": "templates",
@@ -387,7 +427,12 @@ async def template_preview(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
     if not session or session.role == "viewer":
-        return _preview_response("Unauthorized", status_code=401)
+        return _preview_response(
+            "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>Preview not available</title></head>"
+            "<body style='font-family:system-ui,sans-serif;padding:24px;'><p>"
+            + ("A preview needs an operator or admin account." if session else
+               "Your session ended. Sign in again in the portal and reopen the preview.")
+            + "</p></body></html>", status_code=401)
 
     html_content = ""
     if request.method == "POST":
@@ -555,8 +600,8 @@ async def template_preview(request: Request) -> Response:
         err_msg = _html.escape(str(e))
         err_type = _html.escape(e.__class__.__name__)
         return _preview_response(
-            "<!DOCTYPE html><html><head><meta charset='utf-8'>"
-            "<style>body{font-family:system-ui,Segoe UI,sans-serif;background:#fafafa;"
+            "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>Preview failed</title>"
+            "<style>body{font-family:system-ui,Segoe UI,sans-serif;background:#fafafa;overflow-wrap:anywhere;"
             "color:#222;padding:24px;margin:0;}"
             ".card{max-width:720px;margin:40px auto;padding:20px 24px;"
             "background:#fff;border:1px solid #e0e0e0;border-radius:8px;"
@@ -713,7 +758,7 @@ async def template_delete(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
     if not session or session.role != "admin":
-        return RedirectResponse("/templates", status_code=303)
+        return admin_app.refuse(session, "/templates", "admin")
 
     template_id = request.path_params["template_id"]
 
@@ -761,7 +806,7 @@ async def template_bulk_delete(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
     if not session or session.role != "admin":
-        return RedirectResponse("/templates", status_code=303)
+        return admin_app.refuse(session, "/templates", "admin")
 
     form = await request.form()
     ids = [str(s).strip() for s in form.getlist("ids") if str(s).strip()]

@@ -97,6 +97,12 @@ def _compute_gauge_arc_path(percentage: float) -> str:
     return f"M 20 100 A 80 80 0 0 1 {end_x:.1f} {end_y:.1f}"
 
 
+class PdfBytes(bytes):
+    """PDF bytes that also know how many pages they are (``pages``, 0 = unknown)."""
+
+    pages: int = 0
+
+
 def _generated_at(tz: tzinfo | None = None) -> str:
     """The "generated at" stamp: now in *tz* (UTC by default) plus the zone's name."""
     zone = tz if tz is not None else timezone.utc
@@ -233,8 +239,12 @@ class ReportEngine:
     def render_pdf(self, template_name: str, context: dict) -> bytes:
         """Render an HTML template to PDF bytes."""
         html_string = self.render_html(template_name, context)
-        pdf_doc = weasyprint.HTML(string=html_string, url_fetcher=_report_url_fetcher()).write_pdf()
-        return pdf_doc
+        document = weasyprint.HTML(string=html_string, url_fetcher=_report_url_fetcher()).render()
+        # the bytes, with the number of pages on them: the tool reported an
+        # estimate from the file size (7 to 10 "pages" for a two-page report)
+        pdf = PdfBytes(document.write_pdf())
+        pdf.pages = len(document.pages)
+        return pdf
 
     def reload_custom_templates(self, custom_templates: dict) -> None:
         """Replace the custom templates with *custom_templates* (a configuration
@@ -352,8 +362,9 @@ class ReportEngine:
         context.update(options)
 
         # Pre-compute derived values needed by specific templates
-        if report_type == "availability":
-            pct = context.get("availability_pct", 0.0)
-            context["gauge_arc_path"] = _compute_gauge_arc_path(pct)
+        # for every type that has the number: a custom copy of a template with
+        # the gauge may be used for any report type that supplies it
+        if "availability_pct" in context:
+            context["gauge_arc_path"] = _compute_gauge_arc_path(context.get("availability_pct") or 0.0)
 
         return self.render_pdf(template_file, context)

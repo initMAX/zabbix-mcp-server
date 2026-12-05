@@ -9,35 +9,49 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" id="meta-theme-color" content="#1a1a2e">
+    <script>
+      // Resolve the theme before the first paint, so a light-theme user
+      // does not get a dark flash on every page load.
+      (function () {
+        try {
+          var t = localStorage.getItem('theme') || 'auto';
+          if (t === 'auto') t = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+          document.documentElement.setAttribute('data-theme', t);
+          var m = document.getElementById('meta-theme-color');
+          if (m) m.setAttribute('content', t === 'light' ? '#f8fafc' : '#1a1a2e');
+        } catch (_) {}
+      })();
+    </script>
     <title>Login — Zabbix MCP Admin</title>
     <link rel="stylesheet" href="/static/style.css?v={{ version }}">
 </head>
 <body>
-    <div class="login-page">
+    <main class="login-page">
         <div class="theme-switcher-login">
-            <button class="theme-btn" onclick="setTheme('light')" title="Light mode">&#x2600;&#xFE0F;</button>
-            <button class="theme-btn" onclick="setTheme('auto')" title="Auto (system)">&#x1F5A5;&#xFE0F;</button>
-            <button class="theme-btn" onclick="setTheme('dark')" title="Dark mode">&#x1F319;</button>
+            <button type="button" class="theme-btn" onclick="setTheme('light')" title="Light mode" aria-label="Light theme" aria-pressed="false">&#x2600;&#xFE0F;</button>
+            <button type="button" class="theme-btn" onclick="setTheme('auto')" title="Auto (system)" aria-label="System theme" aria-pressed="false">&#x1F5A5;&#xFE0F;</button>
+            <button type="button" class="theme-btn" onclick="setTheme('dark')" title="Dark mode" aria-label="Dark theme" aria-pressed="false">&#x1F319;</button>
         </div>
         <div class="login-card">
             <div class="login-logo">
-                <img src="/static/logo-horizontal-dark.svg" alt="initMAX" class="logo-light-theme" style="height: 48px;">
-                <img src="/static/logo-horizontal-light.svg" alt="initMAX" class="logo-dark-theme" style="height: 48px;">
+                <img src="/static/logo-horizontal-dark.svg" alt="initMAX" class="logo-light-theme" width="176" height="48" style="height: 48px; width: auto;">
+                <img src="/static/logo-horizontal-light.svg" alt="initMAX" class="logo-dark-theme" width="176" height="48" style="height: 48px; width: auto;">
             </div>
             <h1 class="login-title">Zabbix MCP Server</h1>
 
             {% if error %}
-            <div class="login-error">{{ error }}</div>
+            <div class="login-error" role="alert">{{ error }}</div>
             {% endif %}
 
             <form method="post" action="/login" autocomplete="on">
                 <div class="form-group">
                     <label class="form-label" for="username">Username</label>
-                    <input type="text" id="username" name="username" class="form-input" placeholder="Username" required autofocus autocomplete="username">
+                    <input type="text" id="username" name="username" class="form-input" autocapitalize="none" spellcheck="false" value="{{ username | default('') }}" required autofocus autocomplete="username">
                 </div>
                 <div class="form-group">
                     <label class="form-label" for="password">Password</label>
-                    <input type="password" id="password" name="password" class="form-input" placeholder="Password" required autocomplete="current-password">
+                    <input type="password" id="password" name="password" class="form-input" required autocomplete="current-password">
                 </div>
                 <div class="form-group" style="margin-top: 24px;">
                     <button type="submit" class="btn btn-primary w-full btn-lg">Login</button>
@@ -45,9 +59,9 @@
             </form>
         </div>
         <div class="login-footer">
-            <a href="https://www.initmax.com" target="_blank" style="color:inherit; text-decoration:none;">&copy; {{ year }} initMAX s.r.o.</a>
+            <a href="https://www.initmax.com" target="_blank" rel="noopener" style="color:inherit; text-decoration:none;">&copy; {{ year }} initMAX s.r.o.</a>
         </div>
-    </div>
+    </main>
 
     <script>
     function setTheme(mode) {
@@ -66,14 +80,47 @@
         // Highlight active button
         document.querySelectorAll('.theme-btn').forEach(function(btn) {
             btn.classList.remove('active');
+            btn.setAttribute('aria-pressed', 'false');
         });
+        var themeMeta = document.getElementById('meta-theme-color');
+        if (themeMeta) themeMeta.setAttribute('content', resolved === 'light' ? '#f8fafc' : '#1a1a2e');
         var idx = {light: 0, auto: 1, dark: 2}[saved];
-        if (idx !== undefined) document.querySelectorAll('.theme-btn')[idx].classList.add('active');
+        if (idx !== undefined) {
+            var activeBtn = document.querySelectorAll('.theme-btn')[idx];
+            if (activeBtn) { activeBtn.classList.add('active'); activeBtn.setAttribute('aria-pressed', 'true'); }
+        }
     }
     applyTheme();
     window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', function() {
-        if (localStorage.getItem('theme') === 'auto') applyTheme();
+        if ((localStorage.getItem('theme') || 'auto') === 'auto') applyTheme();
     });
+    </script>
+    <script>
+    // One submit, and a visible "working" state while the server answers.
+    (function() {
+        var form = document.querySelector('form[method="post"]');
+        if (!form) return;
+        var sent = false;
+        form.addEventListener('submit', function(e) {
+            if (sent) { e.preventDefault(); return; }
+            sent = true;
+            var btn = e.submitter || form.querySelector('button[type="submit"]');
+            if (btn) {
+                btn.setAttribute('aria-busy', 'true');
+                // Not disabled: a disabled submit button would drop its
+                // name=value from what the form sends.
+                btn.dataset.label = btn.textContent;
+                btn.textContent = btn.textContent.trim() + '…';
+            }
+        });
+        window.addEventListener('pageshow', function() {
+            sent = false;
+            form.querySelectorAll('button[aria-busy]').forEach(function(b) {
+                b.removeAttribute('aria-busy');
+                if (b.dataset.label) b.textContent = b.dataset.label;
+            });
+        });
+    })();
     </script>
 </body>
 </html>

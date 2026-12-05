@@ -31,7 +31,6 @@ from zabbix_mcp.admin.views.servers import _normalize_url
 
 logger = logging.getLogger("zabbix_mcp.admin")
 
-AUDIT_LOG_PATH = Path("/var/log/zabbix-mcp/audit.log")
 
 
 async def dashboard(request: Request) -> Response:
@@ -124,18 +123,12 @@ async def dashboard(request: Request) -> Response:
         pass
 
     # Recent audit entries
-    recent_audit = []
-    if AUDIT_LOG_PATH.exists():
-        try:
-            lines = AUDIT_LOG_PATH.read_text().strip().split("\n")
-            for line in reversed(lines[-20:]):
-                if line.strip():
-                    try:
-                        recent_audit.append(json.loads(line))
-                    except json.JSONDecodeError:
-                        pass
-        except Exception:
-            pass
+    # the newest 20, rotated files included (the same reader as the Audit Log page)
+    try:
+        from zabbix_mcp.admin.views.audit import _read_audit_entries
+        recent_audit, _total = _read_audit_entries(limit=20)
+    except Exception:  # noqa: BLE001 - the dashboard is shown without it
+        recent_audit = []
 
     # Tasks API stats (MCP 2025-11-25). Sourced from the BoundedInMemoryTaskStore
     # we attached to config in server.run_server(). Falls back gracefully if the

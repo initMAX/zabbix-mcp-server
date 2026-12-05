@@ -8,17 +8,20 @@
 {% set t = template or {} %}
 {% block title %}{% if t.id %}Edit: {{ t.name }}{% else %}New Template{% endif %}{% endblock %}
 
+{# The editor's stylesheet is only needed on this page. #}
+{% block head %}<link rel="stylesheet" href="/static/grapes.min.css">{% endblock %}
+
 {% block content %}
 <div class="page-header">
     <div>
         <h1 class="page-title" {% if t.id %}title="{{ t.name }}"{% endif %}>{% if t.id %}{{ t.name }}{% else %}New Template{% endif %}</h1>
-        <p class="page-subtitle">Design report templates with drag & drop or raw HTML</p>
+        <p class="page-subtitle">Design report templates with drag &amp; drop or raw HTML</p>
     </div>
     <a href="/templates" class="btn btn-ghost">&larr; Back to Templates</a>
 </div>
 
 {% if error %}
-<div class="alert alert-danger" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(239,68,68,0.1); border:1px solid var(--color-danger); color:var(--color-danger);">
+<div class="alert alert-danger wrap-anywhere" role="alert" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(239,68,68,0.1); border:1px solid var(--color-danger); color:var(--color-danger-text, var(--color-danger));">
     {{ error }}
 </div>
 {% endif %}
@@ -28,28 +31,34 @@
     <div class="form-group">
         <label class="form-label" for="template-name">Template Name <span class="tooltip-icon" tabindex="0" data-tooltip="Display name for this PDF template. Shown in the template list and the Generate-report dropdown. The internal id is auto-derived from the name (lowercased, special chars replaced).">&#x1F6C8;</span></label>
         {% if t.id %}
-        <input type="text" id="template-name" name="display_name" class="form-input" value="{{ t.name | default('') }}">
+        <input type="text" id="template-name" name="display_name" class="form-input" value="{{ t.name | default('') }}" required autocomplete="off">
         {% else %}
-        <input type="text" id="template-name" name="name" class="form-input" value="{{ initial_name | default(t.name | default('')) }}" placeholder="My Report Template" required>
+        <input type="text" id="template-name" name="name" class="form-input" value="{{ initial_name | default(t.name | default('')) }}" placeholder="My Report Template" required autocomplete="off">
         {% endif %}
     </div>
     <div class="form-group mb-0">
         <label class="form-label" for="template-desc">Description <span class="tooltip-icon" tabindex="0" data-tooltip="Free-form description shown next to the template in the picker. Useful when you have several similar templates (per-customer, per-language, ...).">&#x1F6C8;</span></label>
-        <input type="text" id="template-desc" name="description" class="form-input" value="{{ initial_description | default(t.description | default('')) }}" placeholder="Brief description of this template">
+        <input type="text" id="template-desc" name="description" class="form-input" value="{{ initial_description | default(t.description | default('')) }}" placeholder="Brief description of this template" autocomplete="off">
     </div>
 </div>
 
 <!-- Editor Mode Tabs -->
 <div class="editor-tabs">
-    <button class="editor-tab active" id="tab-visual" onclick="switchTab('visual')">&#x1F3A8; Visual Editor</button>
-    <button class="editor-tab" id="tab-html" onclick="switchTab('html')">&#x1F4DD; HTML Code</button>
+    <button type="button" class="editor-tab active" id="tab-visual" aria-pressed="true" onclick="switchTab('visual')"><span aria-hidden="true">&#x1F3A8;</span> Visual Editor</button>
+    <button type="button" class="editor-tab" id="tab-html" aria-pressed="false" onclick="switchTab('html')"><span aria-hidden="true">&#x1F4DD;</span> HTML Code</button>
     <div style="flex:1;"></div>
     {% if ai_enabled %}
-    <button class="btn btn-ghost btn-sm" onclick="openAiModal()" style="color: var(--color-primary);">&#x2728; Generate with AI</button>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="openAiModal()" style="color: var(--color-link, var(--color-primary));"><span aria-hidden="true">&#x2728;</span> Generate with AI</button>
     {% endif %}
-    <button class="btn btn-ghost btn-sm" onclick="renderPreview()">&#x1F441; Preview</button>
-    <button class="btn btn-primary btn-sm" onclick="submitTemplate()">&#x1F4BE; Save</button>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="renderPreview()"><span aria-hidden="true">&#x1F441;</span> Preview</button>
+    <button type="button" class="btn btn-primary btn-sm" id="save-template-btn" onclick="submitTemplate()"><span aria-hidden="true">&#x1F4BE;</span> Save</button>
 </div>
+{# Why the page is in HTML mode when the operator did not choose it (a
+   small screen, Jinja control flow, markup that runs script). Filled by
+   the script; a title on the tab alone is not readable on touch or by
+   keyboard. #}
+<div class="form-hint" style="margin:0; padding:6px 12px; border:1px solid var(--border-color); border-bottom:none; background:var(--bg-card);">The visual editor needs a mouse. The HTML Code tab is the keyboard-accessible way to edit a template.</div>
+<div id="editor-mode-note" class="form-hint" role="status" style="display:none; margin:0; padding:8px 12px; border:1px solid var(--border-color); border-bottom:none; background:var(--bg-card);"></div>
 
 <!-- Visual Editor (GrapesJS) -->
 <div id="visual-editor" class="editor-panel">
@@ -58,7 +67,7 @@
 
 <!-- HTML Editor -->
 <div id="html-editor" class="editor-panel" style="display:none;">
-    <textarea class="editor-textarea" id="template-editor" name="html_content" spellcheck="false" style="height:600px;">{{ initial_content | default('') }}</textarea>
+    <textarea class="editor-textarea" id="template-editor" aria-label="Template HTML" name="html_content" spellcheck="false" style="height:600px;">{{ initial_content | default('') }}</textarea>
 </div>
 
 <!-- Hidden form for submission -->
@@ -73,10 +82,10 @@
 {% if ai_enabled %}
 <!-- AI Generator Wizard Modal -->
 <div class="modal-overlay" id="ai-modal" style="display:none;">
-    <div class="modal-card" style="max-width:780px; max-height:92vh; display:flex; flex-direction:column;">
+    <div class="modal-card" role="dialog" aria-modal="true" style="max-width:780px; max-height:92vh; display:flex; flex-direction:column;">
         <div class="modal-header" style="display:flex; justify-content:space-between; align-items:center; padding:16px 24px;">
-            <h3 style="margin:0;">&#x2728; Generate template with AI</h3>
-            <button class="btn btn-ghost btn-sm" onclick="closeAiModal()">&times;</button>
+            <h3 style="margin:0;"><span aria-hidden="true">&#x2728;</span> Generate template with AI</h3>
+            <button type="button" aria-label="Close" class="btn btn-ghost btn-sm" onclick="closeAiModal()">&times;</button>
         </div>
         <div style="padding:20px 24px; overflow-y:auto;">
             <p class="text-muted" style="margin-top:0; font-size:0.9rem;">
@@ -88,13 +97,13 @@
             <!-- Quick-start templates. Pick one to prefill the textarea
                  with a known-good prompt, then edit to taste. -->
             <div class="form-group">
-                <label class="form-label">Quick-start</label>
-                <div style="display:flex; flex-wrap:wrap; gap:6px;">
-                    <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('weekly')">📊 Weekly SRE review</button>
-                    <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('capacity')">📈 Capacity report</button>
-                    <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('incident')">🚨 Incident postmortem</button>
-                    <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('exec')">👔 Executive summary</button>
-                    <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('backup')">💾 Backup audit</button>
+                <div class="form-label" id="ai-quickstart-label">Quick-start</div>
+                <div role="group" aria-labelledby="ai-quickstart-label" style="display:flex; flex-wrap:wrap; gap:6px;">
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('weekly')"><span aria-hidden="true">📊</span> Weekly SRE review</button>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('capacity')"><span aria-hidden="true">📈</span> Capacity report</button>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('incident')"><span aria-hidden="true">🚨</span> Incident postmortem</button>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('exec')"><span aria-hidden="true">👔</span> Executive summary</button>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('backup')"><span aria-hidden="true">💾</span> Backup audit</button>
                     <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('')">Blank</button>
                 </div>
             </div>
@@ -113,7 +122,7 @@
                  BYO keys stay in the browser tab; we only send them as
                  part of the request and never persist. -->
             <div class="form-group">
-                <label class="form-label">Provider <span class="tooltip-icon" tabindex="0" data-tooltip="'Server default' uses the key configured in Settings (shared by every admin). The other options let you paste a one-off key into this browser tab - never stored, gone on tab close.">&#x1F6C8;</span></label>
+                <label class="form-label" for="ai-provider-select">Provider <span class="tooltip-icon" tabindex="0" data-tooltip="'Server default' uses the key configured in Settings (shared by every admin). The other options let you paste a one-off key into this browser tab - never stored, gone on tab close.">&#x1F6C8;</span></label>
                 <select id="ai-provider-select" class="form-select" onchange="aiProviderChanged()">
                     {% if ai_server_configured %}
                     <option value="server" selected>Server default ({{ ai_provider }}{% if ai_model %} / {{ ai_model }}{% endif %})</option>
@@ -141,28 +150,28 @@
             <div id="ai-custom-provider" style="display:none;">
                 <div class="form-group">
                     <label class="form-label" for="ai-api-key">API key <span class="tooltip-icon" tabindex="0" data-tooltip="Provider API key for this generation only. Sent over the wire to the provider, never written to disk on the server, never persisted in your browser. Leave empty for Ollama on a passwordless endpoint.">&#x1F6C8;</span></label>
-                    <input type="password" id="ai-api-key" class="form-input" placeholder="sk-ant-... | sk-... | AIzaSy..." autocomplete="off" spellcheck="false">
+                    <input type="password" id="ai-api-key" class="form-input" placeholder="sk-ant-… | sk-… | AIzaSy…" autocomplete="new-password" spellcheck="false">
                     <div class="form-hint" id="ai-api-key-hint">Your provider's API key. Not stored - kept only in this browser tab. Leave blank for Ollama on an unauthenticated endpoint.</div>
                 </div>
                 <div class="form-group" id="ai-api-base-group" style="display:none;">
                     <label class="form-label" for="ai-api-base">API base URL <span class="tooltip-icon" tabindex="0" data-tooltip="Endpoint URL. Required for Azure OpenAI (per-deployment) and self-hosted Ollama. Other providers leave blank to use the canonical endpoint.">&#x1F6C8;</span></label>
-                    <input type="text" id="ai-api-base" class="form-input" placeholder="https://my-resource.openai.azure.com/openai/deployments/gpt-5" autocomplete="off">
+                    <input type="url" inputmode="url" id="ai-api-base" class="form-input" placeholder="https://my-resource.openai.azure.com/openai/deployments/gpt-5" autocomplete="off" spellcheck="false">
                     <div class="form-hint" id="ai-api-base-hint">Required for Azure OpenAI (deployment URL) and custom Ollama hosts. Not stored.</div>
                 </div>
                 <div class="form-group">
                     <label class="form-label" for="ai-model">Model (optional) <span class="tooltip-icon" tabindex="0" data-tooltip="Override the provider's default model. Useful if you want to test claude-sonnet-4-6 vs claude-opus-4-7 or pin to a known-good version. Empty = provider default.">&#x1F6C8;</span></label>
-                    <input type="text" id="ai-model" class="form-input" placeholder="claude-sonnet-4-6 | gpt-5 | gemini-2.0-flash | llama3.2" autocomplete="off">
+                    <input type="text" id="ai-model" class="form-input" placeholder="claude-sonnet-4-6 | gpt-5 | gemini-2.0-flash | llama3.2" autocomplete="off" spellcheck="false">
                     <div class="form-hint">Leave empty for the provider's default.</div>
                 </div>
             </div>
 
-            <div id="ai-status" class="text-sm text-muted" style="min-height:20px; margin:8px 0;"></div>
-            <div id="ai-error" class="alert alert-danger" style="display:none; padding:10px 14px; border-radius:var(--radius-md); background:rgba(239,68,68,0.1); border:1px solid var(--color-danger); color:var(--color-danger); font-size:0.85rem; margin-bottom:12px;"></div>
+            <div id="ai-status" class="text-sm text-muted" role="status" aria-live="polite" style="min-height:20px; margin:8px 0;"></div>
+            <div id="ai-error" class="alert alert-danger wrap-anywhere" role="alert" style="display:none; padding:10px 14px; border-radius:var(--radius-md); background:rgba(239,68,68,0.1); border:1px solid var(--color-danger); color:var(--color-danger-text, var(--color-danger)); font-size:0.85rem; margin-bottom:12px;"></div>
         </div>
         <div style="padding:16px 24px; border-top:1px solid var(--border-color); display:flex; gap:8px; justify-content:flex-end; align-items:center;">
-            <span id="ai-progress" class="text-sm text-muted" style="margin-right:auto; display:none;">&#x231B; Contacting LLM...</span>
-            <button class="btn btn-ghost" onclick="closeAiModal()">Cancel</button>
-            <button class="btn btn-primary" id="ai-generate-btn" onclick="generateTemplateAI()">&#x2728; Generate</button>
+            <span id="ai-progress" class="text-sm text-muted" aria-hidden="true" style="margin-right:auto; display:none;">&#x231B; Contacting LLM…</span>
+            <button type="button" class="btn btn-ghost" onclick="closeAiModal()">Cancel</button>
+            <button type="button" class="btn btn-primary" id="ai-generate-btn" onclick="generateTemplateAI()"><span aria-hidden="true">&#x2728;</span> Generate</button>
         </div>
     </div>
 </div>
@@ -170,78 +179,91 @@
 
 <!-- Preview Modal -->
 <div class="modal-overlay" id="preview-modal" style="display:none;">
-    <div class="modal-card" style="max-width:900px; height:80vh;">
+    <div class="modal-card" role="dialog" aria-modal="true" style="max-width:900px; height:80vh;">
         <div class="modal-header" style="display:flex; justify-content:space-between; align-items:center; padding:16px 24px;">
-            <h3>Rendered Preview</h3>
-            <button class="btn btn-ghost btn-sm" onclick="var m=document.getElementById('preview-modal'); m.style.display='none'; document.getElementById('preview-frame').srcdoc='';">&times;</button>
+            <h3>Rendered Preview <span id="preview-status" class="text-sm text-muted" role="status" aria-live="polite" style="font-weight:400; margin-left:8px;"></span></h3>
+            <button type="button" aria-label="Close" class="btn btn-ghost btn-sm" onclick="var m=document.getElementById('preview-modal'); m.style.display='none'; document.getElementById('preview-frame').srcdoc='';">&times;</button>
         </div>
-        <iframe id="preview-frame" sandbox="" referrerpolicy="no-referrer" style="width:100%; height:calc(100% - 60px); border:none; background:white; border-radius:0 0 var(--radius-lg) var(--radius-lg);"></iframe>
+        <iframe id="preview-frame" sandbox="" referrerpolicy="no-referrer" tabindex="0" title="Rendered preview of the template" style="width:100%; height:calc(100% - 60px); border:none; background:white; border-radius:0 0 var(--radius-lg) var(--radius-lg);"></iframe>
     </div>
 </div>
 
 <!-- Variables Reference -->
 <div class="variables-panel mt-4" id="variables-panel">
-    <div class="variables-header" onclick="this.parentElement.classList.toggle('collapsed')">
+    <button type="button" class="variables-header" aria-expanded="true" aria-controls="variables-body" onclick="this.setAttribute('aria-expanded', this.parentElement.classList.toggle('collapsed') ? 'false' : 'true')">
         <span>Available Variables</span>
-        <span class="text-muted">&#x25BC;</span>
-    </div>
-    <div class="variables-body">
+        <span class="text-muted" aria-hidden="true">&#x25BC;</span>
+    </button>
+    <div class="variables-body" id="variables-body">
         <p class="text-muted" style="font-size:0.82rem; margin:0 0 10px;">
             Tip: drag these as ready-made widgets from the <strong>Shortcuts</strong> category in the Visual Editor, or paste them into HTML mode.
         </p>
-        <div class="variable-item">
-            <span class="variable-name">{{ '{{' }} company {{ '}}' }}</span>
-            <span class="variable-desc">Company name from config</span>
+        {# The same variables the report engine and the AI generator know
+           (zabbix_mcp/admin/ai_template.py, _AVAILABLE_VARIABLES). #}
+        {% set _variables = [
+            ('company', 'Company name from config'),
+            ('subtitle', 'Report subtitle (e.g. "IT Monitoring Service")'),
+            ('generated_at', 'Report generation timestamp'),
+            ('logo_base64', 'Company logo as base64 data URI; may be empty'),
+            ('page_label', 'The word "Page" used by the footer pagination'),
+            ('period_from', 'First day of the report period (YYYY-MM-DD)'),
+            ('period_to', 'Last day of the report period (YYYY-MM-DD)'),
+            ('period_label', 'Report period as a label (e.g. "01/2026"); empty unless the tool call sets it, so prefer period_from - period_to'),
+            ('timezone', 'Name of the time zone the report times are in'),
+            ('service_hours', 'Service hours as text (default 24x7); availability reports'),
+            ('operational_hours', 'Operational hours as text (default 24x7); availability reports'),
+            ('availability_pct', 'Overall availability percentage 0-100; availability reports'),
+            ('gauge_arc_path', 'SVG path of the availability gauge, for a path element; availability reports'),
+            ('total_events', 'Number of events across all hosts'),
+            ('hosts', 'List of hosts: name, availability_pct, event_count, interfaces (network reports)'),
+            ('metrics', 'List of {label, rows}; a row has endpoint, avg, min, max; host capacity reports'),
+            ('cpu_rows', 'List of {endpoint, avg, min, max}; network capacity reports'),
+            ('landline_count', 'Number of network lines; network capacity reports'),
+            ('backup_matrix', 'List of {host, statuses}; statuses maps a day to true / false / none; backup reports'),
+            ('days', 'List of the days the report period covers; backup reports'),
+        ] %}
+        {% for _name, _desc in _variables %}
+        {% set _code = '{{ ' ~ _name ~ ' }}' %}
+        <div class="variable-item" style="gap:12px;">
+            <span class="variable-name" translate="no">{{ _code }}</span>
+            <span class="variable-desc" style="flex:1; text-align:right;">{{ _desc }}</span>
+            <span style="display:inline-flex; gap:4px; flex-shrink:0;">
+                <button type="button" class="btn btn-ghost btn-sm js-var-copy" data-var="{{ _code }}" aria-label="Copy {{ _name }}">Copy</button>
+                <button type="button" class="btn btn-ghost btn-sm js-var-insert" data-var="{{ _code }}" aria-label="Insert {{ _name }} into the HTML code">Insert</button>
+            </span>
         </div>
-        <div class="variable-item">
-            <span class="variable-name">{{ '{{' }} subtitle {{ '}}' }}</span>
-            <span class="variable-desc">Report subtitle (e.g. "IT Monitoring Service")</span>
-        </div>
-        <div class="variable-item">
-            <span class="variable-name">{{ '{{' }} period_label {{ '}}' }}</span>
-            <span class="variable-desc">Report period (e.g. "01/2026")</span>
-        </div>
-        <div class="variable-item">
-            <span class="variable-name">{{ '{{' }} hosts {{ '}}' }}</span>
-            <span class="variable-desc">List of host data objects</span>
-        </div>
-        <div class="variable-item">
-            <span class="variable-name">{{ '{{' }} availability_pct {{ '}}' }}</span>
-            <span class="variable-desc">Overall availability percentage</span>
-        </div>
-        <div class="variable-item">
-            <span class="variable-name">{{ '{{' }} generated_at {{ '}}' }}</span>
-            <span class="variable-desc">Report generation timestamp</span>
-        </div>
-        <div class="variable-item">
-            <span class="variable-name">{{ '{{' }} logo_base64 {{ '}}' }}</span>
-            <span class="variable-desc">Company logo as base64 data URI</span>
-        </div>
+        {% endfor %}
+        <div id="variables-status" class="form-hint" role="status" aria-live="polite" style="min-height:1.2em;"></div>
     </div>
 </div>
 {% endblock %}
 
 {% block scripts %}
 <script src="/static/grapes.min.js"></script>
-<script src="/static/grapes-preset-webpage.min.js"></script>
 <script>
 // Initialize GrapesJS
-var editor = grapesjs.init({
+// If grapes.min.js did not load, every call on "editor" below would throw
+// and take Save, Preview and the tabs with it. A stand-in that accepts any
+// call keeps the page alive in HTML mode (see the end of this script).
+var GRAPES_LOADED = typeof grapesjs !== 'undefined';
+var _noEditor = new Proxy(function() {}, {
+    get: function(target, key) { return key === Symbol.toPrimitive ? function() { return ''; } : _noEditor; },
+    apply: function() { return _noEditor; }
+});
+var editor = (GRAPES_LOADED ? grapesjs : { init: function() { return _noEditor; } }).init({
     container: '#gjs',
     // its own filter, as far as it goes; unsafeMarkup() below keeps the rest out
     parser: { optionsHtml: { allowScripts: false, allowUnsafeAttr: false, allowUnsafeAttrValue: false } },
     height: '600px',
     width: 'auto',
     storageManager: false,
-    plugins: ['gjs-preset-webpage'],
-    pluginsOpts: {
-        'gjs-preset-webpage': {}
-    },
-    canvas: {
-        styles: [
-            'https://fonts.googleapis.com/css2?family=Rubik:wght@400;600&display=swap'
-        ]
-    },
+    // No preset plugin. grapesjs-preset-webpage was loaded and named here as
+    // 'gjs-preset-webpage' (its name before 1.0), so GrapesJS never found it
+    // and logged "Plugin gjs-preset-webpage not found" on every load: the
+    // editor has always run on its own blocks below.
+    // No canvas.styles: the canvas takes its font and its editor-only
+    // hints from the <style> injected on load below (bundled files, no
+    // request to another host).
     blockManager: {
         blocks: [
             {
@@ -252,7 +274,7 @@ var editor = grapesjs.init({
                 // GrapesJS does not mangle it when re-serializing. The
                 // src attribute is preserved verbatim; Jinja fills it
                 // in at report generation time.
-                content: '<div class="header" style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid #e0e0e0; padding-bottom:10px; margin-bottom:20px;"><div class="header-left"><div class="subtitle" style="font-size:9pt; color:#666;">{{ "{{" }} subtitle {{ "}}" }}</div></div><!--{{ "{%" }} if logo_base64 {{ "%}" }}--><div class="header-right"><img src="{{ "{{" }} logo_base64 {{ "}}" }}" alt="Logo" style="max-height:40px;"></div><!--{{ "{%" }} endif {{ "%}" }}--></div>'
+                content: '<div class="header" style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid #e0e0e0; padding-bottom:10px; margin-bottom:20px;"><div class="header-left"><div class="subtitle" style="font-size:9pt; color:#666;">{{ "{{" }} subtitle {{ "}}" }}</div></div><!--{{ "{%" }} if logo_base64 {{ "%}" }}--><div class="header-right"><img src="{{ "{{" }} logo_base64 {{ "}}" }}" alt="{{ "{{" }} company {{ "}}" }} logo" style="max-height:40px;"></div><!--{{ "{%" }} endif {{ "%}" }}--></div>'
             },
             {
                 id: 'zabbix-title',
@@ -264,13 +286,13 @@ var editor = grapesjs.init({
                 id: 'zabbix-info-table',
                 label: '&#x1F4CB; Info Table',
                 category: 'Zabbix',
-                content: '<table style="border-collapse:collapse; margin:10px 0;"><tr><th style="background:#f5f5f5; padding:6px 12px; text-align:left; width:200px;">Company</th><td style="padding:6px 12px;">{{ "{{" }} company {{ "}}" }}</td></tr><tr><th style="background:#f5f5f5; padding:6px 12px; text-align:left;">Report Period</th><td style="padding:6px 12px;">{{ "{{" }} period_label {{ "}}" }}</td></tr></table>'
+                content: '<table style="border-collapse:collapse; margin:10px 0;"><tr><th scope="row" style="background:#f5f5f5; padding:6px 12px; text-align:left; width:200px;">Company</th><td style="padding:6px 12px;">{{ "{{" }} company {{ "}}" }}</td></tr><tr><th scope="row" style="background:#f5f5f5; padding:6px 12px; text-align:left;">Report Period</th><td style="padding:6px 12px;">{{ "{{" }} period_from {{ "}}" }} - {{ "{{" }} period_to {{ "}}" }}</td></tr></table>'
             },
             {
                 id: 'zabbix-host-table',
                 label: '&#x1F5A5; Host Table',
                 category: 'Zabbix',
-                content: '<table style="width:100%; border-collapse:collapse;"><thead><tr><th style="background:#d32f2f; color:white; padding:6px 8px;">Host</th><th style="background:#d32f2f; color:white; padding:6px 8px;">Availability</th><th style="background:#d32f2f; color:white; padding:6px 8px;">Events</th></tr></thead><tbody><!--{{ "{%" }} for host in hosts {{ "%}" }}--><tr><td style="padding:5px 8px; border-bottom:1px solid #e0e0e0;">{{ "{{" }} host.name {{ "}}" }}</td><td style="padding:5px 8px; border-bottom:1px solid #e0e0e0;">{{ "{{" }} host.availability_pct {{ "}}" }}%</td><td style="padding:5px 8px; border-bottom:1px solid #e0e0e0;">{{ "{{" }} host.event_count {{ "}}" }}</td></tr><!--{{ "{%" }} endfor {{ "%}" }}--></tbody></table>'
+                content: '<table style="width:100%; border-collapse:collapse;"><thead><tr><th scope="col" style="background:#d32f2f; color:white; padding:6px 8px;">Host</th><th scope="col" style="background:#d32f2f; color:white; padding:6px 8px;">Availability</th><th scope="col" style="background:#d32f2f; color:white; padding:6px 8px;">Events</th></tr></thead><tbody><!--{{ "{%" }} for host in hosts {{ "%}" }}--><tr><td style="padding:5px 8px; border-bottom:1px solid #e0e0e0;">{{ "{{" }} host.name {{ "}}" }}</td><td style="padding:5px 8px; border-bottom:1px solid #e0e0e0;">{{ "{{" }} host.availability_pct {{ "}}" }}%</td><td style="padding:5px 8px; border-bottom:1px solid #e0e0e0;">{{ "{{" }} host.event_count {{ "}}" }}</td></tr><!--{{ "{%" }} endfor {{ "%}" }}--></tbody></table>'
             },
             {
                 id: 'zabbix-gauge',
@@ -279,14 +301,11 @@ var editor = grapesjs.init({
                 // Arc uses large-arc-flag=0 (v1.22 fix). The earlier block
                 // hard-coded 1 and drew the lower semicircle in the visual
                 // editor even though the runtime was correct.
-                content: '<div class="gauge-container" style="text-align:center; margin:20px 0;"><svg width="200" height="120" viewBox="0 0 200 120"><path d="M 20 100 A 80 80 0 0 1 180 100" fill="none" stroke="#e0e0e0" stroke-width="12"/><path d="{{ "{{" }} gauge_arc_path {{ "}}" }}" fill="none" stroke="#4caf50" stroke-width="12" stroke-linecap="round"/><text x="100" y="90" text-anchor="middle" font-size="28" font-weight="600">{{ "{{" }} "%.2f"|format(availability_pct) {{ "}}" }}%</text><text x="20" y="115" font-size="10" fill="#666">0</text><text x="95" y="18" font-size="10" fill="#666">50</text><text x="170" y="115" font-size="10" fill="#666">100</text></svg></div>'
+                content: '<div class="gauge-container" style="text-align:center; margin:20px 0;"><svg width="200" height="120" viewBox="0 0 200 120"><path d="M 20 100 A 80 80 0 0 1 180 100" fill="none" stroke="#e0e0e0" stroke-width="12"/><path data-jinja-d="{{ "{{" }} gauge_arc_path {{ "}}" }}" d="M 20 100 A 80 80 0 0 1 100 20" fill="none" stroke="#4caf50" stroke-width="12" stroke-linecap="round"/><text x="100" y="90" text-anchor="middle" font-size="28" font-weight="600">{{ "{{" }} "%.2f"|format([[availability_pct | default(0), 0] | max, 100] | min) {{ "}}" }}%</text><text x="20" y="115" font-size="10" fill="#666">0</text><text x="95" y="18" font-size="10" fill="#666">50</text><text x="170" y="115" font-size="10" fill="#666">100</text></svg></div>'
             },
-            {
-                id: 'zabbix-graph',
-                label: '&#x1F4C8; Graph Placeholder',
-                category: 'Zabbix',
-                content: '<div style="text-align:center; padding:20px; background:#f5f5f5; border:2px dashed #ccc; margin:10px 0;"><p style="color:#999;">&#x1F4C8; Zabbix Graph</p><p style="font-size:0.8em; color:#bbb;">Graph will be rendered by graph_render tool</p></div>'
-            },
+            // No "Graph Placeholder" block: nothing replaced it when a
+            // report was rendered, so the grey box was printed in the PDF.
+            // A template saved with one keeps it as plain markup.
             // Layout / structural widgets. Added in v1.23 so the visual
             // editor can produce the same range of blocks as the AI
             // generator reaches for.
@@ -312,7 +331,10 @@ var editor = grapesjs.init({
                 id: 'zabbix-page-break',
                 label: '&#x1F4C4; Page Break',
                 category: 'Layout',
-                content: '<div class="page-break" style="page-break-before:always; break-before:page; border-top:2px dashed #d32f2f; margin:18px 0 4px; padding-top:4px; color:#d32f2f; font-size:0.7em; text-align:center;">&#x2702; new page</div>'
+                // Only the break itself is saved. The dashed line and the
+                // "new page" hint are drawn in the editor canvas alone
+                // (CANVAS_CSS below), so they are not printed in the PDF.
+                content: '<div class="page-break" style="page-break-before:always; break-before:page;"></div>'
             },
             {
                 id: 'zabbix-two-col',
@@ -378,7 +400,7 @@ var editor = grapesjs.init({
                 // Wrapped in a span so GrapesJS preserves both the
                 // opening AND closing HTML comments. A top-level
                 // leading comment gets dropped on append.
-                content: '<span style="display:inline-block;"><!--{{ "{%" }} if logo_base64 {{ "%}" }}--><img src="{{ "{{" }} logo_base64 {{ "}}" }}" alt="Logo" style="max-height:40px; display:inline-block;"><!--{{ "{%" }} endif {{ "%}" }}--></span>'
+                content: '<span style="display:inline-block;"><!--{{ "{%" }} if logo_base64 {{ "%}" }}--><img src="{{ "{{" }} logo_base64 {{ "}}" }}" alt="{{ "{{" }} company {{ "}}" }} logo" style="max-height:40px; display:inline-block;"><!--{{ "{%" }} endif {{ "%}" }}--></span>'
             },
             {
                 id: 'shortcut-company',
@@ -396,7 +418,7 @@ var editor = grapesjs.init({
                 id: 'shortcut-period-label',
                 label: '&#x1F4C5; Period',
                 category: 'Shortcuts',
-                content: '<span>{{ "{{" }} period_label {{ "}}" }}</span>'
+                content: '<span>{{ "{{" }} period_from {{ "}}" }} - {{ "{{" }} period_to {{ "}}" }}</span>'
             },
             {
                 id: 'shortcut-period-from',
@@ -414,7 +436,7 @@ var editor = grapesjs.init({
                 id: 'shortcut-availability-pct',
                 label: '&#x1F4C8; Availability %',
                 category: 'Shortcuts',
-                content: '<span>{{ "{{" }} "%.2f"|format(availability_pct) {{ "}}" }}%</span>'
+                content: '<span>{{ "{{" }} "%.2f"|format([[availability_pct | default(0), 0] | max, 100] | min) {{ "}}" }}%</span>'
             },
             {
                 id: 'shortcut-hosts-count',
@@ -451,6 +473,31 @@ var initialContent = document.getElementById('template-editor').value;
 // runs script must never reach it. The same rule as the server's
 // (zabbix_mcp/admin/template_markup.py), which refuses to save such a template.
 var UNSAFE_MARKUP_FROM_SERVER = {{ 'true' if unsafe_markup else 'false' }};
+// An existing template opens as HTML code: the visual editor rewrites the
+// markup when it saves (a body wrapper, generated ids and CSS rules), which
+// must not happen to a hand-written template just because it was opened.
+var EDITING_EXISTING = {{ 'true' if t.id else 'false' }};
+var visualRewriteNoteShown = false;
+// A Jinja expression is not a valid SVG path, and the browser says so in
+// the console on every load of a template with the SLA gauge. In the
+// canvas the path carries a harmless arc and keeps the expression in a
+// data attribute; saved HTML gets d="{{ '{{' }} ... {{ '}}' }}" back. Only a <path>
+// that carries the attribute is touched.
+var CANVAS_ARC = 'M 20 100 A 80 80 0 0 1 100 20';
+function toCanvas(html) {
+    return (html || '').replace(/(<path\b[^>]*?)\sd="(\{\{[^"]*\}\})"/g, function(m, head, expr) {
+        return head + ' data-jinja-d="' + expr + '" d="' + CANVAS_ARC + '"';
+    });
+}
+function fromCanvas(html) {
+    return (html || '').replace(/<path\b[^>]*\bdata-jinja-d="[^"]*"[^>]*>/g, function(tag) {
+        var expr = tag.match(/\bdata-jinja-d="([^"]*)"/)[1];
+        var out = tag.replace(/\sdata-jinja-d="[^"]*"/, '');
+        return /\sd="[^"]*"/.test(out)
+            ? out.replace(/\sd="[^"]*"/, ' d="' + expr + '"')
+            : out.replace(/^<path\b/, '<path d="' + expr + '"');
+    });
+}
 {% raw %}function unsafeMarkup(s) {
     s = s || '';
     if (/<\s*\/?\s*(script|iframe|frame|frameset|object|embed|applet|base|portal)(?=[\s\/>]|$)/i.test(s)) return true;
@@ -464,14 +511,32 @@ var UNSAFE_MARKUP_FROM_SERVER = {{ 'true' if unsafe_markup else 'false' }};
     decoded = decoded.replace(/[\x00-\x20\x7f]+/g, '').toLowerCase();
     return /javascript:|vbscript:|data:text\/html|data:application\/xhtml/.test(decoded);
 }
+// One place that shows a mode: classes, aria-pressed and the two panels.
+// It moves no content between the editors; the callers do that.
+function showMode(mode) {
+    var visual = mode === 'visual';
+    var tv = document.getElementById('tab-visual'), th = document.getElementById('tab-html');
+    tv.classList.toggle('active', visual);
+    th.classList.toggle('active', !visual);
+    tv.setAttribute('aria-pressed', visual ? 'true' : 'false');
+    th.setAttribute('aria-pressed', visual ? 'false' : 'true');
+    document.getElementById('visual-editor').style.display = visual ? 'block' : 'none';
+    document.getElementById('html-editor').style.display = visual ? 'none' : 'block';
+}
+// The reason for a mode the operator did not pick, as visible text.
+function modeNote(text, isError) {
+    var note = document.getElementById('editor-mode-note');
+    note.textContent = text || '';
+    note.style.display = text ? '' : 'none';
+    note.setAttribute('role', isError ? 'alert' : 'status');
+    note.style.color = isError ? 'var(--color-danger-text, var(--color-danger))' : '';
+}
 function keepAsSource(why) {
-    document.getElementById('tab-visual').classList.remove('active');
-    document.getElementById('tab-html').classList.add('active');
-    document.getElementById('visual-editor').style.display = 'none';
-    document.getElementById('html-editor').style.display = 'block';
+    showMode('html');
     if (why) {
         var tab = document.getElementById('tab-visual');
         tab.title = why;
+        modeNote(why);
     }
 }{% endraw %}
 {% raw %}function hasJinjaControlFlow(s) {
@@ -486,14 +551,66 @@ function keepAsSource(why) {
         // elements). Show HTML mode directly with the original textarea
         // content preserved verbatim - do NOT route through switchTab
         // because that round-trips via editor.getHtml() which is empty.
-        document.getElementById('tab-visual').classList.remove('active');
-        document.getElementById('tab-html').classList.add('active');
-        document.getElementById('visual-editor').style.display = 'none';
-        document.getElementById('html-editor').style.display = 'block';
+        showMode('html');
+        modeNote('This template uses Jinja control flow (extends / block / for / if), which the visual editor can break, so it opens as HTML code.');
+    } else if (EDITING_EXISTING) {
+        // The textarea already holds the template verbatim; nothing is
+        // handed to the visual editor until the operator asks for it.
+        showMode('html');
     } else {
-        editor.setComponents(initialContent);
+        editor.setComponents(toCanvas(initialContent));
     }
 }{% endraw %}
+
+// Small screen: the visual editor works by dragging blocks with a mouse
+// and its panels do not fit, so open the HTML code. The textarea already
+// holds the template, nothing has to be moved.
+if (!GRAPES_LOADED) {
+    showMode('html');
+    modeNote('The visual editor did not load (grapes.min.js is missing or was blocked). The HTML code below can be edited, previewed and saved; reload the page to try the visual editor again.', true);
+    var deadTab = document.getElementById('tab-visual');
+    if (deadTab) { deadTab.disabled = true; }
+}
+var SMALL_SCREEN = window.matchMedia && window.matchMedia('(max-width: 768px)').matches;
+if (SMALL_SCREEN && document.getElementById('visual-editor').style.display !== 'none') {
+    showMode('html');
+    modeNote('The visual editor needs a desktop pointer (blocks are dragged with a mouse), so on a small screen the template opens as HTML code.');
+}
+
+// What the canvas (an iframe of its own) needs besides the template: the
+// bundled Rubik font instead of a request to Google Fonts, and the hint
+// that marks a page break. Saved HTML carries none of this.
+var CANVAS_CSS =
+    "@font-face{font-family:'Rubik';src:url('" + location.origin + "/static/rubik-regular.woff2') format('woff2');font-weight:400;font-style:normal;font-display:swap;}" +
+    "@font-face{font-family:'Rubik';src:url('" + location.origin + "/static/rubik-semibold.woff2') format('woff2');font-weight:600;font-style:normal;font-display:swap;}" +
+    ".page-break{border-top:2px dashed #d32f2f;margin:18px 0 4px;min-height:18px;}" +
+    ".page-break:empty::before{content:'\\2702  new page';display:block;padding-top:4px;color:#d32f2f;font-size:0.7em;text-align:center;}";
+function injectCanvasCss() {
+    try {
+        var doc = editor.Canvas.getDocument();
+        if (!doc || !doc.head || doc.getElementById('zmcp-canvas-css')) return;
+        var style = doc.createElement('style');
+        style.id = 'zmcp-canvas-css';
+        style.textContent = CANVAS_CSS;
+        doc.head.appendChild(style);
+    } catch (e) {}
+}
+
+// Unsaved changes: anything typed or dropped since the page was loaded
+// (or since a refused save came back) is lost by Back or a reload.
+var editorDirty = {{ 'true' if error else 'false' }};
+var editorSaving = false;
+var editorReady = false;
+var editorSyncing = false;   // true while a tab switch copies the same content across
+function markDirty() { if (editorReady && !editorSyncing) editorDirty = true; }
+window.addEventListener('beforeunload', function(e) {
+    if (editorDirty && !editorSaving) { e.preventDefault(); e.returnValue = ''; }
+});
+['template-name', 'template-desc', 'template-editor'].forEach(function(id) {
+    var el = document.getElementById(id);
+    if (el) el.addEventListener('input', function() { editorDirty = true; });
+});
+editor.on('update', markDirty);
 
 // Open the Blocks panel by default so operators see available widgets
 editor.on('load', function() {
@@ -501,7 +618,12 @@ editor.on('load', function() {
         var openBlocksBtn = editor.Panels.getButton('views', 'open-blocks');
         if (openBlocksBtn) openBlocksBtn.set('active', true);
     } catch (e) {}
+    injectCanvasCss();
+    // The editor reports its own first render as an update; changes count
+    // from here on.
+    setTimeout(function() { editorReady = true; }, 300);
 });
+editor.on('canvas:frame:load', injectCanvasCss);
 
 // Add a "Use logo" button to every <img> component's toolbar so
 // operators can replace any image with the uploaded logo widget
@@ -539,7 +661,7 @@ editor.Commands.add('zabbix-replace-with-logo', {
 });
 
 // Tab switching
-function switchTab(tab) {
+function switchTab(tab, force) {
     if (tab === 'visual') {
         // GrapesJS re-parses the HTML through a browser-style tree
         // builder which moves nodes out of contexts where they are
@@ -549,33 +671,40 @@ function switchTab(tab) {
         // do not silently destroy working syntax.
         var txt = document.getElementById('template-editor').value;
         if (unsafeMarkup(txt)) {
-            window.alert('This template contains markup that runs script (script, iframe, an on... handler, a javascript: link). ' +
-                         'It cannot be shown in the visual editor and cannot be saved. Remove it in the HTML code first.');
+            modeNote('This template contains markup that runs script (script, iframe, an on... handler, a javascript: link). ' +
+                     'It cannot be shown in the visual editor and cannot be saved. Remove it in the HTML code first.', true);
             return;
         }
-        if (hasJinjaControlFlow(txt)) {
-            var ok = window.confirm(
-                'This template uses Jinja control flow (extends / block / for / if).\n' +
-                "Visual Editor will re-parse the HTML and may break constructs " +
-                "it does not understand (loops inside tables, ternaries, etc).\n\n" +
-                "Switch anyway? Click Cancel to keep editing as HTML."
+        if (hasJinjaControlFlow(txt) && !force) {
+            showConfirm(
+                'Switch to the visual editor?',
+                'This template uses Jinja control flow (extends / block / for / if). The visual editor re-parses the HTML and may break ' +
+                'constructs it does not understand (loops inside tables, ternaries). Cancel keeps the template as HTML code.',
+                'Switch anyway', 'btn-warning',
+                function() { closeModal(); switchTab('visual', true); }
             );
-            if (!ok) return;
+            return;
         }
     }
-    document.getElementById('tab-visual').classList.toggle('active', tab === 'visual');
-    document.getElementById('tab-html').classList.toggle('active', tab === 'html');
-    document.getElementById('visual-editor').style.display = tab === 'visual' ? 'block' : 'none';
-    document.getElementById('html-editor').style.display = tab === 'html' ? 'block' : 'none';
+    if (document.getElementById('tab-' + tab).classList.contains('active')) return;
+    showMode(tab);
+    modeNote('');
 
     if (tab === 'html') {
         // Sync from GrapesJS to textarea
         var gjsCss = editor.getCss();
-        var gjsHtml = editor.getHtml();
+        var gjsHtml = fromCanvas(editor.getHtml());
         document.getElementById('template-editor').value = gjsHtml + (gjsCss ? '<style>' + gjsCss + '</style>' : '');
     } else {
-        // Sync from textarea to GrapesJS
-        editor.setComponents(document.getElementById('template-editor').value);
+        // Sync from textarea to GrapesJS. The content is the same, so
+        // this must not count as an unsaved change.
+        editorSyncing = true;
+        editor.setComponents(toCanvas(document.getElementById('template-editor').value));
+        setTimeout(function() { editorSyncing = false; }, 500);
+        if (EDITING_EXISTING && !visualRewriteNoteShown) {
+            visualRewriteNoteShown = true;
+            modeNote('The visual editor rewrites the markup when it saves (wrapper, generated ids and CSS rules). Keep hand-written templates in HTML mode.');
+        }
     }
 }
 
@@ -583,7 +712,7 @@ function switchTab(tab) {
 function getEditorHtml() {
     if (document.getElementById('visual-editor').style.display !== 'none') {
         var gjsCss = editor.getCss();
-        var gjsHtml = editor.getHtml();
+        var gjsHtml = fromCanvas(editor.getHtml());
         return gjsHtml + (gjsCss ? '<style>' + gjsCss + '</style>' : '');
     }
     return document.getElementById('template-editor').value;
@@ -601,13 +730,37 @@ function submitTemplate() {
     document.getElementById('hidden-display-name').value = nameInput.value;
     document.getElementById('hidden-desc').value = document.getElementById('template-desc').value;
     document.getElementById('hidden-content').value = getEditorHtml();
+    // One submit: Ctrl+S held down or a second click must not post twice,
+    // and leaving the page for the save is not "unsaved changes".
+    if (editorSaving) return;
+    editorSaving = true;
+    var saveBtn = document.getElementById('save-template-btn');
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving…'; }
     document.getElementById('template-form').submit();
+}
+// Back from the next page (bfcache): the page is usable again.
+window.addEventListener('pageshow', function(e) {
+    if (!e.persisted) return;
+    editorSaving = false;
+    var saveBtn = document.getElementById('save-template-btn');
+    if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save'; }
+});
+
+// A short page for the preview frame while it loads or when it failed.
+function previewMessage(text) {
+    var div = document.createElement('div');
+    div.textContent = text;
+    return '<!DOCTYPE html><html lang="en"><body style="font-family:sans-serif; color:#444; padding:24px;">' + div.innerHTML + '</body></html>';
 }
 
 // Render preview with server-side Jinja2
 function renderPreview() {
     var html = getEditorHtml();
+    var frame = document.getElementById('preview-frame');
+    var status = document.getElementById('preview-status');
     document.getElementById('preview-modal').style.display = 'flex';
+    status.textContent = 'Rendering…';
+    frame.srcdoc = previewMessage('Rendering the preview…');
     var form = new FormData();
     form.append('html_content', html);
     var csrf = document.querySelector('meta[name="csrf-token"]');
@@ -617,21 +770,67 @@ function renderPreview() {
         body: form,
         headers: {'X-CSRF-Token': csrf ? csrf.content : ''},
     })
-        .then(function(r) { return r.text(); })
-        .then(function(rendered) {
+        .then(function(r) {
+            // The server answers a template it cannot render with a page
+            // that says why (status 4xx); show that page. Anything else
+            // that is not a success is a failure of the request itself.
+            return r.text().then(function(text) {
+                if (!r.ok && !text.trim()) throw new Error('HTTP ' + r.status);
+                return {ok: r.ok, text: text};
+            });
+        })
+        .then(function(res) {
+            var rendered = res.text;
             // sandbox="" without allow-same-origin / allow-scripts: the template's own
             // markup cannot run script or reach this page
             document.getElementById('preview-frame').srcdoc = rendered;
+            status.textContent = res.ok ? '' : 'The template could not be rendered; the reason is shown below.';
+        })
+        .catch(function(e) {
+            status.textContent = 'Preview failed.';
+            frame.srcdoc = previewMessage('The preview could not be loaded (' + (e && e.message ? e.message : 'network error') +
+                '). Check that you are still signed in and that the server is reachable, then try Preview again.');
         });
 }
 
-// Ctrl+S / Cmd+S
+// Ctrl+S / Cmd+S (also with Caps Lock on, where the key is "S")
 document.addEventListener('keydown', function(e) {
-    if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key || '').toLowerCase() === 's') {
         e.preventDefault();
+        if (e.repeat) return;
         submitTemplate();
     }
 });
+
+// Variables: copy one, or put it into the HTML code at the cursor.
+(function() {
+    var status = document.getElementById('variables-status');
+    function say(text) { if (status) status.textContent = text; }
+    document.querySelectorAll('.js-var-copy').forEach(function(btn) {
+        btn.addEventListener('click', function() {
+            copyToClipboard(btn.dataset.var, null);
+            say('Copied ' + btn.dataset.var + '.');
+        });
+    });
+    document.querySelectorAll('.js-var-insert').forEach(function(btn) {
+        btn.addEventListener('click', function() {
+            var text = btn.dataset.var;
+            if (document.getElementById('html-editor').style.display === 'none') {
+                // The visual editor has no text cursor to insert at.
+                copyToClipboard(text, null);
+                say('Copied ' + text + ' instead: in the visual editor drag a block from Shortcuts, or switch to HTML Code to insert at the cursor.');
+                return;
+            }
+            var ta = document.getElementById('template-editor');
+            var start = ta.selectionStart || 0, end = ta.selectionEnd || 0;
+            ta.value = ta.value.slice(0, start) + text + ta.value.slice(end);
+            ta.focus();
+            ta.selectionStart = ta.selectionEnd = start + text.length;
+            editorDirty = true;
+            say('Inserted ' + text + ' into the HTML code.');
+        });
+    });
+})();
 
 // AI generator - only wired up when the server rendered the buttons + modal
 // (ai_enabled context flag). The functions are defined unconditionally so
@@ -692,7 +891,7 @@ function aiProviderChanged() {
     }
 }
 
-function generateTemplateAI() {
+function generateTemplateAI(confirmed) {
     var req = document.getElementById('ai-request').value.trim();
     var err = document.getElementById('ai-error');
     var status = document.getElementById('ai-status');
@@ -732,9 +931,22 @@ function generateTemplateAI() {
         }
     }
 
+    // The result replaces what is in the editor: ask first when there
+    // is something to lose.
+    if (!confirmed && getEditorHtml().trim()) {
+        showConfirm(
+            'Replace the current template?',
+            'The generated template replaces everything that is in the editor now. This cannot be undone here; copy the HTML code first if you want to keep it.',
+            'Generate and replace', 'btn-warning',
+            function() { closeModal(); generateTemplateAI(true); }
+        );
+        return;
+    }
+
     btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
     if (progress) progress.style.display = 'inline';
-    status.textContent = 'Generating... this usually takes 5-20 seconds.';
+    status.textContent = 'Generating… this usually takes 5-20 seconds.';
     var csrf = document.querySelector('meta[name="csrf-token"]');
     fetch('/templates/generate', {
         method: 'POST',
@@ -747,6 +959,7 @@ function generateTemplateAI() {
         return r.json().then(function(body) { return {status: r.status, body: body}; });
     }).then(function(resp) {
         btn.disabled = false;
+        btn.removeAttribute('aria-busy');
         if (progress) progress.style.display = 'none';
         if (resp.status !== 200) {
             status.textContent = '';
@@ -764,17 +977,17 @@ function generateTemplateAI() {
         var html = resp.body.html || '';
         var ed = document.getElementById('template-editor');
         if (ed) ed.value = html;
-        document.getElementById('tab-visual').classList.remove('active');
-        document.getElementById('tab-html').classList.add('active');
-        document.getElementById('visual-editor').style.display = 'none';
-        document.getElementById('html-editor').style.display = 'block';
+        showMode('html');
+        modeNote('The generated template is shown as HTML code: the visual editor can break the Jinja control flow it uses.');
+        editorDirty = true;
         status.textContent = 'Generated (' + resp.body.provider + ' / ' + resp.body.model +
             ', ' + resp.body.elapsed_ms + ' ms, ' + html.length + ' chars). Close to edit or regenerate.';
     }).catch(function(e) {
         btn.disabled = false;
+        btn.removeAttribute('aria-busy');
         if (progress) progress.style.display = 'none';
         status.textContent = '';
-        err.textContent = 'Network error: ' + e;
+        err.textContent = 'The request did not complete (' + (e && e.message ? e.message : e) + '). Check the connection and that you are still signed in, then generate again.';
         err.style.display = 'block';
     });
 }

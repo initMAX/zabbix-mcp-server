@@ -52,12 +52,27 @@ def _date(text: str | None, end: bool = False) -> float | None:
         return None
 
 
+def _range_error(request: Request) -> str:
+    """Why the from/to dates of the request are not used, or "" when they are (or there are none)."""
+    date_from = request.query_params.get("from", "").strip()
+    date_to = request.query_params.get("to", "").strip()
+    since, until = _date(date_from), _date(date_to, end=True)
+    for label, text, value in (("From", date_from, since), ("To", date_to, until)):
+        if text and value is None:
+            return f"The '{label}' date is not a date (expected YYYY-MM-DD). Showing the default period instead."
+    if since is not None and until is not None and since > until:
+        return "The 'From' date is after the 'To' date. Showing the default period instead."
+    return ""
+
+
 def _period(request: Request) -> tuple[float, float, str, str, str]:
     """(since, until, period key, from, to) of the request; a from/to pair wins over the period."""
     now = time.time()
     date_from = request.query_params.get("from", "")
     date_to = request.query_params.get("to", "")
     since, until = _date(date_from), _date(date_to, end=True)
+    if _range_error(request):
+        since = until = None      # the default period, and the page says why
     if since is not None or until is not None:
         since = since if since is not None else (until or now) - 30 * 86400
         until = min(until if until is not None else now, now)
@@ -102,6 +117,7 @@ def _context(admin_app, request: Request) -> dict[str, Any]:
     tool = request.query_params.get("tool") or None
     ctx: dict[str, Any] = {
         "active": "usage", "available": stats is not None,
+        "range_error": _range_error(request),
         "periods": [(k, v[0]) for k, v in PERIODS.items()],
         "filters": {"period": period, "from": date_from, "to": date_to, "token": caller or "", "tool": tool or ""},
         "query": "&".join(f"{k}={v}" for k, v in (("period", period if period != "custom" else ""), ("from", date_from),

@@ -103,6 +103,8 @@ SETTINGS: dict[str, tuple[str, str, str]] = {
     "server.health_check_interval": (LIVE, "Health check interval", ""),
     "server.health_check_timeout": (LIVE, "Health check timeout", ""),
     "server.usage_stats": (LIVE, "Usage statistics", ""),
+    "server.allow_user_token": (LIVE, "Caller's Zabbix token", ""),
+    "server.audit_tool_calls": (LIVE, "Tool calls in the audit log", ""),
     "server.usage_retention_days": (LIVE, "Usage statistics retention", ""),
     # [reporting]
     "reporting.output_dir": (LIVE, "Report output directory", ""),

@@ -212,6 +212,27 @@ compact_output = true
 # usage_stats = true
 # usage_retention_days = 30
 
+# Which MCP tool calls get a row in the audit log (since v1.46; the Audit Log
+# page of the portal, action "tool_call"):
+#   "writes"  (default) every call of a tool that changes something
+#   "all"     reads as well: one row per call, the file grows fast
+#   "off"     none
+# A row says who called (MCP token or OAuth client), which tool, which
+# Zabbix server, under whose Zabbix identity, the outcome and the duration.
+# Never the arguments or the answer. Not written over stdio. Applied without
+# a restart.
+# audit_tool_calls = "writes"
+
+# The switch above every [zabbix.<name>].user_token (since v1.46, see that
+# option further down). false (default): no Zabbix server here takes a
+# caller's own Zabbix token and the admin portal does not let anyone switch
+# it on for one; a server set to "allowed" behaves as "off", a server set to
+# "required" refuses its tool calls instead of serving them under the shared
+# api_token. true: each Zabbix server decides for itself with its own
+# user_token. Two steps on purpose: the installation first, the Zabbix
+# server second. Applied without a restart.
+# allow_user_token = false
+
 # How long (seconds) an MCP client may treat a tools/list response as
 # fresh. Sent as the 2026-07-28 `ttlMs` cache hint; the accompanying
 # `cacheScope` is always "private" because the catalog is filtered per
@@ -811,6 +832,27 @@ verify_ssl = true
 # history read can finish. After a timeout a read is asked again; a write
 # is not repeated.
 # request_timeout = 300
+
+# Whose Zabbix identity a tool call uses (since v1.46). HTTP and SSE transport
+# (over stdio there is no header: the api_token above is used).
+#   "off"       (default) always the api_token above, as before.
+#   "allowed"   a caller that sends its own Zabbix API token in the header
+#               "X-Zabbix-Token: <token>" is served under that token; a
+#               caller without one under the api_token above.
+#   "required"  a tool call without the caller's own token is refused. The
+#               api_token above is then only used by the server itself
+#               (health check, version, time zone, the image of graph_render).
+# The call runs in Zabbix as that user: Zabbix permissions (host groups,
+# roles) and the Zabbix audit log apply per person. Everything this server
+# enforces applies first and is not widened by it: the MCP token's scopes,
+# read_only, allowed_servers, disabled tools and the rate limit.
+# With more than one server set to allowed/required, the header names the
+# server: "X-Zabbix-Token: production=<token>, staging=<token>", so a token
+# only ever reaches the Zabbix it was issued by. Cannot be combined with
+# legacy_auth. Applied without a restart.
+# Needs [server].allow_user_token = true: that switch is off by default and
+# stands above this option.
+# user_token = "off"
 
 # Time zone for this server's timestamps. Overrides [server].timezone;
 # a token's timezone overrides this. IANA name, "UTC" or "system".

@@ -36,7 +36,8 @@
     /* Text */
     --text-primary: #f1f5f9;
     --text-secondary: #94a3b8;
-    --text-muted: #64748b;
+    --text-muted: #94a3b8;
+    --text-placeholder: #94a3b8;
     --text-inverse: #1e293b;
 
     /* Borders */
@@ -100,7 +101,8 @@
 
     --text-primary: #1e293b;
     --text-secondary: #64748b;
-    --text-muted: #94a3b8;
+    --text-muted: #55637a;
+    --text-placeholder: #64748b;
     --text-inverse: #f1f5f9;
 
     --border-color: #e2e8f0;
@@ -126,7 +128,9 @@
 }
 
 html {
-    font-size: 14px;
+    /* 14px at the browser's default size, and it follows a larger
+       default the reader has chosen. */
+    font-size: 87.5%;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
 }
@@ -140,13 +144,13 @@ body {
 }
 
 a {
-    color: var(--color-primary);
+    color: var(--color-link);
     text-decoration: none;
     transition: color var(--transition-fast);
 }
 
 a:hover {
-    color: var(--color-primary-hover);
+    color: var(--color-link-hover);
 }
 
 /* ---------- Scrollbar ---------- */
@@ -181,6 +185,7 @@ a:hover {
     left: 0;
     width: var(--sidebar-width);
     height: 100vh;
+    height: 100dvh;
     background: var(--bg-sidebar);
     border-right: 1px solid var(--border-color);
     display: flex;
@@ -242,7 +247,7 @@ a:hover {
     padding: 10px 20px;
     color: #94a3b8;
     font-size: 0.93rem;
-    transition: all var(--transition-fast);
+    transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
     border-left: 3px solid transparent;
     cursor: pointer;
 }
@@ -273,7 +278,7 @@ a:hover {
 
 .version {
     font-size: 0.8rem;
-    color: #64748b;
+    color: #94a3b8;
 }
 
 /* ---------- Header ---------- */
@@ -318,11 +323,6 @@ a:hover {
     text-align: center;
 }
 
-.server-name {
-    font-weight: 600;
-    font-size: 0.95rem;
-    color: var(--text-secondary);
-}
 
 .restart-badge {
     display: inline-block;
@@ -333,7 +333,8 @@ a:hover {
     color: #fff;
     background: var(--color-danger, #ef4444);
     border-radius: 12px;
-    animation: restartBlink 1.2s ease-in-out infinite;
+    /* Three blinks to catch the eye, then it stands still. */
+    animation: restartBlink 1.2s ease-in-out 3;
 }
 
 @keyframes restartBlink {
@@ -374,22 +375,6 @@ a:hover {
     min-width: 0;
 }
 
-.theme-toggle {
-    background: none;
-    border: 1px solid var(--border-color);
-    color: var(--text-primary);
-    font-size: 1.1rem;
-    cursor: pointer;
-    padding: 6px 10px;
-    border-radius: var(--radius-md);
-    transition: all var(--transition-fast);
-    line-height: 1;
-}
-
-.theme-toggle:hover {
-    background: var(--bg-hover);
-    border-color: var(--border-hover);
-}
 
 .user-menu {
     display: flex;
@@ -594,7 +579,7 @@ th.sortable {
 }
 th.sortable.sort-asc .sort-arrows .sort-arrow-up {
     opacity: 1;
-    color: var(--color-primary, var(--text-primary));
+    color: var(--color-link);
     font-weight: 700;
 }
 th.sortable.sort-asc .sort-arrows .sort-arrow-down {
@@ -602,7 +587,7 @@ th.sortable.sort-asc .sort-arrows .sort-arrow-down {
 }
 th.sortable.sort-desc .sort-arrows .sort-arrow-down {
     opacity: 1;
-    color: var(--color-primary, var(--text-primary));
+    color: var(--color-link);
     font-weight: 700;
 }
 th.sortable.sort-desc .sort-arrows .sort-arrow-up {
@@ -636,13 +621,13 @@ th.sortable:not(:has(.sort-arrows)):hover::after {
 th.sortable:not(:has(.sort-arrows)).sort-asc::after {
     content: '\2191';
     opacity: 1;
-    color: var(--color-primary, var(--text-primary));
+    color: var(--color-link);
     font-weight: 700;
 }
 th.sortable:not(:has(.sort-arrows)).sort-desc::after {
     content: '\2193';
     opacity: 1;
-    color: var(--color-primary, var(--text-primary));
+    color: var(--color-link);
     font-weight: 700;
 }
 
@@ -683,12 +668,7 @@ td.cell-truncate {
     text-overflow: ellipsis;
     white-space: nowrap;
 }
-td.cell-truncate-wide {
-    max-width: 480px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
+
 
 /* Form invalid state - red border around the input so the operator
    sees which field is missing without reading the inline message. */
@@ -720,10 +700,10 @@ textarea.input-invalid {
     pointer-events: none;
     border: 1px solid;
 }
-.status-label-info    { background: rgba(59,130,246,0.10); border-color: rgba(59,130,246,0.45); color: #3b82f6; }
-.status-label-success { background: rgba(34,197,94,0.10);  border-color: rgba(34,197,94,0.45);  color: #22c55e; }
-.status-label-warn    { background: rgba(245,158,11,0.10); border-color: rgba(245,158,11,0.45); color: #f59e0b; }
-.status-label-danger  { background: rgba(239,68,68,0.10);  border-color: rgba(239,68,68,0.45);  color: #ef4444; }
+.status-label-info    { background: rgba(59,130,246,0.10); border-color: rgba(59,130,246,0.45); color: var(--color-info-text); }
+.status-label-success { background: rgba(34,197,94,0.10);  border-color: rgba(34,197,94,0.45);  color: var(--color-success-text); }
+.status-label-warn    { background: rgba(245,158,11,0.10); border-color: rgba(245,158,11,0.45); color: var(--color-warning-text, #f59e0b); }
+.status-label-danger  { background: rgba(239,68,68,0.10);  border-color: rgba(239,68,68,0.45);  color: var(--color-danger-text); }
 
 /* Tooltip helper icon next to labeled fields - a ? in a circle,
    centered, drawn as inline SVG so layout never depends on font
@@ -818,7 +798,7 @@ textarea.input-invalid {
 .bulk-bar[hidden] { display: none; }
 .bulk-bar .bulk-bar-count {
     font-weight: 600;
-    color: var(--color-primary, #3b82f6);
+    color: var(--color-link);
 }
 
 /* Per-row select checkbox - keep small, vertically centered. */
@@ -863,14 +843,14 @@ tbody tr:last-child td {
     border: 1px solid transparent;
     border-radius: var(--radius-md);
     cursor: pointer;
-    transition: all var(--transition-fast);
+    transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast), opacity var(--transition-fast);
     text-decoration: none;
     line-height: 1.4;
     white-space: nowrap;
 }
 
 .btn:focus-visible {
-    outline: 2px solid var(--color-primary);
+    outline: 2px solid var(--color-link);
     outline-offset: 2px;
 }
 
@@ -1026,22 +1006,22 @@ table.tokens-list td.col-actions .btn-sm {
 
 .badge-primary {
     background: var(--color-primary-light);
-    color: var(--color-primary);
+    color: var(--color-link);
 }
 
 .badge-danger {
     background: var(--color-danger-light);
-    color: var(--color-danger);
+    color: var(--color-danger-text);
 }
 
 .badge-success {
     background: var(--color-success-light);
-    color: var(--color-success);
+    color: var(--color-success-text);
 }
 
 .badge-warning {
     background: var(--color-warning-light);
-    color: var(--color-warning);
+    color: var(--color-warning-text, var(--color-warning));
 }
 
 .badge-muted {
@@ -1052,7 +1032,7 @@ table.tokens-list td.col-actions .btn-sm {
 /* Scope-specific badges */
 .badge-monitoring {
     background: var(--color-primary-light);
-    color: var(--color-primary);
+    color: var(--color-link);
 }
 
 .badge-data_collection {
@@ -1062,7 +1042,7 @@ table.tokens-list td.col-actions .btn-sm {
 
 .badge-alerts {
     background: var(--color-warning-light);
-    color: var(--color-warning);
+    color: var(--color-warning-text, var(--color-warning));
 }
 
 .badge-users {
@@ -1072,7 +1052,7 @@ table.tokens-list td.col-actions .btn-sm {
 
 .badge-administration {
     background: var(--color-danger-light);
-    color: var(--color-danger);
+    color: var(--color-danger-text);
 }
 
 .badge-extensions {
@@ -1082,7 +1062,7 @@ table.tokens-list td.col-actions .btn-sm {
 
 .badge-\* {
     background: var(--color-success-light);
-    color: var(--color-success);
+    color: var(--color-success-text);
 }
 
 /* ---------- Forms ---------- */
@@ -1128,7 +1108,7 @@ table.tokens-list td.col-actions .btn-sm {
 
 .form-input::placeholder,
 .form-textarea::placeholder {
-    color: var(--text-muted);
+    color: var(--text-placeholder, var(--text-muted));
 }
 
 .form-textarea {
@@ -1146,68 +1126,10 @@ table.tokens-list td.col-actions .btn-sm {
 }
 
 /* Validation States */
-.form-input.is-error,
-.form-select.is-error,
-.form-textarea.is-error {
-    border-color: var(--color-danger);
-    box-shadow: 0 0 0 3px var(--color-danger-light);
-}
 
-.form-input.is-valid,
-.form-select.is-valid,
-.form-textarea.is-valid {
-    border-color: var(--color-success);
-    box-shadow: 0 0 0 3px var(--color-success-light);
-}
-
-.form-error {
-    font-size: 0.8rem;
-    color: var(--color-danger);
-    margin-top: 4px;
-}
 
 /* Checkbox group styled as badge tags */
-.scope-tags {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-}
 
-.scope-tag {
-    position: relative;
-}
-
-.scope-tag input[type="checkbox"] {
-    position: absolute;
-    opacity: 0;
-    width: 0;
-    height: 0;
-}
-
-.scope-tag label {
-    display: inline-flex;
-    align-items: center;
-    padding: 6px 14px;
-    font-size: 0.85rem;
-    font-weight: 500;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-full);
-    cursor: pointer;
-    transition: all var(--transition-fast);
-    color: var(--text-secondary);
-    background: var(--bg-input);
-}
-
-.scope-tag input[type="checkbox"]:checked + label {
-    background: var(--color-primary-light);
-    color: var(--color-primary);
-    border-color: var(--color-primary);
-}
-
-.scope-tag label:hover {
-    border-color: var(--border-hover);
-    background: var(--bg-hover);
-}
 
 /* ---------- Toggle Switch ---------- */
 .toggle {
@@ -1255,7 +1177,8 @@ table.tokens-list td.col-actions .btn-sm {
 }
 
 .toggle input:focus-visible + .toggle-slider {
-    box-shadow: 0 0 0 3px var(--color-primary-light);
+    outline: 2px solid var(--color-link);
+    outline-offset: 2px;
 }
 
 /* Disabled toggle - replace the brand-primary "on" track with the
@@ -1265,8 +1188,12 @@ table.tokens-list td.col-actions .btn-sm {
    hover. Used for things that would foot-gun the operator if
    changed from inside the portal, e.g. [admin].enabled. */
 .toggle input:disabled + .toggle-slider {
-    background: var(--text-muted);
+    background: var(--border-hover);
     cursor: not-allowed;
+}
+/* ... and on still reads as on: a darker track, not the brand colour. */
+.toggle input:disabled:checked + .toggle-slider {
+    background: var(--text-secondary);
 }
 
 .toggle-label {
@@ -1471,7 +1398,7 @@ table.tokens-list td.col-actions .btn-sm {
     position: relative;
 }
 .btn.is-testing::after {
-    content: ' (testing...)';
+    content: ' (testing…)';
     color: var(--text-muted);
     font-style: italic;
 }
@@ -1486,11 +1413,7 @@ table.tokens-list td.col-actions .btn-sm {
 }
 
 /* ---------- Copy Button ---------- */
-.copy-group {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-}
+
 
 .btn-copy {
     background: none;
@@ -1500,7 +1423,7 @@ table.tokens-list td.col-actions .btn-sm {
     cursor: pointer;
     padding: 2px 6px;
     border-radius: var(--radius-sm);
-    transition: all var(--transition-fast);
+    transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
     line-height: 1;
 }
 
@@ -1511,16 +1434,7 @@ table.tokens-list td.col-actions .btn-sm {
 }
 
 /* ---------- Token Reveal ---------- */
-.token-reveal {
-    filter: blur(4px);
-    transition: filter var(--transition-base);
-    user-select: none;
-}
 
-.token-reveal:hover {
-    filter: none;
-    user-select: auto;
-}
 
 /* Token display box (shown once after creation) */
 .token-display {
@@ -1541,7 +1455,7 @@ table.tokens-list td.col-actions .btn-sm {
 
 .token-display .token-warning {
     font-size: 0.85rem;
-    color: var(--color-warning);
+    color: var(--color-warning-text, var(--color-warning));
     font-weight: 500;
 }
 
@@ -1597,29 +1511,13 @@ table.tokens-list td.col-actions .btn-sm {
     100% { background-position: 200% 0; }
 }
 
-.spinner {
-    width: 32px;
-    height: 32px;
-    border: 3px solid var(--border-color);
-    border-top-color: var(--color-primary);
-    border-radius: 50%;
-    animation: spin 0.8s linear infinite;
-    margin: 40px auto;
-}
 
 @keyframes spin {
     to { transform: rotate(360deg); }
 }
 
 /* Inline spinner (small) */
-.spinner-sm {
-    width: 16px;
-    height: 16px;
-    border-width: 2px;
-    display: inline-block;
-    vertical-align: middle;
-    margin: 0;
-}
+
 
 /* ---------- Filters Bar ---------- */
 .filters {
@@ -1683,6 +1581,8 @@ table.tokens-list td.col-actions .btn-sm {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
 }
 
 .server-card-name {
@@ -1701,7 +1601,10 @@ table.tokens-list td.col-actions .btn-sm {
 
 .server-card-badges {
     display: flex;
+    flex-wrap: wrap;            /* several badges on a narrow card go to a second row */
+    justify-content: flex-end;
     gap: 6px;
+    min-width: 0;
 }
 
 .server-card-url {
@@ -1729,36 +1632,7 @@ table.tokens-list td.col-actions .btn-sm {
 }
 
 /* ---------- Template Editor (Split View) ---------- */
-.editor-container {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 0;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-lg);
-    overflow: hidden;
-    height: calc(100vh - var(--header-height) - 160px);
-    min-height: 400px;
-}
 
-.editor-pane {
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-}
-
-.editor-pane + .editor-pane {
-    border-left: 1px solid var(--border-color);
-}
-
-.editor-toolbar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-    background: var(--bg-input);
-    border-bottom: 1px solid var(--border-color);
-    flex-shrink: 0;
-}
 
 .editor-textarea {
     flex: 1;
@@ -1774,11 +1648,6 @@ table.tokens-list td.col-actions .btn-sm {
     line-height: 1.6;
 }
 
-.editor-preview {
-    flex: 1;
-    border: none;
-    background: #ffffff;
-}
 
 /* Variables sidebar panel */
 .variables-panel {
@@ -1821,7 +1690,7 @@ table.tokens-list td.col-actions .btn-sm {
 
 .variable-name {
     font-family: var(--font-mono);
-    color: var(--color-primary);
+    color: var(--color-link);
 }
 
 .variable-desc {
@@ -1869,15 +1738,11 @@ table.tokens-list td.col-actions .btn-sm {
     padding-top: 6px;
 }
 
-.restart-icon {
-    color: var(--color-warning);
-    font-size: 0.9rem;
-}
 
 .restart-banner {
     background: var(--color-warning-light);
     border: 1px solid var(--color-warning);
-    color: var(--color-warning);
+    color: var(--color-warning-text, var(--color-warning));
     padding: 12px 16px;
     border-radius: var(--radius-md);
     font-weight: 500;
@@ -1974,7 +1839,7 @@ table.tokens-list td.col-actions .btn-sm {
 
 .login-error {
     background: var(--color-danger-light);
-    color: var(--color-danger);
+    color: var(--color-danger-text);
     padding: 10px 14px;
     border-radius: var(--radius-md);
     font-size: 0.85rem;
@@ -2002,13 +1867,13 @@ table.tokens-list td.col-actions .btn-sm {
 .text-right { text-align: right; }
 .text-muted { color: var(--text-muted); }
 .text-sm { font-size: 0.82rem; }
-.text-danger { color: var(--color-danger); }
-.text-success { color: var(--color-success); }
-.text-warning { color: var(--color-warning); }
+.text-danger { color: var(--color-danger-text); }
+.text-success { color: var(--color-success-text); }
+.text-warning { color: var(--color-warning-text, var(--color-warning)); }
 
 .mt-0 { margin-top: 0; }
 .mt-4 { margin-top: 16px; }
-.mt-6 { margin-top: 24px; }
+
 .mb-0 { margin-bottom: 0; }
 .mb-4 { margin-bottom: 16px; }
 .mb-6 { margin-bottom: 24px; }
@@ -2066,10 +1931,6 @@ table.tokens-list td.col-actions .btn-sm {
         grid-template-columns: 1fr 1fr;
     }
 
-    .editor-container {
-        grid-template-columns: 1fr;
-        height: auto;
-    }
 
     .settings-row {
         grid-template-columns: 1fr;
@@ -2117,7 +1978,7 @@ table.tokens-list td.col-actions .btn-sm {
         -webkit-overflow-scrolling: touch;
     }
     td.cell-truncate { max-width: 140px; }
-    td.cell-truncate-wide { max-width: 200px; }
+
 
     /* MCP-available banner can wrap on phone */
     .header-center {
@@ -2166,10 +2027,9 @@ table.tokens-list td.col-actions .btn-sm {
 /* ---------- Sidebar copyright ---------- */
 .sidebar-footer .copyright {
     display: block;
-    font-size: 10px;
-    color: var(--text-muted);
+    font-size: 0.78rem;
+    color: #94a3b8;
     margin-top: 4px;
-    opacity: 0.6;
 }
 .sidebar-footer a {
     color: inherit;
@@ -2313,7 +2173,7 @@ table.tokens-list td.col-actions .btn-sm {
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: all 0.15s;
+    transition: background-color 0.15s, color 0.15s, transform 0.15s;
     user-select: none;
 }
 .number-input-group .num-btn:hover {
@@ -2393,7 +2253,7 @@ table.tokens-list td.col-actions .btn-sm {
     border-radius: var(--radius-md);
     font-family: var(--font-sans);
     font-size: 0.9rem;
-    transition: all 0.15s;
+    transition: background-color 0.15s, color 0.15s;
 }
 .editor-tab.active {
     background: var(--color-primary);
@@ -2461,7 +2321,7 @@ table.tokens-list td.col-actions .btn-sm {
     font-size: 0.82rem;
     cursor: grab;
     user-select: none;
-    transition: all 0.15s;
+    transition: background-color 0.15s, color 0.15s, border-color 0.15s, opacity 0.15s, transform 0.15s, box-shadow 0.15s;
     font-family: var(--font-sans);
 }
 .tool-bubble:active { cursor: grabbing; }
@@ -2488,7 +2348,7 @@ table.tokens-list td.col-actions .btn-sm {
 }
 .tool-bubble-tool {
     background: rgba(34, 197, 94, 0.15);
-    color: var(--color-success);
+    color: var(--color-success-text);
 }
 .tool-bubble-tool.disabled {
     background: rgba(239, 68, 68, 0.1);
@@ -2590,3 +2450,669 @@ table.tokens-list td.col-actions .btn-sm {
 }
 /* These three are applied by the edge-flip script in base.html; the
    markup never needs to know where on the page it will land. */
+
+
+/* ==========================================================================
+   v1.46 interface review: accessibility, theming, mobile overflow
+   ========================================================================== */
+
+/* Native controls and scrollbars follow the portal theme. */
+:root { color-scheme: dark; }
+[data-theme="light"] { color-scheme: light; }
+
+/* Text colour for warning banners: the amber of --color-warning is only
+   about 2:1 on the light theme's tinted background. */
+:root { --color-warning-text: #f59e0b; }
+[data-theme="light"] { --color-warning-text: #92400e; }
+
+/* Skip link: first stop for the keyboard, off screen until focused. */
+.skip-link {
+    position: fixed;
+    top: -100px;
+    left: 8px;
+    z-index: 2000;
+    padding: 8px 14px;
+    border-radius: var(--radius-md);
+    background: var(--color-primary);
+    color: #ffffff;
+    font-weight: 600;
+}
+.skip-link:focus {
+    top: 8px;
+    color: #ffffff;
+}
+.content:focus { outline: none; }
+
+/* Warning button: "Apply now", "Restart now", "Configure". */
+.btn-warning {
+    background: var(--color-warning);
+    color: #1e293b;
+    border-color: var(--color-warning);
+}
+.btn-warning:hover {
+    background: var(--color-warning-hover);
+    border-color: var(--color-warning-hover);
+    color: #1e293b;
+}
+.btn[disabled],
+.btn[aria-disabled="true"] {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+/* The server sends the flash type "danger". */
+.toast-danger {
+    background: var(--color-danger);
+    color: #ffffff;
+}
+
+/* Header badges that act (restart, apply config.toml) are buttons. */
+button.restart-badge {
+    border: none;
+    font-family: var(--font-sans);
+    line-height: inherit;
+    cursor: pointer;
+}
+button.restart-badge:hover { filter: brightness(1.1); }
+button.restart-badge:focus-visible,
+a.restart-badge:focus-visible {
+    outline: 2px solid var(--color-link);
+    outline-offset: 2px;
+}
+
+/* Visible focus where the outline was removed or never styled. */
+.number-input-group:focus-within {
+    border-color: var(--border-focus);
+    box-shadow: 0 0 0 3px var(--color-primary-light);
+}
+.nav-item:focus-visible,
+.theme-btn:focus-visible,
+.hamburger:focus-visible,
+.toast button:focus-visible,
+th.sortable:focus-visible,
+.tooltip-icon:focus-visible,
+.warning-icon:focus-visible,
+.restart-mark:focus-visible,
+.tool-bubble:focus-visible,
+.num-btn:focus-visible,
+.variables-header:focus-visible,
+a.stat-card:focus-visible {
+    outline: 2px solid var(--color-link);
+    outline-offset: 2px;
+}
+.nav-item:focus-visible { outline-offset: -2px; }
+.editor-textarea:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--color-primary);
+}
+
+/* A span or th that acts as a button keeps the button look it had. */
+button.tool-bubble {
+    border: none;
+    line-height: inherit;
+}
+button.variables-header {
+    width: 100%;
+    padding: 0;
+    background: none;
+    border: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+}
+
+/* Label text inside a settings row is a real <label>. */
+.settings-label label {
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+}
+.restart-mark { cursor: default; }
+.settings-label .restart-mark { margin: 0; }
+
+/* Visually hidden, still read by assistive technology. */
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+/* Number columns line up digit under digit. */
+.num,
+th.num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.stat-value { font-variant-numeric: tabular-nums; }
+
+/* Long values (error texts, paths, addresses) wrap instead of
+   widening the table or the card. */
+.wrap-anywhere {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+/* In a table cell: wrap, but never letter by letter. */
+td.wrap-anywhere {
+    min-width: 150px;
+    max-width: 360px;
+}
+
+/* Usage chart: many bars scroll inside the card. */
+.usage-chart {
+    overflow-x: auto;
+    overflow-y: hidden;
+}
+
+/* Filter bars: a label above each control. */
+.filter-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+.filter-field > label {
+    font-size: 0.78rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+}
+.filters.filters-labelled { align-items: flex-end; }
+.filter-field .form-select { max-width: 260px; }
+
+/* The overall health is a raw state word (healthy, degraded); show it
+   as a label without changing the text the page carries. */
+#health-overall { text-transform: capitalize; }
+
+/* Capacity bar of the Active Tasks card. */
+.capacity-bar {
+    background: var(--bg-hover);
+    height: 6px;
+    border-radius: 3px;
+    overflow: hidden;
+    margin-top: 4px;
+}
+.capacity-bar > div { height: 100%; }
+
+/* Modal: the page behind does not scroll with it. */
+.modal-overlay { overscroll-behavior: contain; }
+
+/* A tooltip that is not showing takes no room. With opacity alone the
+   invisible popover (up to 380px wide, absolutely positioned) still
+   counted as overflow and gave narrow screens a sideways scroll on
+   every page with a help icon near the right edge. */
+[data-tooltip]::after {
+    display: none;
+    max-width: min(380px, calc(100vw - 32px));
+}
+[data-tooltip]:hover::after,
+[data-tooltip]:focus::after {
+    display: block;
+}
+/* Tooltips can be dismissed with Escape (set by base.html). */
+[data-tooltip].tooltip-dismissed::after { display: none; }
+
+/* Layout children may shrink below their content, so one long word or
+   a wide control cannot push the page sideways. */
+.content,
+.card,
+.card-body,
+.settings-section,
+.settings-row > *,
+.stat-card,
+.stat-content,
+.page-header > * {
+    min-width: 0;
+}
+code { overflow-wrap: break-word; }
+.page-header > * { max-width: 100%; }
+.page-title { overflow-wrap: anywhere; }
+.form-hint,
+.page-subtitle,
+.alert {
+    overflow-wrap: anywhere;
+}
+.header-center {
+    min-width: 0;
+}
+
+@media (max-width: 768px) {
+    .settings-row {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .settings-row .form-input,
+    .settings-row .form-select {
+        max-width: 100%;
+    }
+    .filter-field .form-select { max-width: 100%; }
+    .filters.filters-labelled { align-items: stretch; }
+
+    /* A card title with a note on the right: the note goes under the
+       title instead of running into it. */
+    .card-header {
+        flex-wrap: wrap;
+        gap: 4px 12px;
+    }
+
+    /* Header: the address is long and the row is narrow; keep it on one
+       line and cut it with an ellipsis instead of wrapping letter by letter. */
+    .header {
+        gap: 8px;
+        padding: 0 12px;
+    }
+    .header-center {
+        display: flex;
+        align-items: center;
+        flex-wrap: nowrap;
+        overflow: hidden;
+        text-align: left;
+    }
+    .header-center > .text-sm { display: none; }
+    .header-center > code {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .header-center .restart-badge,
+    .header-center .update-badge {
+        flex-shrink: 0;
+        margin-left: 6px;
+        white-space: nowrap;
+    }
+    .header-right { flex-shrink: 0; flex-wrap: nowrap; }
+}
+
+/* ---------- v1.46 review, second round ---------- */
+
+/* A card in a grid may be narrower than its longest word or its row of
+   buttons: the name is cut, the buttons wrap, the page does not scroll
+   sideways. */
+.server-card,
+.server-card > * {
+    min-width: 0;
+}
+.server-card-footer {
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+/* A checkbox label with its help icon next to it (not inside it: a tap
+   on the icon must not toggle the checkbox). */
+.label-with-help {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.toggle-label + .tooltip-icon { margin-left: 6px; }
+
+/* An anchor into Settings (#public-url, #caller-token) must not land
+   under the fixed header. */
+.settings-row[id],
+.settings-section[id] {
+    scroll-margin-top: calc(var(--header-height) + 16px);
+}
+
+/* Small screens: a tooltip is as wide as the screen allows and never
+   runs off an edge: left and right are pinned to the viewport, the
+   vertical place (--tt-top / --tt-bottom) is set by base.html when the
+   tooltip opens. */
+@media (max-width: 480px) {
+    [data-tooltip]::after,
+    [data-tooltip].tooltip-right::after,
+    [data-tooltip].tooltip-end::after,
+    [data-tooltip].tooltip-start::after,
+    [data-tooltip].tooltip-below::after,
+    [data-tooltip].tooltip-below.tooltip-end::after,
+    [data-tooltip].tooltip-below.tooltip-start::after {
+        position: fixed;
+        left: 16px;
+        right: 16px;
+        top: var(--tt-top, auto);
+        bottom: var(--tt-bottom, auto);
+        width: auto;
+        max-width: none;
+        transform: none;
+        font-size: 0.9rem;
+    }
+}
+
+@media (max-width: 480px) {
+    .user-name { display: none; }
+    /* With a badge in the header there is no room left for the address
+       (it is on the dashboard and in the wizard); the badge itself is
+       cut with an ellipsis when even that does not fit. */
+    .header-center:has(.restart-badge) > code { display: none; }
+    .header-center .restart-badge {
+        flex-shrink: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+}
+
+/* Motion: nothing pulses, blinks or slides for a reader who asked the
+   system for less of it. */
+@media (prefers-reduced-motion: reduce) {
+    .restart-badge,
+    .mcp-status-dot,
+    .status-dot-pulse,
+    .htmx-indicator,
+    .toast,
+    .modal-overlay,
+    .modal-card {
+        animation: none !important;
+    }
+    .btn,
+    .nav-item,
+    .num-btn,
+    .tool-bubble,
+    .progress-fill,
+    #confirm-progress-fill,
+    [data-tooltip]::after {
+        transition: none !important;
+    }
+    html { scroll-behavior: auto; }
+}
+
+/* ==========================================================================
+   v1.46 review, third round: contrast tokens, small screens, modals
+   ========================================================================== */
+
+/* Text colours with enough contrast in both themes. The brand colours
+   stay what they are for backgrounds, borders and focus rings; text that
+   sits on a card or on a light tint takes these. */
+:root {
+    --color-link: #60a5fa;
+    --color-link-hover: #93c5fd;
+    --color-success-text: #4ade80;
+    --color-danger-text: #f87171;
+    --color-info-text: #60a5fa;
+    --color-danger-solid: #dc2626;
+    --color-danger-solid-hover: #b91c1c;
+}
+[data-theme="light"] {
+    --color-link: #1a56d6;
+    --color-link-hover: #1746b0;
+    --color-success-text: #166534;
+    --color-danger-text: #b91c1c;
+    --color-info-text: #1d4ed8;
+}
+
+/* Fixed badge colours were picked for the dark theme. */
+[data-theme="light"] .badge-data_collection { color: #6d28d9; }
+[data-theme="light"] .badge-users { color: #0e7490; }
+[data-theme="light"] .badge-extensions { color: #c2410c; }
+
+/* White on the brand green or orange is about 2.3:1, on the brand red
+   3.8:1: dark text on green and orange, a deeper red under white. */
+.btn-success,
+.btn-success:hover,
+.toast-success {
+    color: #052e16;
+}
+.btn-danger,
+.toast-error,
+.toast-danger {
+    background: var(--color-danger-solid);
+    border-color: var(--color-danger-solid);
+    color: #ffffff;
+}
+.btn-danger:hover {
+    background: var(--color-danger-solid-hover);
+    border-color: var(--color-danger-solid-hover);
+}
+.tool-bubble-group[data-group="extensions"] { color: #431407; }
+.restart-badge { background: var(--color-danger-solid); }
+
+/* Long names (a token, a server, a user) in the confirm modal wrap. */
+.modal-header h3,
+.modal-title,
+#confirm-type-target,
+#confirm-message {
+    overflow-wrap: anywhere;
+}
+
+/* A tall dialog scrolls inside the screen instead of being cut. */
+.modal-card,
+.modal {
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
+}
+/* .modal has its own padding; the header, body and footer rules written
+   for .modal-card must not add theirs on top. */
+.modal > .modal-header { padding: 0 0 12px; }
+.modal > .modal-body { padding: 0 0 16px; }
+.modal > .modal-footer { padding: 0; }
+
+/* Targets of at least 24 by 24 pixels. */
+.btn-sm,
+.btn-copy,
+.theme-btn {
+    min-height: 24px;
+    min-width: 24px;
+}
+
+/* No 300ms wait for a double tap on controls. */
+a, button, .btn, input, select, textarea, label, summary, [role="button"] {
+    touch-action: manipulation;
+}
+h1, h2, h3 { text-wrap: balance; }
+
+/* Notched screens (only has an effect with viewport-fit=cover). */
+.header {
+    padding-left: max(20px, env(safe-area-inset-left));
+    padding-right: max(20px, env(safe-area-inset-right));
+}
+.content { padding-bottom: max(24px, env(safe-area-inset-bottom)); }
+
+/* Details of an audit entry, opened per row. */
+.audit-more > summary {
+    cursor: pointer;
+    list-style: none;
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.audit-more > summary::-webkit-details-marker { display: none; }
+.audit-more > summary::before {
+    content: '\25B8';
+    display: inline-block;
+    width: 1em;
+    color: var(--text-muted);
+}
+.audit-more[open] > summary::before { content: '\25BE'; }
+.audit-more[open] > summary {
+    max-width: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+.audit-more > summary:focus-visible {
+    outline: 2px solid var(--color-link);
+    outline-offset: 2px;
+}
+td.audit-cell { max-width: 320px; }
+
+/* The name cell of a key/value table is a row header that looks like
+   the bold cell it replaces. */
+th.kv {
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: inherit;
+    font-weight: 700;
+    color: var(--text-primary);
+    white-space: normal;
+    vertical-align: middle;
+}
+.table-container code,
+td code { overflow-wrap: anywhere; }
+
+/* Visually hidden text inside a wide table stays inside the table's
+   own scroll box instead of widening the page. */
+.table-container { position: relative; }
+
+/* A fieldset used only to switch a whole form off for a viewer. */
+fieldset.plain-fieldset {
+    border: none;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+}
+
+/* A group of related toggles with a legend that reads as the row label. */
+fieldset.toggle-group {
+    border: none;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+}
+
+@media (max-width: 768px) {
+    /* The closed sidebar is off screen: take its links out of the tab
+       order too, or the focus walks through ten things nobody sees. */
+    .sidebar {
+        visibility: hidden;
+        transition: transform var(--transition-base), visibility 0s linear 0.2s;
+    }
+    .sidebar.open {
+        visibility: visible;
+        transition: transform var(--transition-base), visibility 0s;
+    }
+    .htmx-indicator { left: 0; }
+    .header { padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right)); }
+    .audit-more > summary { max-width: 160px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .modal,
+    .test-ok {
+        animation: none !important;
+    }
+}
+
+/* ==========================================================================
+   v1.46 review, fourth round
+   ========================================================================== */
+
+/* The sidebar is dark in both themes: its focus ring is the light blue. */
+.nav-item:focus-visible { outline-color: #60a5fa; }
+
+/* Help icon: a stroke that can be seen in the light theme, and a hover
+   that gets clearer, not dimmer, in the dark one. */
+.tooltip-icon:hover,
+.tooltip-icon:focus {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23e2e8f0' stroke-width='1.5'%3E%3Ccircle cx='8' cy='8' r='6.5'/%3E%3Cpath d='M5.8 6.2c0-1.2 1-2.2 2.2-2.2s2.2 1 2.2 2.2c0 .9-.5 1.4-1.2 1.8-.7.4-1 .7-1 1.4v.4'/%3E%3Ccircle cx='8' cy='12' r='.6' fill='%23e2e8f0' stroke='none'/%3E%3C/svg%3E");
+}
+[data-theme="light"] .tooltip-icon {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%2355637a' stroke-width='1.5'%3E%3Ccircle cx='8' cy='8' r='6.5'/%3E%3Cpath d='M5.8 6.2c0-1.2 1-2.2 2.2-2.2s2.2 1 2.2 2.2c0 .9-.5 1.4-1.2 1.8-.7.4-1 .7-1 1.4v.4'/%3E%3Ccircle cx='8' cy='12' r='.6' fill='%2355637a' stroke='none'/%3E%3C/svg%3E");
+}
+[data-theme="light"] .tooltip-icon:hover,
+[data-theme="light"] .tooltip-icon:focus {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%231e293b' stroke-width='1.5'%3E%3Ccircle cx='8' cy='8' r='6.5'/%3E%3Cpath d='M5.8 6.2c0-1.2 1-2.2 2.2-2.2s2.2 1 2.2 2.2c0 .9-.5 1.4-1.2 1.8-.7.4-1 .7-1 1.4v.4'/%3E%3Ccircle cx='8' cy='12' r='.6' fill='%231e293b' stroke='none'/%3E%3C/svg%3E");
+}
+
+/* Light theme: the off track must stand out from the white knob. */
+[data-theme="light"] .toggle-slider { background: #8492a6; }
+
+/* Small screens: the tooltip is fixed to the viewport, and "fixed" is
+   measured from the nearest ancestor with a transform. The element that
+   carries a tooltip must therefore not be transformed while it shows
+   (a bubble grows on hover, the status dot pulses by scaling). */
+@keyframes zmcpPulseOpacity {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+}
+@media (max-width: 480px) {
+    [data-tooltip],
+    [data-tooltip]:hover,
+    [data-tooltip]:active,
+    [data-tooltip]:focus {
+        transform: none !important;
+    }
+    .mcp-status-dot.checking,
+    .mcp-status-dot.error {
+        animation-name: zmcpPulseOpacity;
+    }
+}
+
+/* ==========================================================================
+   v1.46 review, fifth round (browser pass)
+   ========================================================================== */
+
+/* A wide table scrolls sideways inside its container: fade the edge
+   where more is waiting (classes set by base.html, which measures). */
+.table-container.has-more-right {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
+}
+.table-container.has-more-left.has-more-right {
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent);
+    mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent);
+}
+.table-container.has-more-left:not(.has-more-right) {
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 36px);
+    mask-image: linear-gradient(to right, transparent, #000 36px);
+}
+
+/* Server card: the name takes the width that is there; the badges go
+   to a line of their own when both do not fit. */
+.server-card-header { flex-wrap: wrap; }
+.server-card-name {
+    flex: 1 1 14ch;
+    min-width: min(100%, 14ch);
+}
+.server-card-badges { flex: 0 1 auto; }
+
+/* A hint under its field, not beside it and then wrapping below. */
+.form-group > small {
+    display: block;
+    margin-top: 4px;
+}
+
+/* Tool zones: every group starts a line of its own (the margin takes
+   the rest of the line), so groups and their tools read as blocks. */
+.tool-zone-bubbles .tool-bubble-group {
+    margin-right: 100%;
+    margin-top: 10px;
+}
+
+/* An OAuth caller in the audit log: a short form, the full value on hover. */
+.audit-user-id {
+    font-family: var(--font-mono);
+    font-size: 0.85em;
+}
+
+@media (max-width: 768px) {
+    /* Banners: the action goes under the text instead of over it. */
+    .content > .alert {
+        flex-wrap: wrap;
+    }
+    .content > .alert > .btn {
+        margin-left: auto;
+    }
+}
+
+@media (max-width: 480px) {
+    /* Header mark: "Restart needed" in full, without the pictogram. */
+    .header-center .restart-badge {
+        margin-left: 0;
+        padding: 3px 8px;
+        font-size: 0.72rem;
+        overflow: visible;
+        flex-shrink: 0;
+    }
+    .header-center .restart-badge > span[aria-hidden="true"] { display: none; }
+
+    /* Sign-in pages: the theme switcher sits above the card, not on its corner. */
+    .theme-switcher-login {
+        position: static;
+        align-self: flex-end;
+        margin-bottom: 12px;
+    }
+}

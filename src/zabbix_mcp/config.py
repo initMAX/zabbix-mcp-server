@@ -275,6 +275,20 @@ class ZabbixServerConfig:
     # configuration.export of a large host or history.get over a
     # multi-day range can legitimately run that long.
     request_timeout: int = 300
+    # Whose Zabbix identity a tool call uses. "off" (default): always the
+    # shared ``api_token`` above. "allowed": a caller that sends its own
+    # Zabbix API token (header ``X-Zabbix-Token``) is served under that
+    # token, everybody else under the shared one. "required": a tool call
+    # without the caller's own token is refused; the shared token is then
+    # only used by the server itself (health check, version, time zone).
+    # Everything this server enforces (token scopes, read_only,
+    # allowed_servers, disabled tools, rate limit, audit) applies first
+    # either way: the caller's token can only narrow what Zabbix allows,
+    # never widen what this server allows.
+    user_token: str = "off"
+
+
+USER_TOKEN_MODES = ("off", "allowed", "required")
 
 
 @dataclass(frozen=True)
@@ -365,6 +379,22 @@ class ServerConfig:
     # Request statistics per MCP token (issue #116): counted per token, tool
     # and hour, kept this many days next to the audit log.
     usage_stats: bool = True
+    # The switch above every [zabbix.<name>].user_token. Off by default:
+    # passing a caller's own Zabbix token through is something an operator
+    # decides for the installation first and for a Zabbix server second.
+    # false = no Zabbix server here takes a caller's token, whatever its
+    # section says, and the portal does not let anyone switch it on. A
+    # server set to "allowed" then behaves as "off"; one set to "required"
+    # refuses its tool calls rather than quietly serving everybody under
+    # the shared token it was told not to use for them.
+    allow_user_token: bool = False
+    # Which tool calls get a row in the portal's audit log (since v1.46):
+    # "writes" (default) every call of a tool that changes something,
+    # "all" reads as well (one row per call: the file grows fast on a busy
+    # server), "off" none. The row says who, which tool, which Zabbix server,
+    # under whose Zabbix identity, the outcome and the duration; never the
+    # arguments or the answer. Not written over stdio.
+    audit_tool_calls: str = "writes"
     usage_retention_days: int = 30
     # Default zone for every Zabbix entry that has none of its own
     # (issue #75); see ``ZabbixServerConfig.timezone``. Empty = ask Zabbix.
@@ -732,7 +762,41 @@ def _parse_zabbix_server(name: str, srv: object) -> "ZabbixServerConfig":
         frontend_username=str(srv.get("frontend_username", "")),
         frontend_password=_resolve_env_vars(str(srv.get("frontend_password", ""))),
         request_timeout=int(srv.get("request_timeout", 300)),
+        user_token=_user_token_setting(srv.get("user_token", "off"), name, legacy_auth),
     )
+
+
+AUDIT_TOOL_CALLS_MODES = ("off", "writes", "all")
+
+
+def _audit_tool_calls_setting(value: object) -> str:
+    """``[server].audit_tool_calls``: off / writes / all (false and true are read as off and writes)."""
+    if value is False:
+        return "off"
+    if value is True or value is None:
+        return "writes"
+    mode = str(value).strip().lower()
+    if mode not in AUDIT_TOOL_CALLS_MODES:
+        raise ConfigError(
+            f"[server].audit_tool_calls must be one of \"off\", \"writes\" or \"all\", got {value!r}")
+    return mode
+
+
+def _user_token_setting(value: object, name: str, legacy_auth: bool) -> str:
+    """``[zabbix.<name>].user_token``: off / allowed / required (false and true are read as off and allowed)."""
+    if value is False or value is None:
+        return "off"
+    if value is True:
+        value = "allowed"
+    mode = str(value).strip().lower()
+    if mode not in USER_TOKEN_MODES:
+        raise ConfigError(
+            f"[zabbix.{name}].user_token must be one of \"off\", \"allowed\" or \"required\", got {value!r}")
+    if mode != "off" and legacy_auth:
+        raise ConfigError(
+            f"[zabbix.{name}].user_token = \"{mode}\" cannot be combined with legacy_auth: "
+            f"Zabbix 5.0-5.2 has no API tokens a caller could send.")
+    return mode
 
 
 def _validate_timezone_setting(value: object, where: str) -> str:
@@ -1128,6 +1192,8 @@ def load_config(path: str | Path) -> AppConfig:
         health_check_interval=health_interval_raw,
         health_check_timeout=health_timeout_raw,
         usage_stats=usage_stats_raw,
+        allow_user_token=_bool_setting(server_raw, "allow_user_token", False, "[server]"),
+        audit_tool_calls=_audit_tool_calls_setting(server_raw.get("audit_tool_calls", "writes")),
         usage_retention_days=usage_retention_raw,
         report_logo=server_raw.get("report_logo"),
         report_company=server_raw.get("report_company", ""),

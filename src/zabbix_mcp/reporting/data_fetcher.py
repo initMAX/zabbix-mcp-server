@@ -407,7 +407,7 @@ def fetch_capacity_network_data(
             {
                 "hostids": [hostid],
                 "search": {"key_": "net.if"},
-                "output": ["itemid", "key_", "name"],
+                "output": ["itemid", "key_", "name", "units"],
             },
         )
 
@@ -420,11 +420,22 @@ def fetch_capacity_network_data(
                 iface_name = key[key.index("[") + 1 : key.index("]")]
                 if "," in iface_name:
                     iface_name = iface_name.split(",")[0]
+                # net.if.in["eth0"]: the quotes are key syntax, not the name
+                iface_name = iface_name.strip().strip('"').strip("'")
                 if iface_name not in iface_map:
                     iface_map[iface_name] = {}
-                if "net.if.in" in key:
+                units = str(item.get("units", "") or "")
+                if units in ("Bps", "B/s", "B"):
+                    # only an item that says it counts bytes is multiplied by 8
+                    iface_map[iface_name]["bytes"] = "1"
+                # the traffic item itself: net.if.in[eth0] or net.if.in[eth0,bytes],
+                # not net.if.in[eth0,errors] / [eth0,dropped] / [eth0,packets]
+                mode = key[key.index("[") + 1 : key.index("]")].split(",")[1:2]
+                if mode and mode[0].strip().strip('"').lower() not in ("", "bytes"):
+                    continue
+                if key.startswith("net.if.in["):
                     iface_map[iface_name]["in"] = item["itemid"]
-                elif "net.if.out" in key:
+                elif key.startswith("net.if.out["):
                     iface_map[iface_name]["out"] = item["itemid"]
 
         interfaces: list[dict[str, Any]] = []
@@ -441,8 +452,12 @@ def fetch_capacity_network_data(
                 if stats and stats["max"] > max_bps:
                     max_bps = stats["max"]
 
-            # Convert bytes/sec to Mbit/s
-            bandwidth_mbps = max_bps * 8.0 / 1_000_000.0
+            # To Mbit/s. The interface items of the Zabbix templates are bits per
+            # second already (units "bps": change per second, multiplied by 8 in
+            # preprocessing), so multiplying by 8 here printed eight times the
+            # traffic. It is done only for an item whose units say bytes.
+            factor = 8.0 if item_ids.get("bytes") else 1.0
+            bandwidth_mbps = max_bps * factor / 1_000_000.0
 
             # CPU stats for this interface context (same host-level CPU)
             cpu_stat = cpu_stats if cpu_stats else {"avg": 0.0, "min": 0.0, "max": 0.0}
@@ -454,6 +469,11 @@ def fetch_capacity_network_data(
                     "cpu_avg": cpu_stat["avg"],
                     "cpu_min": cpu_stat["min"],
                     "cpu_max": cpu_stat["max"],
+                    # False: no CPU item or no trend data, the three values
+                    # above are zeros that stand for "unknown". The numbers
+                    # stay numbers so that custom templates written against
+                    # them keep rendering; the built-in report prints n/a.
+                    "cpu_known": bool(cpu_stats),
                 }
             )
 

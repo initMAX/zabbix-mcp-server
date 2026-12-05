@@ -18,23 +18,24 @@
 <tr>
     <td class="text-sm text-muted" style="white-space:nowrap;">{{ entry.timestamp }}</td>
     <td>
-        {% if entry.action.startswith('token.') %}
-        <span class="badge badge-warning">{{ entry.action }}</span>
-        {% elif entry.action.startswith('user.') %}
-        <span class="badge badge-primary">{{ entry.action }}</span>
-        {% elif entry.action == 'login' %}
-        <span class="badge badge-success">{{ entry.action }}</span>
-        {% elif entry.action == 'logout' %}
-        <span class="badge badge-muted">{{ entry.action }}</span>
-        {% elif entry.action.startswith('settings.') %}
+        {# Colour by what happened: a failure, refusal or removal is red, a
+       sign-in or a grant green, a change amber, the rest neutral. #}
+        {% set _a = entry.action | lower %}
+        {% if 'fail' in _a or 'refus' in _a or 'reject' in _a or 'denied' in _a or 'delete' in _a or 'revok' in _a %}
         <span class="badge badge-danger">{{ entry.action }}</span>
+        {% elif 'success' in _a or 'granted' in _a %}
+        <span class="badge badge-success">{{ entry.action }}</span>
+        {% elif 'create' in _a or 'register' in _a %}
+        <span class="badge badge-primary">{{ entry.action }}</span>
+        {% elif 'edit' in _a or 'update' in _a or 'restart' in _a or 'reload' in _a or 'regenerate' in _a or 'upload' in _a %}
+        <span class="badge badge-warning">{{ entry.action }}</span>
         {% else %}
         <span class="badge badge-muted">{{ entry.action }}</span>
         {% endif %}
     </td>
-    <td>{{ entry.user }}</td>
-    <td class="text-sm cell-truncate" title="{% if entry.target_type %}{{ entry.target_type }}: {{ entry.target_id }}{% endif %}">{% if entry.target_type %}{{ entry.target_type }}: {{ entry.target_id }}{% endif %}</td>
-    <td class="text-sm text-muted cell-truncate" tabindex="0" data-tooltip="{{ entry.details }}" title="{{ entry.details }}">{{ entry.details }}</td>
+    <td>{# An OAuth caller is "oauth:<client uuid>": show a short form, keep the whole value for hover and assistive technology. #}{% set _u = entry.user | string %}{% if _u[:6] == 'oauth:' and _u | length > 20 %}<span class="audit-user-id" title="{{ _u }}" aria-label="{{ _u }}">oauth:{{ _u[6:14] }}&hellip;</span>{% else %}{{ entry.user }}{% endif %}</td>
+    <td class="text-sm audit-cell">{% if entry.target_type %}{% set _target = entry.target_type ~ ': ' ~ entry.target_id %}{% if _target | length > 30 %}<details class="audit-more"><summary>{{ _target }}</summary></details>{% else %}{{ _target }}{% endif %}{% endif %}</td>
+    <td class="text-sm text-muted audit-cell">{% if entry.details %}{# "key: value; key: value", not the repr of a Python dict #}{% set _details %}{% if entry.details is mapping %}{% for k, v in entry.details.items() %}{{ k }}: {% if v is string or v is number %}{{ v }}{% elif v is none %}-{% elif v is sameas true %}yes{% elif v is sameas false %}no{% elif v is iterable and v is not mapping %}{{ v | map('string') | join(', ') }}{% else %}{{ v | tojson }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}{% else %}{{ entry.details }}{% endif %}{% endset %}{% if _details | striptags | length > 40 %}<details class="audit-more"><summary>{{ _details }}</summary></details>{% else %}{{ _details }}{% endif %}{% endif %}</td>
     <td class="monospace text-sm">{{ entry.ip }}</td>
 </tr>
 {% endfor %}
@@ -43,3 +44,7 @@
     <td colspan="6" class="text-center text-muted" style="padding:24px;">No audit log entries found</td>
 </tr>
 {% endif %}
+{# Read by the script in audit.html after every swap: where "Load more"
+   continues, and how many entries match. A row, because this fragment
+   lands inside a <tbody>. #}
+<tr class="audit-next" hidden data-next-offset="{{ next_offset if has_more and next_offset is not none else '' }}" data-total="{{ total_entries | default('') }}"><td colspan="6"></td></tr>

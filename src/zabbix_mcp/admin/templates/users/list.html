@@ -20,7 +20,7 @@
 
 {% if current_user_role == 'admin' and users %}
 <div id="bulk-bar" class="bulk-bar" hidden>
-    <span><span class="bulk-bar-count" id="bulk-count">0</span> user(s) selected</span>
+    <span aria-live="polite"><span class="bulk-bar-count" id="bulk-count">0</span> <span id="bulk-noun" data-one="user" data-many="users">users</span> selected</span>
     <button type="button" class="btn btn-danger btn-sm" onclick="bulkDelete('user', '/users/bulk-delete')">Delete selected</button>
     <button type="button" class="btn btn-ghost btn-sm" onclick="bulkSelectAll(false)">Clear selection</button>
 </div>
@@ -40,7 +40,7 @@
                 {% endif %}
                 <th class="sortable">Username<span class="sort-arrows"><span class="sort-arrow sort-arrow-up">&#x2191;</span><span class="sort-arrow sort-arrow-down">&#x2193;</span></span></th>
                 <th>Role</th>
-                <th class="sortable">Last Login<span class="sort-arrows"><span class="sort-arrow sort-arrow-up">&#x2191;</span><span class="sort-arrow sort-arrow-down">&#x2193;</span></span></th>
+                <th>Sign-ins</th>
                 <th>Actions</th>
             </tr>
         </thead>
@@ -65,10 +65,13 @@
                     <span class="badge badge-muted">viewer</span>
                     {% endif %}
                 </td>
-                <td class="text-sm text-muted"><a href="/audit?action=login_success&search={{ username }}" class="text-muted">View in audit</a></td>
+                <td class="text-sm text-muted"><a href="/audit?action=login_success&amp;search={{ username | urlencode }}" class="text-muted">View in audit</a></td>
                 <td>
+                    {# Editing and deleting a user is for an admin only (the
+                       handlers send everybody else back to the list). #}
+                    {% if current_user_role == 'admin' %}
                     <div class="actions">
-                        <a href="/users/{{ username }}" class="btn btn-ghost btn-sm">Edit</a>
+                        <a href="/users/{{ username | urlencode }}" class="btn btn-ghost btn-sm">Edit</a>
                         {% if username != current_user %}
                         <form method="post" action="/users/{{ username }}/delete" style="display:inline;" id="del-user-{{ username }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -81,6 +84,9 @@
                         </form>
                         {% endif %}
                     </div>
+                    {% else %}
+                    <span class="text-muted text-sm">Admin only</span>
+                    {% endif %}
                 </td>
             </tr>
             {% endfor %}
@@ -88,9 +94,11 @@
             <tr data-empty="true">
                 <td colspan="{% if current_user_role == 'admin' %}5{% else %}4{% endif %}">
                     <div class="empty-state">
-                        <div class="empty-state-icon">&#x1F465;</div>
+                        <div class="empty-state-icon" aria-hidden="true">&#x1F465;</div>
                         <div class="empty-state-text">No users found</div>
+                        {% if current_user_role == 'admin' %}
                         <a href="/users/create" class="btn btn-primary">Create first user</a>
+                        {% endif %}
                     </div>
                 </td>
             </tr>
@@ -98,4 +106,15 @@
         </tbody>
     </table>
 </div>
+<script>
+// "1 token selected" / "2 tokens selected": the count is written by the
+// shared bulk helpers in base.html, the noun follows it here.
+(function() {
+    var count = document.getElementById('bulk-count'), noun = document.getElementById('bulk-noun');
+    if (!count || !noun || !window.MutationObserver) return;
+    new MutationObserver(function() {
+        noun.textContent = count.textContent.trim() === '1' ? noun.dataset.one : noun.dataset.many;
+    }).observe(count, {childList: true, characterData: true, subtree: true});
+})();
+</script>
 {% endblock %}

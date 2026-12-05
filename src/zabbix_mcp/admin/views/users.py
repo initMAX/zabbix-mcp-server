@@ -87,7 +87,7 @@ async def user_create(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
     if not session or session.role != "admin":
-        return RedirectResponse("/users", status_code=303)
+        return admin_app.refuse(session, "/users", "admin")
 
     # Existing usernames for the on-blur duplicate-check on the
     # Username input (base.html _zmcpDupCheck). Reused across every
@@ -206,7 +206,7 @@ async def user_detail(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
     if not session or session.role != "admin":
-        return RedirectResponse("/users", status_code=303)
+        return admin_app.refuse(session, "/users", "admin")
 
     username = request.path_params["username"]
     users = _get_admin_users(admin_app.config_path)
@@ -346,7 +346,7 @@ async def user_bulk_delete(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
     if not session or session.role != "admin":
-        return RedirectResponse("/users", status_code=303)
+        return admin_app.refuse(session, "/users", "admin")
 
     form = await request.form()
     ids = [str(s).strip() for s in form.getlist("ids") if str(s).strip()]
@@ -407,7 +407,7 @@ async def user_delete(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
     if not session or session.role != "admin":
-        return RedirectResponse("/users", status_code=303)
+        return admin_app.refuse(session, "/users", "admin")
 
     username = request.path_params["username"]
 
