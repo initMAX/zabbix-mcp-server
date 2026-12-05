@@ -235,8 +235,11 @@ async def dashboard(request: Request) -> Response:
         except Exception:
             logger.exception("Failed to compute the Zabbix health panel")
 
+    from zabbix_mcp.admin.views.audit import server_tz_label
     return admin_app.render("dashboard.html", request, {
         "active": "dashboard",
+        # every time on this page is the local time of this process
+        "server_tz": server_tz_label(),
         "access_panel": access_panel,
         "health_panel": health_panel,
         "stats": {

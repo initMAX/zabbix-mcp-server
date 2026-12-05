@@ -25,6 +25,7 @@ import inspect
 import json
 import logging
 import calendar
+import contextvars
 import copy
 import difflib
 import re
@@ -2130,6 +2131,12 @@ def _forwarded_base_from_headers(headers: dict[bytes, bytes]) -> str | None:
     return f"{proto}://{host}"
 
 
+#: the Mcp-Session-Id header of the request being handled (None: a request
+#: without a session), for the audit row of a tool call
+_current_mcp_session: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "current_mcp_session", default=None)
+
+
 def _make_request_context_middleware(inner_app, trusted_proxies: list[str]):
     """Outermost ASGI layer of the MCP endpoint: who the client is.
 
@@ -2195,17 +2202,22 @@ def _make_request_context_middleware(inner_app, trusted_proxies: list[str]):
         # the caller's own Zabbix token(s), for servers with user_token on; a
         # dict (maybe empty) marks "this is an MCP request" for ClientManager
         zabbix_tokens: dict[str, str] | None = None
+        mcp_session: str | None = None
         if scope["type"] == "http":
             zabbix_tokens = {}
             for name, value in scope.get("headers", []):
                 if name == b"x-zabbix-token":
                     zabbix_tokens.update(parse_zabbix_token_header(value.decode("latin-1")))
+                elif name == b"mcp-session-id":
+                    mcp_session = value.decode("latin-1").strip() or None
         _cip_var.set(peer)
         _rb_var.set(base)
         _zt_var.set(zabbix_tokens)
+        _current_mcp_session.set(mcp_session)
         try:
             await inner_app(scope, receive, send)
         finally:
+            _current_mcp_session.set(None)
             _cti_var.set(None)
             _cip_var.set(None)
             _rb_var.set(None)
@@ -2796,6 +2808,57 @@ def _audit_error_text(error: BaseException, arguments: Any, keep: set[str]) -> s
     return text if len(text) <= 300 else text[:297] + "..."
 
 
+#: a larger answer is not parsed for the audit row's result_count
+_AUDIT_COUNT_MAX_CHARS = 200 * 1024
+_AUDIT_SESSION_CHARS = 8
+_AUDIT_SESSION_RE = re.compile(r"[0-9a-f]{8}")
+_AUDIT_SCOPES_MAX = 20
+_AUDIT_ARGUMENTS_MAX = 30
+_AUDIT_NAME_RE = re.compile(r"[A-Za-z0-9_.:*-]{1,64}")
+
+
+def _audit_result_count(result: Any) -> int | None:
+    """How many items a tool answered with, for the audit log, or None.
+
+    The answer is text: a JSON array or object, possibly after a one-line
+    notice. A list is its length (without the truncation marker), an object
+    is the length of its first ``...ids`` list (what a Zabbix write returns).
+    Only the number leaves this function; anything that is not plainly one of
+    the two gives None. Never raises.
+    """
+    try:
+        content = getattr(result, "content", None)
+        text = getattr(content[0], "text", None) if isinstance(content, (list, tuple)) and content else None
+        if not isinstance(text, str) or not text or len(text) >= _AUDIT_COUNT_MAX_CHARS:
+            return None
+        starts = [0]
+        newline = text.find("\n")
+        if newline != -1:
+            starts.append(newline + 1)             # after a one-line notice
+        parsed: Any = None
+        for offset in starts:
+            found = [i for i in (text.find("[", offset), text.find("{", offset)) if i != -1]
+            if not found:
+                return None
+            try:
+                parsed, _end = json.JSONDecoder().raw_decode(text, min(found))
+                break
+            except ValueError:
+                parsed = None
+        if isinstance(parsed, list):
+            last = parsed[-1] if parsed else None
+            if isinstance(last, dict) and last.get("_truncated") is True:
+                return len(parsed) - 1
+            return len(parsed)
+        if isinstance(parsed, dict):
+            for key, value in parsed.items():
+                if isinstance(key, str) and key.endswith("ids"):
+                    return len(value) if isinstance(value, list) else None
+        return None
+    except Exception:  # noqa: BLE001 - evidence only: never fails a call
+        return None
+
+
 class ZabbixMCPServer(MCPServer):
     """``MCPServer`` that refuses a call carrying an argument its tool does
     not have, instead of dropping the argument and running the rest
@@ -2811,7 +2874,7 @@ class ZabbixMCPServer(MCPServer):
     audit_clients: Any = None
 
     def _audit_tool_call(self, name: str, arguments: dict[str, Any], ok: bool, error: BaseException | None,
-                         seconds: float, record: dict | None = None) -> None:
+                         seconds: float, record: dict | None = None, result: Any = None) -> None:
         """One row in the portal's audit log for a tool call.
 
         Until v1.46 the audit log knew only what was done in the portal, so on
@@ -2819,7 +2882,10 @@ class ZabbixMCPServer(MCPServer):
         Written: who (the MCP token or OAuth client), which tool, which Zabbix
         server, under whose Zabbix identity, whether it worked and if not why,
         how long it took. Never the arguments or the answer: they can hold
-        anything, credentials included.
+        anything, credentials included. Of the arguments only the NAMES the
+        tool declares are written, of the answer only how many items it has,
+        of the MCP session only the start of its id (the whole id is what a
+        client proves the session with).
         """
         config = self.audit_config
         if config is None:
@@ -2837,9 +2903,30 @@ class ZabbixMCPServer(MCPServer):
         from zabbix_mcp.admin.audit_writer import write_audit
         from zabbix_mcp.token_store import current_client_ip, current_token_info
         from zabbix_mcp.usage import caller_of
-        _caller, label, kind = caller_of(current_token_info.get())
+        token_info = current_token_info.get()
+        _caller, label, kind = caller_of(token_info)
         details: dict[str, Any] = {"result": "ok" if ok else "failed", "ms": int(seconds * 1000),
                                    "kind": "write" if not reads_only else "read", "caller": kind}
+        # the header is the client's text (the SSE transport does not check
+        # it): only the start of an id as the SDK makes them is written
+        session_id = (_current_mcp_session.get() or "")[:_AUDIT_SESSION_CHARS]
+        if _AUDIT_SESSION_RE.fullmatch(session_id):
+            details["session"] = session_id
+        scopes = getattr(token_info, "scopes", None)
+        if isinstance(scopes, (list, tuple)):
+            # a scope is a name from a fixed vocabulary; anything else is not written
+            details["scopes"] = [s for s in scopes if isinstance(s, str) and _AUDIT_NAME_RE.fullmatch(s)][:_AUDIT_SCOPES_MAX]
+        # the argument NAMES the tool declares; a name it does not have is the
+        # caller's text and stays out, like every value
+        schema = getattr(tool, "parameters", None) or {}
+        declared = set((schema.get("properties") or {}).keys()) if isinstance(schema, dict) else set()
+        if isinstance(arguments, dict):
+            details["arguments"] = sorted(
+                k for k in arguments if isinstance(k, str) and k in declared)[:_AUDIT_ARGUMENTS_MAX]
+        if ok and result is not None:
+            count = _audit_result_count(result)
+            if count is not None:
+                details["result_count"] = count
         clients = self.audit_clients
         known = set(getattr(clients, "server_names", None) or []) if clients is not None else set()
         if record and record.get("server"):
@@ -2855,8 +2942,6 @@ class ZabbixMCPServer(MCPServer):
                 details["zabbix_server"] = server
         if not ok and error is not None:
             # argument NAMES the tool does not have are the caller's text as well
-            schema = getattr(tool, "parameters", None) or {}
-            declared = set((schema.get("properties") or {}).keys()) if isinstance(schema, dict) else set()
             stray = [k for k in arguments if isinstance(k, str) and k not in declared] if isinstance(arguments, dict) else []
             details["error"] = _audit_error_text(error, [arguments, stray], known)
         write_audit(action="tool_call", user=label, target_type="tool", target_id=name, details=details,
@@ -2869,6 +2954,7 @@ class ZabbixMCPServer(MCPServer):
         from zabbix_mcp.client import current_call_record
         call_record: dict = {}
         current_call_record.set(call_record)
+        answer: Any = None
         try:
             if self.reject_unknown_arguments:
                 tool = self._tool_manager.get_tool(name)
@@ -2879,13 +2965,15 @@ class ZabbixMCPServer(MCPServer):
                         raise ToolError(message)
             result = await super().call_tool(name, arguments, context)
             ok = not bool(getattr(result, "is_error", getattr(result, "isError", False)))
+            answer = result
             return result
         except Exception as exc:
             failure = exc
             raise
         finally:
             try:
-                self._audit_tool_call(name, arguments, ok, failure, time.monotonic() - started, call_record)
+                self._audit_tool_call(name, arguments, ok, failure, time.monotonic() - started, call_record,
+                                      result=answer)
             except Exception:  # noqa: BLE001 - the audit row must never fail a call
                 logger.debug("Audit: tool call not written", exc_info=True)
             usage = self.usage
@@ -4990,6 +5078,131 @@ class _McpBodyLimit:
         await self.app(scope, replay, send)
 
 
+class _AuthorizeErrorPage:
+    """A page instead of raw JSON when a browser's ``GET /authorize`` is refused.
+
+    With an unknown ``client_id`` or a ``redirect_uri`` that is not the
+    client's, there is nowhere to redirect to, and the MCP SDK answers the
+    browser with a JSON body (``AuthorizationHandler.error_response``). The
+    person who followed a sign-in link then looks at
+    ``{"error": "invalid_request", ...}``. Only that case is changed: a GET of
+    ``/authorize`` that accepts ``text/html`` and is answered 4xx with
+    ``application/json`` and no ``Location``. The status stays; the body
+    becomes the error page of the sign-in flow, with fixed wording for the
+    error code (nothing the request said is repeated). Everything else passes
+    through as it is, unbuffered: redirects, other paths and methods, JSON
+    for a client that did not ask for HTML, a body that is not a small JSON
+    object.
+    """
+
+    PATH = "/authorize"
+    MAX_BODY = 64 * 1024
+    TITLE = "This sign-in link is not valid"
+    HINT = "Start the connection again from your MCP client."
+    #: fixed wording per error code: the SDK's own description quotes the
+    #: request (the client_id from the URL) and is not shown
+    MESSAGES = {
+        "invalid_request": "The sign-in request is incomplete or was not made by an application registered here.",
+        "unauthorized_client": "The application that sent you here is not allowed to sign in this way.",
+        "invalid_client": "The application that sent you here is not allowed to sign in this way.",
+        "unsupported_response_type": "The application asked for a kind of sign-in this server does not offer.",
+        "invalid_scope": "The application asked for permissions this server does not know.",
+    }
+    DEFAULT_MESSAGE = "The authorization request was refused."
+    _CODE_RE = re.compile(r"[a-z_]{1,40}")
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    @staticmethod
+    def _header(headers: Any, wanted: bytes) -> bytes | None:
+        for name, value in headers or []:
+            if bytes(name).lower() == wanted:
+                return bytes(value)
+        return None
+
+    @classmethod
+    def _page(cls, raw: bytes) -> bytes | None:
+        """The error page for the SDK's JSON body *raw*, or None when it is not one."""
+        try:
+            data = json.loads(raw.decode("utf-8"))
+            if not isinstance(data, dict) or not isinstance(data.get("error"), str):
+                return None
+            code = data["error"]
+            message = cls.MESSAGES.get(code, cls.DEFAULT_MESSAGE)
+            if cls._CODE_RE.fullmatch(code):
+                message += f" (error: {code})"
+            from zabbix_mcp.oauth_login import _render_template
+            return _render_template("oauth_error.html", message=message, title=cls.TITLE,
+                                    hint=cls.HINT).encode("utf-8")
+        except Exception:  # noqa: BLE001 - the SDK's own answer goes out instead
+            return None
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if (scope["type"] != "http" or scope.get("method") != "GET" or scope.get("path") != self.PATH
+                or b"text/html" not in (self._header(scope.get("headers"), b"accept") or b"").lower()):
+            await self.app(scope, receive, send)
+            return
+
+        held: dict[str, Any] | None = None       # the response start that is being held back
+        chunks: list[bytes] = []
+        size = 0
+
+        async def release() -> None:
+            # the answer as the app gave it
+            nonlocal held, chunks
+            start, body = held, b"".join(chunks)
+            held, chunks = None, []
+            if start is not None:
+                await send(start)
+                if body:
+                    await send({"type": "http.response.body", "body": body, "more_body": True})
+
+        async def wrapped(message: Any) -> None:
+            nonlocal held, size
+            if message["type"] == "http.response.start":
+                headers = message.get("headers") or []
+                content_type = (self._header(headers, b"content-type") or b"").lower()
+                if (400 <= message.get("status", 0) <= 499 and content_type.startswith(b"application/json")
+                        and self._header(headers, b"location") is None):
+                    held = message
+                    return
+                await send(message)
+                return
+            if held is None or message["type"] != "http.response.body":
+                await send(message)
+                return
+            body = message.get("body", b"") or b""
+            size += len(body)
+            if size > self.MAX_BODY:
+                await release()
+                await send(message)
+                return
+            if message.get("more_body", False):
+                chunks.append(body)
+                return
+            page = self._page(b"".join(chunks) + body)
+            if page is None:
+                await release()
+                await send(message)
+                return
+            start, held = held, None
+            headers = [(name, value) for name, value in (start.get("headers") or [])
+                       if bytes(name).lower() not in (b"content-type", b"content-length")]
+            headers += [(b"content-type", b"text/html; charset=utf-8"),
+                        (b"content-length", str(len(page)).encode())]
+            await send({**start, "headers": headers})
+            await send({"type": "http.response.body", "body": page})
+
+        await self.app(scope, receive, wrapped)
+        if held is not None:
+            # the app ended without finishing its body: nothing is kept back
+            start, held = held, None
+            await send(start)
+            if chunks:
+                await send({"type": "http.response.body", "body": b"".join(chunks)})
+
+
 class _AccessLayers:
     """The layers around the MCP app, innermost first, as one object.
 
@@ -5510,6 +5723,12 @@ def run_server(
     # override config.toml, and the portal showed the config values.
     object.__setattr__(config, '_runtime_host', host)
     object.__setattr__(config, '_runtime_transport', transport)
+
+    # Where the portal keeps its files (custom report templates, logo, TLS
+    # pair, update-check cache): /etc/zabbix-mcp as always when config.toml
+    # lives there or it can be written, else the directory of config.toml.
+    from zabbix_mcp import paths as _data_paths
+    _data_paths.configure(getattr(config, "_config_path", None))
 
     # Migrate custom report templates from the legacy v1.16 location to the
     # current v1.17+ location. For host installs deploy/install.sh handles
@@ -6234,6 +6453,10 @@ def run_server(
 
                 asgi_app.router.lifespan_context = _lifespan_with_cleanup
 
+            if oauth_provider is not None:
+                # innermost, right around the SDK's routes: a refused
+                # GET /authorize is a page in a browser, not raw JSON
+                asgi_app = _AuthorizeErrorPage(asgi_app)
             layers = _AccessLayers(asgi_app, config.server, origin_only=_origin_only_list(transport_security),
                                    login_path=config.oauth.login_path)
             access_layers["layers"] = layers

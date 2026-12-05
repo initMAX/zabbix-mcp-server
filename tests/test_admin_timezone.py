@@ -210,9 +210,11 @@ class TestServerForm(_Base):
         self.assertEqual(load_config(self.path).zabbix_servers["zoned"].timezone, "")
 
     def test_edit_rejects_an_unknown_zone_and_keeps_the_stored_one(self):
-        resp = self._edit("zoned", url="https://zabbix2.example.com", timezone="Nowhere/Land")
-        self.assertEqual(resp.status_code, 303)      # redirected back with the error flash
-        self.assertIn("Time zone is invalid", _flash(resp))
+        self._edit("zoned", url="https://zabbix2.example.com", timezone="Nowhere/Land")
+        # since 1.46.1 the page itself comes back, with the error and what was typed
+        ctx = self.app.render.call_args.args[2]
+        self.assertIn("Time zone is invalid", ctx["flash_message"])
+        self.assertEqual(ctx["server"]["timezone"], "Nowhere/Land")
         self.assertEqual(self._server("zoned")["timezone"], "Europe/London", "nothing changed")
 
     def test_edit_form_renders_the_stored_zone(self):
@@ -288,9 +290,11 @@ class TestTokenForm(_Base):
         self.assertFalse(self.app._compute_restart_needed(), "clearing the zone is applied at once")
 
     def test_edit_rejects_an_unknown_zone_and_keeps_the_stored_one(self):
-        resp = self._edit("t2", timezone="Nowhere/Land")
-        self.assertEqual(resp.status_code, 303)
-        self.assertIn("Time zone is invalid", _flash(resp))
+        self._edit("t2", timezone="Nowhere/Land")
+        # since 1.46.1 the page itself comes back, with the error and what was typed
+        ctx = self.app.render.call_args.args[2]
+        self.assertIn("Time zone is invalid", ctx["flash_message"])
+        self.assertEqual(ctx["form_token"].timezone, "Nowhere/Land")
         self.assertEqual(self._token("t2")["timezone"], "Asia/Tokyo")
 
     def test_detail_page_shows_the_zone(self):
@@ -329,9 +333,11 @@ class TestSettingsForm(_Base):
         self.assertNotIn('timezone = ""', Path(self.path).read_text())
 
     def test_rejects_an_unknown_zone(self):
-        resp = self._save(timezone="Mars/Olympus")
-        self.assertEqual(resp.status_code, 303)
-        self.assertIn("Time zone is invalid", _flash(resp))
+        self._save(timezone="Mars/Olympus")
+        # since 1.46.1 the page itself comes back, with the error and what was typed
+        ctx = self.app.render.call_args.args[2]
+        self.assertIn("Time zone is invalid", ctx["flash_message"])
+        self.assertEqual(ctx["settings"]["timezone"], "Mars/Olympus")
         self.assertNotIn("timezone", self._server_section())
 
     def test_settings_view_exposes_the_stored_zone(self):

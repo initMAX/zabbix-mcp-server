@@ -215,7 +215,8 @@
 <div class="settings-section">
     <h2 class="settings-section-title"><span aria-hidden="true">&#x1F512;</span> TLS &amp; Network Security</h2>
     <div class="form-hint apply-hint" style="margin-bottom:12px;"></div>
-    {% set tls_active = settings.tls_cert_file and settings.tls_key_file %}
+    {% set _stored = stored_settings | default(settings) %}
+    {% set tls_active = _stored.tls_cert_file and _stored.tls_key_file %}
     <div style="margin-bottom:16px;">
         {% if tls_active %}
         <span class="badge badge-success">TLS Enabled</span>
@@ -247,7 +248,7 @@
                     </label>
                     {% endif %}
                 </div>
-                <div class="form-hint">Path to PEM certificate file. Applies to both MCP (:{{ settings.port | default(8080) }}) and admin portal (:{{ settings.admin_port | default(9090) }}). Max 100 KB.</div>
+                <div class="form-hint">Path to PEM certificate file. Applies to both MCP (:{{ _stored.port | default(8080) }}) and admin portal (:{{ _stored.admin_port | default(9090) }}). Max 100 KB.</div>
             </div>
         </div>
         <div class="settings-row">
@@ -556,7 +557,7 @@
                     the service runs with <code>ProtectSystem=strict</code>, so everything else is
                     read-only regardless of ownership. Empty = saving refused.
                 </div>
-                {% if settings.report_output_dir %}
+                {% if _stored.report_output_dir %}
                 <div class="text-sm" style="margin-top:4px;"><span class="badge badge-success">Saving enabled</span></div>
                 {% endif %}
             </div>
@@ -1006,7 +1007,8 @@ var RESTART_MARKS = {{ restart_marks | tojson }};
     window.addEventListener('beforeunload', function(e) {
         if (!initial) return;
         var lost = forms.some(function(form, i) {
-            return form !== submitting && state(form) !== initial[i];
+            // data-dirty: back from a refused save, the section holds what was typed
+            return form !== submitting && (form.hasAttribute('data-dirty') || state(form) !== initial[i]);
         });
         if (lost) { e.preventDefault(); e.returnValue = ''; }
     });
@@ -1231,4 +1233,15 @@ function updateAiFieldVisibility() {
 
 updateAiFieldVisibility();
 </script>
+{% if resubmitted_section %}
+<script>
+// A refused save: back to the section that was submitted (it holds what was typed).
+(function() {
+    var form = document.querySelector('form[action="/settings/' + {{ resubmitted_section | tojson }} + '"]');
+    if (!form) return;
+    form.setAttribute('data-dirty', '1');   // unsaved from the start: leaving asks
+    if (form.scrollIntoView) form.closest('.settings-section').scrollIntoView();
+})();
+</script>
+{% endif %}
 {% endblock %}

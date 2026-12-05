@@ -149,7 +149,7 @@ The route is served outside the MCP endpoint's `TransportSecuritySettings`, so i
 ### Audit Logging
 
 - All admin portal and OAuth actions logged to `/var/log/zabbix-mcp/audit.log` (JSON lines)
-- **MCP tool calls are in it since v1.46** (action `tool_call`): the MCP token or OAuth client, the tool, the Zabbix server, whether Zabbix was called under the shared API token or the caller's own, the outcome with the reason of a failure, the duration and the client address. By default every call of a tool that changes something; `[server].audit_tool_calls = "all"` adds the reads, `"off"` switches it off. The arguments and the answer of a call are never written, and in the reason of a failure every argument value the message quoted is replaced by `[argument]`, so a password or a macro value that passed through a tool does not end up in a log every portal role can read. A write also appears in Zabbix's own audit log, under the user that owns the token it was made with
+- **MCP tool calls are in it since v1.46** (action `tool_call`): the MCP token or OAuth client, the tool, the Zabbix server, whether Zabbix was called under the shared API token or the caller's own, the outcome with the reason of a failure, the duration and the client address; since v1.46.1 also the first 8 characters of the MCP session id, the scopes of the calling token, the names of the arguments that were passed and the item count of a list answer. By default every call of a tool that changes something; `[server].audit_tool_calls = "all"` adds the reads, `"off"` switches it off. The argument values and the answer of a call are never written (only the names of the arguments the tool declares, and only the start of the session id: the whole id is what a client proves its session with), and in the reason of a failure every argument value the message quoted is replaced by `[argument]`, so a password or a macro value that passed through a tool does not end up in a log every portal role can read. A write also appears in Zabbix's own audit log, under the user that owns the token it was made with
 - Tracked actions: login, logout, token CRUD, user CRUD, server CRUD, settings changes, uploads
 - Log rotation at 50 MB with backup scheme; the portal reads the rotated files too
 - Audit log viewable and exportable (CSV) via admin portal
@@ -158,7 +158,8 @@ The route is served outside the MCP endpoint's `TransportSecuritySettings`, so i
 
 | Version | Supported |
 |---|---|
-| 1.46 (latest) | Yes |
+| 1.46.1 (latest) | Yes |
+| 1.46 | Yes |
 | 1.45 | Yes |
 | 1.44 | Yes - with OAuth on a local http address (the shipped docker-compose.yml), upgrade: 1.44 does not start there, see the changelog of 1.45 |
 | 1.43 | Yes |

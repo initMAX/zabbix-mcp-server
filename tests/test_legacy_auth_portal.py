@@ -158,8 +158,11 @@ class TestEdit(_Base):
         load_config(self.path)
 
     def test_unticking_legacy_without_a_token_is_refused(self):
-        resp = self._edit("old", url="http://zabbix5.example.com")
-        self.assertEqual(resp.status_code, 303)      # redirected back with the error flash
+        self._edit("old", url="http://zabbix5.example.com")
+        # since 1.46.1 the page itself comes back, with the error and what was typed
+        ctx = self.app.render.call_args.args[2]
+        self.assertIn("API token is required", ctx["flash_message"])
+        self.assertEqual(ctx["server"]["url"], "http://zabbix5.example.com")
         self.assertEqual(self._entry("old")["password"], "stored-secret", "nothing changed")
 
     def test_ticking_legacy_on_a_token_server_drops_the_token(self):

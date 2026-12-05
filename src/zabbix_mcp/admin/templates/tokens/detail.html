@@ -31,9 +31,12 @@
         <div class="card-header">
             <h2 class="card-title">Token Settings</h2>
         </div>
-        <form method="post" action="/tokens/{{ token.id }}" autocomplete="off" id="form-token-edit">
+        <form method="post" action="/tokens/{{ token.id }}" autocomplete="off" id="form-token-edit"{% if form_token is defined %} data-dirty="1"{% endif %}>
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="_cfg_mtime" value="{{ config_mtime | default('') }}">
+            {# After a refused save the fields hold what was submitted (form_token);
+               everything else on the page stays the stored token. #}
+            {% set f = form_token | default(token) %}
             {# A viewer may look, not change: the whole form is disabled, so
                nothing looks editable and nothing can be typed and then lost. #}
             {# can_manage: false for a viewer, and for an operator on a token
@@ -47,8 +50,8 @@
             <div class="form-hint" role="note" style="margin-bottom:12px;">Read-only view: your role (viewer) cannot change a token.</div>
             {% endif %}
             <div class="form-group">
-                <div class="form-label"><label for="name">Token Name</label> <span class="text-muted" style="font-weight:400; font-size:0.78rem;">(<span id="name-counter">{{ token.name|length }}</span>/100)</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Free-form label shown in the token list and audit log. Renaming does not affect the token id used in MCP client configs.">&#x1F6C8;</span></div>
-                <input type="text" id="name" name="name" class="form-input" value="{{ token.name }}" required maxlength="100" autocomplete="off"
+                <div class="form-label"><label for="name">Token Name</label> <span class="text-muted" style="font-weight:400; font-size:0.78rem;">(<span id="name-counter">{{ f.name|length }}</span>/100)</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Free-form label shown in the token list and audit log. Renaming does not affect the token id used in MCP client configs.">&#x1F6C8;</span></div>
+                <input type="text" id="name" name="name" class="form-input" value="{{ f.name }}" required maxlength="100" autocomplete="off"
                        data-existing-names='{{ existing_token_names | default([]) | tojson }}'
                        data-current-name="{{ token.name }}"
                        oninput="document.getElementById('name-counter').textContent = this.value.length; this.classList.toggle('input-near-limit', this.value.length >= 90);">
@@ -60,7 +63,7 @@
                nothing there (CAN_EDIT in the script below). #}
             <div class="form-group">
                 <div class="form-label"><span id="scopes-label">Scopes</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Tool groups this token may call. Drag tools between Allowed and Denied to fine-tune. Reducing scopes blocks pending calls immediately - no restart needed. From v1.28, denied tools are also hidden from the client's tools/list response, so the LLM never receives schemas for tools it cannot call.">&#x1F6C8;</span></div>
-                <input type="hidden" name="scopes" id="scopes-input" value="{{ token.scopes | join(',') }}">
+                <input type="hidden" name="scopes" id="scopes-input" value="{{ f.scopes | join(',') }}">
                 <div class="form-hint" style="margin-bottom:8px;">Click groups or individual tools to toggle access. Drag between zones or click to toggle.</div>
                 <input type="text" class="form-input" id="tool-search" placeholder="Search tools and groups…" aria-label="Search tools and groups" autocomplete="off" spellcheck="false"
                        oninput="filterTokenBubbles(this.value)" style="margin-bottom:12px;">
@@ -85,7 +88,7 @@
             <fieldset {% if not _manage %}disabled{% endif %} style="border:0; padding:0; margin:0; min-width:0;">
             <div class="form-group">
                 <div class="form-label"><span id="servers-label">Allowed Zabbix Servers</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Which configured Zabbix servers this token may target. * = any server. Names update automatically when a server is renamed.">&#x1F6C8;</span></div>
-                <input type="hidden" name="allowed_servers" id="allowed-servers-input" value="{{ token.allowed_servers | join(',') if token.allowed_servers else '*' }}">
+                <input type="hidden" name="allowed_servers" id="allowed-servers-input" value="{{ f.allowed_servers | join(',') if f.allowed_servers else ('' if form_no_servers else '*') }}">
                 <div class="scope-chips" id="server-chips" role="group" aria-labelledby="servers-label" style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;"><!-- rendered by JS --></div>
                 <div class="form-hint">Click to toggle which Zabbix servers this token can access. <strong>Blue</strong> = active selection.</div>
             </div>
@@ -93,7 +96,7 @@
             <div class="form-group">
                 <span class="label-with-help"><label class="toggle-label">
                     <span class="toggle">
-                        <input type="checkbox" name="read_only" value="1" {% if token.read_only %}checked{% endif %}>
+                        <input type="checkbox" name="read_only" value="1" {% if f.read_only %}checked{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
                     Read-only mode
@@ -104,7 +107,7 @@
                 <span class="label-with-help"><label class="toggle-label">
                     <span class="toggle">
                         <input type="hidden" name="_report_fields" value="1">
-                        <input type="checkbox" id="allow_report_edit" name="allow_report" value="1" {% if token.allow_report %}checked{% endif %}>
+                        <input type="checkbox" id="allow_report_edit" name="allow_report" value="1" {% if f.allow_report %}checked{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
                     Allow report generation
@@ -115,7 +118,7 @@
             <div class="form-group">
                 <span class="label-with-help"><label class="toggle-label">
                     <span class="toggle">
-                        <input type="checkbox" id="allow_report_email_edit" name="allow_report_email" value="1" {% if token.allow_report_email %}checked{% endif %}>
+                        <input type="checkbox" id="allow_report_email_edit" name="allow_report_email" value="1" {% if f.allow_report_email %}checked{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
                     Allow report email delivery
@@ -126,13 +129,13 @@
             <div class="form-group">
                 <span class="label-with-help"><label class="toggle-label">
                     <span class="toggle">
-                        <input type="checkbox" id="allow_raw_json_edit" name="allow_raw_json" value="1" {% if token.allow_raw_json %}checked{% endif %} onchange="toggleRawJsonWarningEdit(this)">
+                        <input type="checkbox" id="allow_raw_json_edit" name="allow_raw_json" value="1" {% if f.allow_raw_json %}checked{% endif %} onchange="toggleRawJsonWarningEdit(this)">
                         <span class="toggle-slider"></span>
                     </span>
                     Allow raw JSON (no security disclaimer)
                 </label> <span class="tooltip-icon" tabindex="0" data-tooltip="Lets this token call any tool with raw_json=true, which strips the [System: ...] prompt-injection mitigation preamble from responses. UNSAFE for LLM clients (Claude, GPT, Cursor, ...) - they could ingest prompt-injection payloads embedded in Zabbix data such as host names, item descriptions, or problem text. Only enable for programmatic non-LLM consumers (Python scripts, n8n workflows that json.loads the response). Default: off.">&#x1F6C8;</span></span>
                 <div class="form-hint">Off by default. Only enable for non-LLM clients that need pure JSON for programmatic parsing - it disables the prompt-injection mitigation marker on tool responses.</div>
-                <div id="raw-json-warning-edit" class="alert alert-warning" style="margin-top:8px; {% if not token.allow_raw_json %}display:none;{% endif %}">
+                <div id="raw-json-warning-edit" class="alert alert-warning" style="margin-top:8px; {% if not f.allow_raw_json %}display:none;{% endif %}">
                     <strong><span aria-hidden="true">&#x26A0;</span> Warning:</strong> this token bypasses the prompt-injection mitigation preamble on tool responses. Use only with non-LLM clients (Python scripts, n8n, ...). Do not hand this token to Claude, GPT, Cursor, or any other LLM-driven client.
                 </div>
                 <script>
@@ -145,13 +148,13 @@
 
             <div class="form-group">
                 <div class="form-label"><label for="timezone">Time zone</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Zone this client lives in. Wins over the server's zone. IANA name such as Europe/London, or UTC, or system. Empty = inherit from the Zabbix server entry.">&#x1F6C8;</span></div>
-                <input type="text" id="timezone" name="timezone" class="form-input" placeholder="Europe/London" value="{{ token.timezone or '' }}" autocomplete="off" spellcheck="false" style="max-width:260px;">
+                <input type="text" id="timezone" name="timezone" class="form-input" placeholder="Europe/London" value="{{ f.timezone or '' }}" autocomplete="off" spellcheck="false" style="max-width:260px;">
                 <div class="form-hint">Zone this client lives in. Wins over the server's zone.</div>
             </div>
 
             <div class="form-group">
                 <div class="form-label"><label for="ip_allowlist">Token IP Restriction</label> <span class="tooltip-icon" tabindex="0" data-tooltip="One IPv4/IPv6 address or CIDR per line. Empty = any client IP. Layered AFTER the global server-level allowlist - this can only narrow, never widen.">&#x1F6C8;</span></div>
-                <textarea id="ip_allowlist" name="ip_allowlist" class="form-textarea" rows="3" spellcheck="false" autocomplete="off">{{ token.allowed_ips | join('\n') if token.allowed_ips else '' }}</textarea>
+                <textarea id="ip_allowlist" name="ip_allowlist" class="form-textarea" rows="3" spellcheck="false" autocomplete="off">{{ f.allowed_ips | join('\n') if f.allowed_ips else '' }}</textarea>
                 <div class="form-hint">Complements the global IP allowlist in <a href="/settings">Settings</a> &mdash; cannot override it. If an IP is blocked globally, this token cannot allow it. One IP/CIDR per line.</div>
                 <div class="form-hint" style="margin-top:4px; font-style:italic;">Default: all IPs allowed. Recommended: restrict to specific IPs for security.</div>
                 {% if global_allowed_hosts %}
@@ -164,10 +167,10 @@
             <div class="form-group">
                 <div class="form-label"><label for="expires_at">Expiry Date</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Token stops working after this date even if not revoked. Toggle 'Never expires' to clear the field.">&#x1F6C8;</span></div>
                 <div style="display:flex; align-items:center; gap:12px;">
-                    <input type="text" id="expires_at" name="expires_at" class="form-input flatpickr-date" value="{{ token.expires_at or '' }}" data-initial="{{ token.expires_at or '' }}" autocomplete="off" spellcheck="false" style="width:auto; flex:1;">
+                    <input type="text" id="expires_at" name="expires_at" class="form-input flatpickr-date" value="{{ f.expires_at or '' }}" data-initial="{{ f.expires_at or '' }}" autocomplete="off" spellcheck="false" style="width:auto; flex:1;">
                     <label class="toggle-label" style="white-space:nowrap;">
                         <span class="toggle">
-                            <input type="checkbox" id="no-expiry" name="no_expiry" value="1" {% if not token.expires_at %}checked{% endif %} onchange="toggleExpiry(this)">
+                            <input type="checkbox" id="no-expiry" name="no_expiry" value="1" {% if not f.expires_at %}checked{% endif %} onchange="toggleExpiry(this)">
                             <span class="toggle-slider"></span>
                         </span>
                         Never expires
@@ -579,7 +582,7 @@ function toggleExpiry(el) {
 
 // --- Allowed Servers ---
 var ZABBIX_SERVERS = {{ zabbix_servers | tojson if zabbix_servers else '[]' }};
-var selectedServers = (document.getElementById('allowed-servers-input').value || '*').split(',').filter(Boolean);
+var selectedServers = (document.getElementById('allowed-servers-input').value || {% if form_no_servers %}''{% else %}'*'{% endif %}).split(',').filter(Boolean);
 
 function toggleServer(name) {
     if (!CAN_EDIT) return;
@@ -670,7 +673,8 @@ document.addEventListener('DOMContentLoaded', function() {
         setTimeout(function() { submitting = false; }, 2000);
     });
     window.addEventListener('beforeunload', function(e) {
-        if (initial === null || submitting || state() === initial) return;
+        // data-dirty: back from a refused save, the form holds what was typed
+        if (initial === null || submitting || (state() === initial && !form.hasAttribute('data-dirty'))) return;
         e.preventDefault();
         e.returnValue = '';
     });

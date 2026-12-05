@@ -164,8 +164,12 @@ def _scope_catalog(active_scopes: list[str]) -> list[dict]:
     return rows
 
 
-async def oauth_client_detail(request: Request) -> Response:
-    """GET /oauth-clients/<id> -- single registered client."""
+async def oauth_client_detail(request: Request, _resubmit: dict | None = None) -> Response:
+    """GET /oauth-clients/<id> -- single registered client.
+
+    *_resubmit* (from a refused save of one of the two forms): the error and
+    what was submitted, shown in that form in place of the stored values.
+    """
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
     if not session:
@@ -181,7 +185,7 @@ async def oauth_client_detail(request: Request) -> Response:
 
     active_scopes = (client["scope"] or "").split() or ["*"]
     cfg_oauth = admin_app.config.oauth
-    return admin_app.render("oauth_clients/detail.html", request, {
+    ctx = {
         "active": "oauth-clients",
         "page_title": f"OAuth Client: {client['name']}",
         "client": client,
@@ -190,7 +194,16 @@ async def oauth_client_detail(request: Request) -> Response:
         "default_refresh_ttl": cfg_oauth.refresh_token_ttl_seconds,
         "can_edit": session.role in ("admin", "operator"),
         "can_revoke": session.role in ("admin", "operator"),
-    })
+    }
+    if _resubmit:
+        if "scopes" in _resubmit:
+            ctx["scope_catalog"] = _scope_catalog(_resubmit["scopes"])
+        if "hardening" in _resubmit:
+            ctx["form_hardening"] = _resubmit["hardening"]
+        ctx["resubmitted_form"] = "scope" if "scopes" in _resubmit else "settings"
+        ctx["flash_message"] = _resubmit["message"]
+        ctx["flash_type"] = _resubmit.get("flash_type", "danger")
+    return admin_app.render("oauth_clients/detail.html", request, ctx)
 
 
 async def oauth_client_scope_update(request: Request) -> Response:
@@ -217,11 +230,11 @@ async def oauth_client_scope_update(request: Request) -> Response:
     form = await request.form()
     scopes = [s for s in form.getlist("scope") if s]
     if not scopes:
-        return admin_app.flash_redirect(
-            f"/oauth-clients/{client_id}",
-            "Pick at least one scope (or revoke the client to remove it entirely).",
-            flash_type="warning",
-        )
+        # the page again, with the boxes as they were submitted
+        return await oauth_client_detail(request, {
+            "scopes": [], "flash_type": "warning",
+            "message": "Pick at least one scope (or revoke the client to remove it entirely).",
+        })
 
     # The same cap as on a static token and on the consent screen: an
     # operator cannot let a client ask for every scope, or for the user and
@@ -231,11 +244,10 @@ async def oauth_client_scope_update(request: Request) -> Response:
     from zabbix_mcp.admin.views.tokens import _beyond_role
     beyond = _beyond_role(session.role, scopes)
     if beyond:
-        return admin_app.flash_redirect(
-            f"/oauth-clients/{client_id}",
-            f"Not saved: your role ({session.role}) cannot hand out {', '.join(beyond)}. Only an admin can.",
-            flash_type="danger",
-        )
+        return await oauth_client_detail(request, {
+            "scopes": [str(s) for s in scopes],
+            "message": f"Not saved: your role ({session.role}) cannot hand out {', '.join(beyond)}. Only an admin can.",
+        })
 
     # Mutate the in-memory provider client so the next /authorize from
     # this client uses the new scope. Updating just config.toml without
@@ -302,6 +314,14 @@ async def oauth_client_settings_update(request: Request) -> Response:
 
     form = await request.form()
 
+    # A refused value comes back as the page with the form as it was submitted.
+    async def _invalid(message: str) -> Response:
+        return await oauth_client_detail(request, {"message": message, "hardening": {
+            "allowed_ips": [str(form.get("allowed_ips", "") or "")],
+            "access_token_ttl_seconds": str(form.get("access_token_ttl_seconds", "") or ""),
+            "refresh_token_ttl_seconds": str(form.get("refresh_token_ttl_seconds", "") or ""),
+        }})
+
     # Validate IP allowlist - one CIDR / IP per line, blanks ignored.
     raw_ips = str(form.get("allowed_ips", "") or "").strip()
     allowed_ips: list[str] = []
@@ -314,11 +334,7 @@ async def oauth_client_settings_update(request: Request) -> Response:
             try:
                 ip_network(entry, strict=False)
             except ValueError as exc:
-                return admin_app.flash_redirect(
-                    f"/oauth-clients/{client_id}",
-                    f"Invalid IP / CIDR: '{entry}' ({exc})",
-                    flash_type="danger",
-                )
+                return await _invalid(f"Invalid IP / CIDR: '{entry}' ({exc})")
             allowed_ips.append(entry)
 
     # Validate TTLs - blank means \"use [oauth] default\".
@@ -336,18 +352,10 @@ async def oauth_client_settings_update(request: Request) -> Response:
 
     access_ttl = _ttl("access_token_ttl_seconds", 60, 30 * 24 * 3600)
     if access_ttl == -1:
-        return admin_app.flash_redirect(
-            f"/oauth-clients/{client_id}",
-            "Access-token TTL must be an integer between 60 and 2592000 (30 days).",
-            flash_type="danger",
-        )
+        return await _invalid("Access-token TTL must be an integer between 60 and 2592000 (30 days).")
     refresh_ttl = _ttl("refresh_token_ttl_seconds", 60, 365 * 24 * 3600)
     if refresh_ttl == -1:
-        return admin_app.flash_redirect(
-            f"/oauth-clients/{client_id}",
-            "Refresh-token TTL must be an integer between 60 and 31536000 (365 days).",
-            flash_type="danger",
-        )
+        return await _invalid("Refresh-token TTL must be an integer between 60 and 31536000 (365 days).")
 
     # Apply to live provider so the next /token from this client uses
     # the new bounds without a server restart.

@@ -279,14 +279,21 @@ async def user_detail(request: Request) -> Response:
             error = timezone_err
 
         if error:
+            if new_password or confirm_password or current_password:
+                # never written back into the page
+                error += " The password you typed was not kept: type it again."
             return admin_app.render("users/create.html", request, {
                 "active": "users",
                 "edit_mode": True,
                 "edit_username": username,
-                "edit_role": user.get("role", "viewer"),
+                # the role that was picked, like every other field; and the
+                # baseline the form was opened with, so the next submit is
+                # still checked against it (the field came back empty)
+                "edit_role": new_role if new_role in ("admin", "operator", "viewer") else user.get("role", "viewer"),
                 "edit_timezone": timezone_raw,
                 "is_self": is_self,
                 "error": error,
+                "config_mtime": submitted_mtime or config_mtime(admin_app.config_path),
             })
 
         try:

@@ -339,6 +339,47 @@ async def server_create(request: Request) -> Response:
         return _err(f"Failed to add server: {e}")
 
 
+def _edit_context(admin_app, server_name: str) -> dict | None:
+    """What servers_edit.html is rendered from, read from the file (None: no such server)."""
+    # Read current server config
+    try:
+        doc = load_config_document(admin_app.config_path)
+        zabbix = doc.get("zabbix", {})
+        srv = dict(zabbix.get(server_name, {}))
+    except Exception:
+        srv = {}
+
+    if not srv:
+        return None
+
+    # Both are on unless the file says otherwise (config._parse_zabbix_server),
+    # and the form has to show them the way the server reads them. Taken
+    # straight from the file, a section without the two keys came up with
+    # both boxes empty, and saving any other field then wrote
+    # read_only = false and verify_ssl = false: writes switched on and the
+    # certificate check switched off by a save that touched neither.
+    from zabbix_mcp.config import parse_bool
+    srv["read_only"] = parse_bool(srv.get("read_only"), True) is not False
+    srv["verify_ssl"] = parse_bool(srv.get("verify_ssl"), True) is not False
+
+    from zabbix_mcp.admin.config_writer import config_mtime
+    # Existing server names for the on-blur duplicate-check on
+    # the rename input. data-current-name on the input excludes
+    # the current value so the operator can save without rename.
+    try:
+        all_servers = list(load_config_document(admin_app.config_path).get("zabbix", {}).keys())
+    except Exception:
+        all_servers = []
+    return {
+        "active": "servers",
+        "edit_server_name": server_name,
+        "server": srv,
+        "config_mtime": config_mtime(admin_app.config_path),
+        "allow_user_token": _allow_user_token(_server_doc(admin_app.config_path)),
+        "existing_server_names": all_servers,
+    }
+
+
 async def server_edit(request: Request) -> Response:
     """Edit a Zabbix server in config.toml."""
     admin_app = request.app.state.admin_app
@@ -349,43 +390,10 @@ async def server_edit(request: Request) -> Response:
     server_name = request.path_params["server_name"]
 
     if request.method == "GET":
-        # Read current server config
-        try:
-            doc = load_config_document(admin_app.config_path)
-            zabbix = doc.get("zabbix", {})
-            srv = dict(zabbix.get(server_name, {}))
-        except Exception:
-            srv = {}
-
-        if not srv:
+        ctx = _edit_context(admin_app, server_name)
+        if ctx is None:
             return RedirectResponse("/servers", status_code=303)
-
-        # Both are on unless the file says otherwise (config._parse_zabbix_server),
-        # and the form has to show them the way the server reads them. Taken
-        # straight from the file, a section without the two keys came up with
-        # both boxes empty, and saving any other field then wrote
-        # read_only = false and verify_ssl = false: writes switched on and the
-        # certificate check switched off by a save that touched neither.
-        from zabbix_mcp.config import parse_bool
-        srv["read_only"] = parse_bool(srv.get("read_only"), True) is not False
-        srv["verify_ssl"] = parse_bool(srv.get("verify_ssl"), True) is not False
-
-        from zabbix_mcp.admin.config_writer import config_mtime
-        # Existing server names for the on-blur duplicate-check on
-        # the rename input. data-current-name on the input excludes
-        # the current value so the operator can save without rename.
-        try:
-            all_servers = list(load_config_document(admin_app.config_path).get("zabbix", {}).keys())
-        except Exception:
-            all_servers = []
-        return admin_app.render("servers_edit.html", request, {
-            "active": "servers",
-            "edit_server_name": server_name,
-            "server": srv,
-            "config_mtime": config_mtime(admin_app.config_path),
-            "allow_user_token": _allow_user_token(_server_doc(admin_app.config_path)),
-            "existing_server_names": all_servers,
-        })
+        return admin_app.render("servers_edit.html", request, ctx)
 
     # POST — save changes
     form = await request.form()
@@ -424,13 +432,45 @@ async def server_edit(request: Request) -> Response:
     frontend_password = str(form.get("frontend_password", "")).strip()
     timezone_name, timezone_err = _parse_timezone(form.get("timezone", ""))
 
+    # A refused value comes back as the same page with what was typed still in
+    # the form (the redirect reloaded the stored values). The three secrets
+    # are never written back into the page: they come back empty.
+    def _invalid(message: str) -> Response:
+        ctx = _edit_context(admin_app, server_name)
+        if ctx is None:
+            return admin_app.flash_redirect("/servers", message, "danger")
+        typed = dict(ctx["server"])
+        typed.update({
+            "url": str(form.get("url", "") or ""),
+            "legacy_auth": legacy_auth,
+            "username": str(form.get("username", "") or ""),
+            "read_only": read_only,
+            "verify_ssl": verify_ssl,
+            "user_token": user_token,
+            "timezone": str(form.get("timezone", "") or ""),
+            "frontend_username": str(form.get("frontend_username", "") or ""),
+        })
+        if "request_timeout" in form:
+            typed["request_timeout"] = str(form.get("request_timeout", "") or "")
+        dropped = [label for label, value in (("API token", api_token), ("password", password),
+                                              ("frontend password", frontend_password)) if value]
+        if dropped:
+            message += f" The {' and the '.join(dropped)} you typed {'was' if len(dropped) == 1 else 'were'} not kept: type {'it' if len(dropped) == 1 else 'them'} again."
+        ctx.update({
+            "stored_server": ctx["server"],
+            "server": typed,
+            "form_name": str(form.get("name", "") or ""),
+            # the baseline the form was opened with, so the next submit is
+            # still checked against it
+            "config_mtime": submitted_mtime or ctx["config_mtime"],
+            "flash_message": message,
+            "flash_type": "danger",
+        })
+        return admin_app.render("servers_edit.html", request, ctx)
+
     # Validate new name (allow keeping the same name as a no-op rename)
     if not new_name or not _SERVER_NAME_RE.match(new_name):
-        return admin_app.flash_redirect(
-            f"/servers/{server_name}/edit",
-            "Invalid server name. Must start with a letter and contain only letters, digits, dashes, and underscores.",
-            "danger",
-        )
+        return _invalid("Invalid server name. Must start with a letter and contain only letters, digits, dashes, and underscores.")
 
     try:
         doc = load_config_document(admin_app.config_path)
@@ -440,11 +480,7 @@ async def server_edit(request: Request) -> Response:
 
         renamed = new_name != server_name
         if renamed and new_name in zabbix:
-            return admin_app.flash_redirect(
-                f"/servers/{server_name}/edit",
-                f"A server named '{new_name}' already exists.",
-                "danger",
-            )
+            return _invalid(f"A server named '{new_name}' already exists.")
 
         # Auth method, with the same rules as on create and in
         # _parse_zabbix_server. "Keep current" semantics apply to the
@@ -454,21 +490,21 @@ async def server_edit(request: Request) -> Response:
         _back = f"/servers/{server_name}/edit"
         if legacy_auth:
             if api_token:
-                return admin_app.flash_redirect(_back, "Legacy auth is for Zabbix 5.0-5.2, which has no API tokens. Clear the API token, or untick Legacy auth.", "danger")
+                return _invalid("Legacy auth is for Zabbix 5.0-5.2, which has no API tokens. Clear the API token, or untick Legacy auth.")
             if not username:
-                return admin_app.flash_redirect(_back, "Legacy auth needs a username.", "danger")
+                return _invalid("Legacy auth needs a username.")
             if not password and not stored.get("password"):
-                return admin_app.flash_redirect(_back, "Legacy auth needs a password.", "danger")
+                return _invalid("Legacy auth needs a password.")
         else:
             if username or password:
-                return admin_app.flash_redirect(_back, "Username/password login is only for Zabbix 5.0-5.2 and must be enabled with the Legacy auth checkbox. On Zabbix 5.4+ use an API token.", "danger")
+                return _invalid("Username/password login is only for Zabbix 5.0-5.2 and must be enabled with the Legacy auth checkbox. On Zabbix 5.4+ use an API token.")
             if not api_token and not stored.get("api_token"):
-                return admin_app.flash_redirect(_back, "API token is required when Legacy auth is off.", "danger")
+                return _invalid("API token is required when Legacy auth is off.")
         if timezone_err:
-            return admin_app.flash_redirect(_back, timezone_err, "danger")
+            return _invalid(timezone_err)
         from zabbix_mcp.config import USER_TOKEN_MODES
         if user_token not in USER_TOKEN_MODES:
-            return admin_app.flash_redirect(_back, "Caller's Zabbix token must be Off, Allowed or Required.", "danger")
+            return _invalid("Caller's Zabbix token must be Off, Allowed or Required.")
         if user_token != "off" and not _allow_user_token(doc):
             # switched off for the whole installation: what the file already
             # says may be saved again (or lowered), nothing may be switched on
@@ -476,7 +512,7 @@ async def server_edit(request: Request) -> Response:
             if user_token != was:
                 return admin_app.flash_redirect(_back, "Not saved: the caller's own Zabbix token is switched off for this MCP server as a whole. An administrator switches it on in Settings - TLS & Network Security - Caller's Zabbix token; after that it can be set for this Zabbix server.", "danger")
         if user_token != "off" and legacy_auth:
-            return admin_app.flash_redirect(_back, "The caller's own Zabbix token cannot be combined with Legacy auth: Zabbix 5.0-5.2 has no API tokens a caller could send.", "danger")
+            return _invalid("The caller's own Zabbix token cannot be combined with Legacy auth: Zabbix 5.0-5.2 has no API tokens a caller could send.")
 
         # Apply field updates to the existing table first
         if url:

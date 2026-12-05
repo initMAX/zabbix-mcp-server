@@ -11,7 +11,7 @@
 <div class="page-header">
     <div>
         <h1 class="page-title">Audit Log</h1>
-        <p class="page-subtitle">Track all admin and API activity. Times are in the time zone of the server.</p>
+        <p class="page-subtitle">Track all admin and API activity. Times are {% if server_tz %}<strong id="audit-server-tz">{{ server_tz }}</strong>{% else %}in the time zone of the server{% endif %}.</p>
     </div>
     <div style="text-align:right;">
         {# The export takes the same filters and sort as the page; the

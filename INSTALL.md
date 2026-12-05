@@ -142,8 +142,14 @@ sudo ./deploy/install.sh [COMMAND] [OPTIONS]
 | `/etc/systemd/system/zabbix-mcp-initmax-recover.path`, `.service` | Start the server again when the `zabbix-mcp-server` package of Zabbix 8.0 is installed, upgraded or removed (its scripts stop the shared unit name) |
 | `/etc/zabbix-mcp/assets/` | Uploaded logos |
 | `/etc/zabbix-mcp/tls/` | TLS certificates and keys |
+| `/etc/zabbix-mcp/templates/` | Custom report templates |
+| `/etc/zabbix-mcp/state/` | Update-check cache (`version-cache.json`), created on first use |
 | `/etc/logrotate.d/zabbix-mcp` | Logrotate config (`/etc/logrotate.d/zabbix-mcp-server` before v1.42; moved by the next install or update, because that path belongs to the Zabbix 8.0 package of the same name) |
 | `/etc/sudoers.d/zabbix-mcp-server` | Sudoers rule for admin portal restart |
+
+### Data directory
+
+`assets/`, `tls/`, `templates/` and `state/` live in one data directory, decided at every start and logged (`Data directory: ...`). It is `/etc/zabbix-mcp` when `config.toml` lives there or that directory can be written, which is every install made by `deploy/install.sh` and the Docker image. Otherwise it is the directory of `config.toml` (the user-mode install, a server started by hand); once data is kept there it stays there. `ZABBIX_MCP_DATA_DIR=/absolute/path` in the environment overrides both; a value that is relative, is not a directory or cannot be written is ignored with a warning. Under the systemd unit of the installer the directory also has to be listed in `ReadWritePaths=` (the unit lists `/var/log/zabbix-mcp /etc/zabbix-mcp`; add it with `systemctl edit zabbix-mcp-server`), or the service cannot write to it. Paths already stored in `config.toml` (`template_file`, `report_logo`, `tls_cert_file`, `tls_key_file`) are not rewritten when the directory changes.
 
 ---
 

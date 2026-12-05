@@ -22,7 +22,7 @@
         {{ error }}
     </div>
     {% endif %}
-    <form method="post" action="{% if edit_mode %}/users/{{ edit_username }}{% else %}/users/create{% endif %}" autocomplete="off" class="form-autosave" id="form-user-{% if edit_mode %}edit-{{ edit_username }}{% else %}create{% endif %}">
+    <form method="post" action="{% if edit_mode %}/users/{{ edit_username }}{% else %}/users/create{% endif %}" autocomplete="off" class="form-autosave" id="form-user-{% if edit_mode %}edit-{{ edit_username }}{% else %}create{% endif %}"{% if error %} data-unsaved-guard data-dirty="1"{% endif %}>
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             {% if edit_mode %}<input type="hidden" name="_cfg_mtime" value="{{ config_mtime | default('') }}">{% endif %}
         <div class="form-group">

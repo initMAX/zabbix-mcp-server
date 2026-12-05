@@ -33,6 +33,7 @@ from zabbix_mcp.admin.config_writer import (
     save_config_document,
     TOMLKIT_AVAILABLE,
 )
+from zabbix_mcp import paths as _paths
 from zabbix_mcp.reporting.engine import TEMPLATE_DIR, _REPORT_TEMPLATES, REPORTING_AVAILABLE
 
 logger = logging.getLogger("zabbix_mcp.admin")
@@ -40,7 +41,20 @@ logger = logging.getLogger("zabbix_mcp.admin")
 # Cap on a single bulk-delete batch. See views.tokens for rationale.
 BULK_DELETE_MAX = 500
 
-CUSTOM_TEMPLATE_DIR = Path("/etc/zabbix-mcp/templates")
+# Decided at start (zabbix_mcp.paths.configure); read at call time.
+CUSTOM_TEMPLATE_DIR = _paths.templates_dir()
+
+
+def _inside_readable_root(resolved: Path) -> bool:
+    """True when *resolved* (an already resolved path) lies in a directory a
+    template may be read from: the custom template directory in force, the
+    built-in one, and /etc/zabbix-mcp/templates when the data directory is
+    elsewhere and that one exists (entries stored before the move)."""
+    roots = [CUSTOM_TEMPLATE_DIR.resolve(), TEMPLATE_DIR.resolve()]
+    legacy = _paths.legacy_templates_dir(CUSTOM_TEMPLATE_DIR)
+    if legacy is not None:
+        roots.append(legacy)
+    return any(resolved.is_relative_to(root) for root in roots)
 
 def _unsafe(html_content: str) -> list[str]:
     from zabbix_mcp.admin.template_markup import unsafe_markup
@@ -271,9 +285,24 @@ async def template_create(request: Request) -> Response:
 
     # Write HTML to file in writable location
     try:
-        CUSTOM_TEMPLATE_DIR.mkdir(parents=True, exist_ok=True)
+        _paths.ensure_dir(CUSTOM_TEMPLATE_DIR, _paths.SUBDIR_MODES["templates"])
         file_path = CUSTOM_TEMPLATE_DIR / filename
-        file_path.write_text(html_content, encoding="utf-8")
+        # exclusive: no entry of config.toml has this name (checked above), so
+        # a file that is already there is somebody else's and is not replaced
+        with open(file_path, "x", encoding="utf-8") as f:
+            f.write(html_content)
+    except FileExistsError:
+        logger.warning("Template create refused: %s already exists", file_path)
+        return admin_app.render("report_templates/edit.html", request, {
+            "active": "templates",
+            "create_mode": True,
+            "error": (f"Not created: a file {filename} already exists in {CUSTOM_TEMPLATE_DIR} and belongs to "
+                      "no template of this server. Choose another name, or remove that file first."),
+            "initial_content": html_content,
+            "initial_name": name,
+            "initial_description": description,
+            **_ai_template_ctx(admin_app.config),
+        })
     except Exception as e:
         logger.error("Failed to write template file: %s", e)
         return admin_app.render("report_templates/edit.html", request, {
@@ -298,6 +327,12 @@ async def template_create(request: Request) -> Response:
         write_audit("template_create", user=session.user, target_type="template", target_id=safe_name, ip=request.client.host if request.client else "")
     except Exception as e:
         logger.error("Failed to save template config: %s", e)
+        # the file made above belongs to no entry: left behind it would
+        # refuse the next attempt under this name
+        try:
+            file_path.unlink()
+        except OSError:
+            pass
         return admin_app.render("report_templates/edit.html", request, {
             "active": "templates",
             "create_mode": True,
@@ -330,9 +365,7 @@ async def template_edit(request: Request) -> Response:
 
     # SECURITY: validate path is within allowed directories (prevents path traversal via config)
     resolved = file_path.resolve()
-    _custom_dir = CUSTOM_TEMPLATE_DIR.resolve()
-    _tmpl_dir = TEMPLATE_DIR.resolve()
-    if not (resolved.is_relative_to(_custom_dir) or resolved.is_relative_to(_tmpl_dir)):
+    if not _inside_readable_root(resolved):
         logger.warning("Template path outside allowed directory: %s", resolved)
         return RedirectResponse("/templates", status_code=303)
 
@@ -369,10 +402,30 @@ async def template_edit(request: Request) -> Response:
         if validation_error:
             return _again(validation_error)
 
+        # A template kept in /etc/zabbix-mcp/templates while the data
+        # directory is elsewhere is read from there and never written: the
+        # edit is saved as a new file in the directory in force and the
+        # config entry is pointed at it.
+        moved_to: Path | None = None
+        legacy_root = _paths.legacy_templates_dir(CUSTOM_TEMPLATE_DIR)
+        if (legacy_root is not None and resolved.is_relative_to(legacy_root)
+                and not resolved.is_relative_to(CUSTOM_TEMPLATE_DIR.resolve())):
+            moved_to = CUSTOM_TEMPLATE_DIR / resolved.name
+            if moved_to.exists() or moved_to.is_symlink():
+                return _again(
+                    f"Not saved: this template is kept in {legacy_root}, which the portal does not write to, "
+                    f"and its copy cannot be made because {moved_to} already exists. "
+                    "Remove or rename that file, then save again.")
+
         # Update file
         try:
-            file_path.parent.mkdir(parents=True, exist_ok=True)
-            file_path.write_text(html_content, encoding="utf-8")
+            if moved_to is not None:
+                _paths.ensure_dir(CUSTOM_TEMPLATE_DIR, _paths.SUBDIR_MODES["templates"])
+                with open(moved_to, "x", encoding="utf-8") as f:
+                    f.write(html_content)
+            else:
+                file_path.parent.mkdir(parents=True, exist_ok=True)
+                file_path.write_text(html_content, encoding="utf-8")
         except Exception as e:
             logger.error("Failed to write template file: %s", e)
             # it was logged and the page came back as if saved
@@ -387,17 +440,34 @@ async def template_edit(request: Request) -> Response:
                     templates[template_id]["display_name"] = display_name
                 if description is not None:
                     templates[template_id]["description"] = description
+                if moved_to is not None:
+                    templates[template_id]["template_file"] = str(moved_to)
                 save_config_document(admin_app.config_path, doc)
+            elif moved_to is not None:
+                raise KeyError(f"[report_templates.{template_id}] is no longer in config.toml")
             logger.info("Report template '%s' updated by %s", template_id, session.user)
             from zabbix_mcp.admin.audit_writer import write_audit
             write_audit("template_edit", user=session.user, target_type="template", target_id=template_id, ip=request.client.host if request.client else "")
         except Exception as e:
             logger.error("Failed to update template config: %s", e)
+            if moved_to is not None:
+                # the entry still names the old file: the copy would be an
+                # orphan that refuses the next save
+                try:
+                    moved_to.unlink()
+                except OSError:
+                    pass
+                return _again(f"Not saved: config.toml could not be updated ({e.__class__.__name__}: {e}).")
             return admin_app.flash_redirect(
                 f"/templates/{template_id}",
                 f"The template text was saved, but its name and description were not: config.toml could not be updated ({e.__class__.__name__}: {e}).",
                 "warning")
 
+        if moved_to is not None:
+            return admin_app.flash_redirect(
+                f"/templates/{template_id}",
+                f"Template saved as {moved_to}: it was kept in {legacy_root}, which the portal does not write to. "
+                "config.toml now points at the new file; the old one is left as it was.", "success")
         return admin_app.flash_redirect(f"/templates/{template_id}", "Template saved.", "success")
 
     return admin_app.render("report_templates/edit.html", request, {
@@ -457,7 +527,7 @@ async def template_preview(request: Request) -> Response:
                 file_path = Path(tmpl_file) if tmpl_file.startswith("/") else TEMPLATE_DIR / tmpl_file
                 # SECURITY: validate path is within allowed directories
                 resolved = file_path.resolve()
-                if not (resolved.is_relative_to(CUSTOM_TEMPLATE_DIR.resolve()) or resolved.is_relative_to(TEMPLATE_DIR.resolve())):
+                if not _inside_readable_root(resolved):
                     logger.warning("Template preview path outside allowed directory: %s", resolved)
                 elif file_path.exists():
                     html_content = file_path.read_text(encoding="utf-8")

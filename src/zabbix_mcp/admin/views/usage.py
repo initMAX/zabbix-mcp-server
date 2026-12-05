@@ -115,8 +115,11 @@ def _context(admin_app, request: Request) -> dict[str, Any]:
     since, until, period, date_from, date_to = _period(request)
     caller = request.query_params.get("token") or None
     tool = request.query_params.get("tool") or None
+    from zabbix_mcp.admin.views.audit import server_tz_label
     ctx: dict[str, Any] = {
         "active": "usage", "available": stats is not None,
+        # _when() and the day boundaries are the local time of this process
+        "server_tz": server_tz_label(),
         "range_error": _range_error(request),
         "periods": [(k, v[0]) for k, v in PERIODS.items()],
         "filters": {"period": period, "from": date_from, "to": date_to, "token": caller or "", "tool": tool or ""},

@@ -218,9 +218,11 @@ compact_output = true
 #   "all"     reads as well: one row per call, the file grows fast
 #   "off"     none
 # A row says who called (MCP token or OAuth client), which tool, which
-# Zabbix server, under whose Zabbix identity, the outcome and the duration.
-# Never the arguments or the answer. Not written over stdio. Applied without
-# a restart.
+# Zabbix server, under whose Zabbix identity, the outcome and the duration;
+# also the first 8 characters of the MCP session id, the token's scopes, the
+# names of the arguments that were passed and the item count of a list
+# answer. Never an argument value or the answer. Not written over stdio.
+# Applied without a restart.
 # audit_tool_calls = "writes"
 
 # The switch above every [zabbix.<name>].user_token (since v1.46, see that
@@ -529,7 +531,9 @@ compact_output = true
 # In addition to the 4 built-in templates (availability, capacity_host,
 # capacity_network, backup), you can register your own HTML/Jinja2 templates.
 # Custom HTML files live in /etc/zabbix-mcp/templates/ (created by the
-# installer). The admin portal includes a visual editor that writes both the
+# installer); where /etc/zabbix-mcp is not the data directory (a user-mode
+# install: see "Data directory" in INSTALL.md) in templates/ next to this
+# file. The admin portal includes a visual editor that writes both the
 # file and the [report_templates.*] section automatically.
 #
 # This is currently a beta / first concept - feedback welcome at

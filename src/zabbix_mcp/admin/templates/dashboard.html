@@ -154,7 +154,7 @@
             </table>
         </div>
         <div class="text-sm text-muted" style="margin-top:8px;">
-            {% if _hp.interval > 0 %}Checked every {{ _hp.interval }}&nbsp;s, {{ _hp.timeout }}&nbsp;s timeout{% if _hp.last_run %}; last run {{ _hp.last_run }}{% endif %}. Times are in the time zone of the server.
+            {% if _hp.interval > 0 %}Checked every {{ _hp.interval }}&nbsp;s, {{ _hp.timeout }}&nbsp;s timeout{% if _hp.last_run %}; last run {{ _hp.last_run }}{% endif %}. Times are {% if server_tz %}<strong>{{ server_tz }}</strong>{% else %}in the time zone of the server{% endif %}.
             {% else %}The background check is off (Health Check Interval is 0 in Settings); a server is checked when somebody asks.{% endif %}
             The status (without the error text) is also on <code>/health</code> for a caller with an MCP token and on <code>/health/ready</code> (200, or 503 when no Zabbix server works).
             &ldquo;-&rdquo; in the last column: Zabbix did not tell (password login, a release before 5.4, or a token it could not single out).
@@ -261,7 +261,7 @@
 <div class="card" style="margin-top:1.5em;">
     <div class="card-header">
         <h2 class="card-title">Recent Activity</h2>
-        <span class="text-sm text-muted">Latest activity, in the time zone of the server</span>
+        <span class="text-sm text-muted">Latest activity, {% if server_tz %}<strong>{{ server_tz }}</strong>{% else %}in the time zone of the server{% endif %}</span>
     </div>
     <div class="card-body">
         <div class="table-container" style="border:none;">

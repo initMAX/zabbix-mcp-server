@@ -20,3 +20,9 @@ config.toml
 .github
 node_modules
 test-results
+# Data directories of a user-mode install (config.toml in the repository root):
+# custom report templates, logo, TLS files, update-check cache
+/templates/
+/assets/
+/tls/
+/state/

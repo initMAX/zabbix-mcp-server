@@ -196,7 +196,7 @@
 </div>
 
 <p class="text-sm text-muted" style="margin-top:12px;">
-    Counted per hour and kept for {{ retention_days }} days{% if persistent %} in <code class="wrap-anywhere">{{ directory }}</code>{% endif %}. Times are in the time zone of the server.
+    Counted per hour and kept for {{ retention_days }} days{% if persistent %} in <code class="wrap-anywhere">{{ directory }}</code>{% endif %}. Times are {% if server_tz %}<strong>{{ server_tz }}</strong>{% else %}in the time zone of the server{% endif %}.
     Only a token's name or id is stored, never its value, and never what a request asked or got.
     The same numbers as JSON: <code>/api/usage</code>.
 </p>

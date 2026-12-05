@@ -27,6 +27,7 @@ from pathlib import Path
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
+from zabbix_mcp import paths as _paths
 from zabbix_mcp.admin.audit_writer import write_audit
 from zabbix_mcp.admin.config_writer import (
     load_config_document,
@@ -36,8 +37,9 @@ from zabbix_mcp.admin.config_writer import (
 
 logger = logging.getLogger("zabbix_mcp.admin")
 
-ASSETS_DIR = Path("/etc/zabbix-mcp/assets")
-TLS_DIR = Path("/etc/zabbix-mcp/tls")
+# Decided at start (zabbix_mcp.paths.configure); read at call time.
+ASSETS_DIR = _paths.assets_dir()
+TLS_DIR = _paths.tls_dir()
 
 # Extension allow-lists
 LOGO_EXTENSIONS = {".png", ".jpg", ".jpeg", ".svg"}  # SVG: sanitized on upload (script tags stripped)
@@ -233,8 +235,21 @@ async def upload_logo(request: Request) -> Response:
     safe_name = _sanitize_filename(filename)
     dest = ASSETS_DIR / safe_name
 
+    # In /etc/zabbix-mcp/assets a logo replaces a file of its name, as always:
+    # the directory holds nothing else. Next to a config.toml kept elsewhere
+    # the directory may be somebody's: only the file config.toml names as the
+    # current logo is replaced.
+    if _logo_would_replace_a_foreign_file(dest, admin_app.config_path):
+        logger.warning("Logo upload: %s exists and is not the current logo; refused (%s)", dest, session.user)
+        write_audit("upload_rejected", user=session.user, target_type="logo",
+                     details={"filename": filename, "reason": "file_exists"}, ip=client_ip)
+        return admin_app.flash_redirect(
+            "/settings",
+            f"Logo not uploaded: a file {safe_name} already exists in {ASSETS_DIR} and is not the current logo. "
+            "Upload the logo under another file name.", "danger")
+
     try:
-        ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+        _paths.ensure_dir(ASSETS_DIR, _paths.SUBDIR_MODES["assets"])
         dest.write_bytes(content)
         logger.info("Logo saved: %s (%d bytes) by %s", dest, len(content), session.user)
     except OSError as e:
@@ -258,6 +273,19 @@ async def upload_logo(request: Request) -> Response:
                  details={"filename": safe_name, "path": str(dest), "size": len(content)}, ip=client_ip)
 
     return admin_app.flash_redirect("/settings", f"Logo uploaded: {safe_name}")
+
+
+def _logo_would_replace_a_foreign_file(dest: Path, config_path: str) -> bool:
+    try:
+        if not (dest.exists() or dest.is_symlink()):
+            return False
+        if ASSETS_DIR.resolve() == (_paths.DEFAULT_BASE_DIR / "assets").resolve():
+            return False
+        doc = load_config_document(config_path) if TOMLKIT_AVAILABLE else {}
+        current = str((doc.get("server") or {}).get("report_logo") or "")
+        return not current or Path(current).resolve() != dest.resolve()
+    except Exception:  # noqa: BLE001 - when in doubt the file is not replaced
+        return True
 
 
 async def upload_tls_cert(request: Request) -> Response:
@@ -302,7 +330,7 @@ async def upload_tls_cert(request: Request) -> Response:
     dest = TLS_DIR / "cert.pem"
 
     try:
-        TLS_DIR.mkdir(parents=True, exist_ok=True)
+        _paths.ensure_dir(TLS_DIR, _paths.SUBDIR_MODES["tls"])
         dest.write_bytes(content)
         logger.info("TLS cert saved: %s (%d bytes) by %s", dest, len(content), session.user)
     except OSError as e:
@@ -386,7 +414,7 @@ async def upload_tls_key(request: Request) -> Response:
     dest = TLS_DIR / "key.pem"
 
     try:
-        TLS_DIR.mkdir(parents=True, exist_ok=True)
+        _paths.ensure_dir(TLS_DIR, _paths.SUBDIR_MODES["tls"])
         # Write with restricted permissions — open with 0600 from the start
         fd = os.open(str(dest), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:

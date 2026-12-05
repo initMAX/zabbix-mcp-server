@@ -29,6 +29,44 @@ from pathlib import Path
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response, StreamingResponse
 
+
+def _utc_offset(seconds: int) -> str:
+    hours, minutes = divmod(abs(seconds) // 60, 60)
+    return f"UTC{'+' if seconds >= 0 else '-'}{hours:02d}:{minutes:02d}"
+
+
+def server_tz_label(now: float | None = None) -> str:
+    """Which clock the portal's own timestamps are written by, for the notes
+    next to them: "server time, UTC", "server time, UTC+05:30 (IST)" or, in a
+    zone with summer time, "server time, currently UTC+01:00 (CET)".
+
+    The audit log (time.strftime in audit_writer), the health, access and
+    reload times of the dashboard and the usage page (datetime.fromtimestamp)
+    are all the local time of this process: its TZ, not [server].timezone,
+    which is the zone of Zabbix data. Every row keeps the offset of its own
+    date, so where the offset changes over the year the label says that the
+    offset it names is today's. An abbreviation that is only an offset
+    ("+04") is left out.
+    """
+    import time
+    now = time.time() if now is None else now
+    local = time.localtime(now)
+    offset = int(local.tm_gmtoff or 0)
+    name = time.strftime("%Z", local)
+    try:
+        # winter and summer of this year: two offsets = a zone with summer time
+        seasons = {int(time.localtime(time.mktime((local.tm_year, month, 1, 12, 0, 0, 0, 0, -1))).tm_gmtoff or 0)
+                   for month in (1, 7)}
+    except (OverflowError, ValueError, OSError):
+        seasons = {offset}
+    changes = len(seasons | {offset}) > 1
+    if not changes and offset == 0 and name in ("UTC", "GMT", ""):
+        return "server time, UTC"
+    label = f"server time, {'currently ' if changes else ''}{_utc_offset(offset)}"
+    if name and name[0] not in "+-":
+        label += f" ({name})"
+    return label
+
 logger = logging.getLogger("zabbix_mcp.admin")
 
 from zabbix_mcp.admin import audit_writer
@@ -219,6 +257,7 @@ async def audit_view(request: Request) -> Response:
 
     ctx = {
         "active": "audit",
+        "server_tz": server_tz_label(),
         "entries": entries,
         "total_entries": total,
         "offset": offset,

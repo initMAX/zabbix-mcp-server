@@ -124,6 +124,8 @@ It detects Python 3.10+, creates a virtualenv inside the repo, copies `config.ex
 - **macOS** - LaunchAgent at `~/Library/LaunchAgents/com.initmax.zabbix-mcp-server.plist` (auto-restart via `KeepAlive`)
 - **Linux** - systemd `--user` unit at `~/.config/systemd/user/zabbix-mcp-server.service` with `loginctl enable-linger` so the service survives logout
 
+Custom report templates, the uploaded logo, uploaded TLS files and the update-check cache are kept next to `config.toml` here (`templates/`, `assets/`, `tls/`, `state/` in the repository root, all ignored by git), because `/etc/zabbix-mcp` cannot be written without root. See [Data directory](INSTALL.md#data-directory) for the rule.
+
 This is intended for local development. For production servers use the regular `sudo ./deploy/install.sh` above.
 
 ### Upgrade
@@ -440,7 +442,7 @@ curl -H "Authorization: Bearer $MCP_TOKEN" http://localhost:8080/health/ready
 {
   "status": "ready",
   "health": "degraded",
-  "version": "1.46",
+  "version": "1.46.1",
   "uptime_seconds": 86412,
   "checked_at": "2026-11-30T21:52:55Z",
   "check_interval": 60,
@@ -518,7 +520,7 @@ sudo journalctl -u zabbix-mcp-server -f
 - **Portal actions**: logins and failed logins, tokens, users, Zabbix servers, settings, report templates, uploads, restarts, configuration reloads.
 - **OAuth events**: logins, consent, revocations.
 - **Reports**: generated, mailed, refused.
-- **MCP tool calls** (since v1.46, action `tool_call`): who called (the MCP token or OAuth client), which tool, which Zabbix server, under whose Zabbix identity (the shared API token or [the caller's own](#calls-under-the-callers-own-zabbix-user-optional)), the outcome with the reason of a failure, the duration and the client address. **Never the arguments or the answer**; in the reason of a failure every argument value it quoted is replaced by `[argument]`.
+- **MCP tool calls** (since v1.46, action `tool_call`): who called (the MCP token or OAuth client), which tool, which Zabbix server, under whose Zabbix identity (the shared API token or [the caller's own](#calls-under-the-callers-own-zabbix-user-optional)), the outcome with the reason of a failure, the duration and the client address. Since v1.46.1 also the first 8 characters of the MCP session id (enough to tell the calls of one session apart, not the id itself), the scopes of the calling token, the names of the arguments that were passed and, when the answer is a list, how many items it has. **Never an argument value or the answer**; in the reason of a failure every argument value it quoted is replaced by `[argument]`.
 
 `[server].audit_tool_calls` (Settings - MCP Server - "Tool Calls in the Audit Log") chooses which calls: `"writes"` (default) every call of a tool that changes something, `"all"` reads as well (one row per call, so the file grows fast on a busy server), `"off"` none. Applied without a restart. Request counts per token and tool are on the Usage page whatever this is set to.
 
@@ -1148,7 +1150,7 @@ The tool returns the PDF as a base64-encoded data URI. Most clients (Claude Desk
 
    <p align="center"><img src=".readme/ai-settings-v123.png" alt="AI Template Generation settings section with provider + key + timeout" width="900"></p>
 
-3. **Hand-written HTML** in `/etc/zabbix-mcp/templates/` registered in `config.toml`:
+3. **Hand-written HTML** in the template directory (`/etc/zabbix-mcp/templates/`) registered in `config.toml`:
 
 ```toml
 [report_templates.my_custom]
@@ -1157,7 +1159,7 @@ description   = "Short description"
 template_file = "/etc/zabbix-mcp/templates/my_custom.html"
 ```
 
-All three paths write to the same `/etc/zabbix-mcp/templates/` directory and are validated against the same `SandboxedEnvironment` before save in v1.23+, so a broken template never reaches disk. See [`docs/REPORTING.md`](docs/REPORTING.md) for the full authoring guide: available Jinja2 context variables per report type, base CSS classes provided by `base.html`, and a worked example.
+All three paths write to the same template directory - `/etc/zabbix-mcp/templates/`, or `templates/` next to `config.toml` where the [data directory](INSTALL.md#data-directory) is not `/etc/zabbix-mcp` - and are validated against the same `SandboxedEnvironment` before save in v1.23+, so a broken template never reaches disk. See [`docs/REPORTING.md`](docs/REPORTING.md) for the full authoring guide: available Jinja2 context variables per report type, base CSS classes provided by `base.html`, and a worked example.
 
 ## Token Budget
 
@@ -1439,7 +1441,7 @@ Disable in offline / air-gapped environments by setting:
 update_check_enabled = false
 ```
 
-This is the only outbound HTTPS request the admin portal makes. It goes to `https://api.github.com/repos/initMAX/zabbix-mcp-server/releases/latest` and reads only the latest stable tag (pre-releases and drafts are skipped). Failed checks (offline, rate limited, DNS) are silent and reuse the last successful answer cached at `/etc/zabbix-mcp/state/version-cache.json`.
+This is the only outbound HTTPS request the admin portal makes. It goes to `https://api.github.com/repos/initMAX/zabbix-mcp-server/releases/latest` and reads only the latest stable tag (pre-releases and drafts are skipped). Failed checks (offline, rate limited, DNS) are silent and reuse the last successful answer cached at `state/version-cache.json` in the [data directory](INSTALL.md#data-directory) (`/etc/zabbix-mcp/state/version-cache.json` on a system install).
 
 The same toggle is also exposed in the admin portal at `Settings -> Admin Portal -> Check for updates`.
 

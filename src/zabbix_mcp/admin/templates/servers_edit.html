@@ -17,12 +17,12 @@
 </div>
 
 <div class="card" style="max-width:640px;">
-    <form method="post" action="/servers/{{ edit_server_name | urlencode }}/edit" id="edit-server-form" data-unsaved-guard>
+    <form method="post" action="/servers/{{ edit_server_name | urlencode }}/edit" id="edit-server-form" data-unsaved-guard{% if stored_server is defined %} data-dirty="1"{% endif %}>
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="_cfg_mtime" value="{{ config_mtime | default('') }}">
         <div class="form-group">
             <label class="form-label" for="srv-name">Server name <span class="tooltip-icon" tabindex="0" data-tooltip="Identifier used as the `server` argument in MCP tool calls. Letters, digits, dashes, underscores. Must start with a letter. Rename rewrites token allowed_servers references automatically.">&#x1F6C8;</span></label>
-            <input type="text" name="name" id="srv-name" class="form-input" value="{{ edit_server_name }}" pattern="[a-zA-Z][a-zA-Z0-9_\-]*" required autocomplete="off" autocapitalize="none" spellcheck="false"
+            <input type="text" name="name" id="srv-name" class="form-input" value="{{ form_name | default(edit_server_name) }}" pattern="[a-zA-Z][a-zA-Z0-9_\-]*" required autocomplete="off" autocapitalize="none" spellcheck="false"
                    data-existing-names='{{ existing_server_names | default([]) | tojson }}'
                    data-current-name="{{ edit_server_name }}">
             <small class="text-muted">Letters, digits, dashes, underscores. Must start with a letter. Renaming also updates token <code>allowed_servers</code> references.</small>
@@ -252,10 +252,13 @@ function _csrfHeader() {
 
 // What the server was loaded with: the saved-connection test is only
 // honest while the form still describes that connection.
+{# stored_server: the saved entry, when the form came back from a refused
+   save holding what was typed (then `server` is the typed state) #}
+{% set _saved = stored_server | default(server) %}
 var _srvLoaded = {
-    url: {{ (server.url | default('')) | tojson }},
-    ssl: {{ 'true' if server.verify_ssl else 'false' }},
-    legacy: {{ 'true' if server.legacy_auth else 'false' }}
+    url: {{ (_saved.url | default('')) | tojson }},
+    ssl: {{ 'true' if _saved.verify_ssl else 'false' }},
+    legacy: {{ 'true' if _saved.legacy_auth else 'false' }}
 };
 
 function testEditServer() {
@@ -272,7 +275,7 @@ function testEditServer() {
 
     var csrf = _csrfHeader();
     var unchanged = url.trim() === _srvLoaded.url && ssl === _srvLoaded.ssl && legacyOn === _srvLoaded.legacy;
-    var nothingTyped = !token && !password && (!legacyOn || username === {{ (server.username | default('')) | tojson }});
+    var nothingTyped = !token && !password && (!legacyOn || username === {{ (_saved.username | default('')) | tojson }});
 
     // The saved credentials never leave the server, so a changed URL,
     // Verify SSL or Legacy auth can only be tested with credentials typed

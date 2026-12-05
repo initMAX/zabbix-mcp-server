@@ -34,10 +34,13 @@ import logging
 import shutil
 from pathlib import Path
 
+from zabbix_mcp import paths as _paths
+
 logger = logging.getLogger(__name__)
 
 LEGACY_TEMPLATE_DIR = Path("/var/log/zabbix-mcp/templates")
-CURRENT_TEMPLATE_DIR = Path("/etc/zabbix-mcp/templates")
+# Decided at start (zabbix_mcp.paths.configure); read at call time.
+CURRENT_TEMPLATE_DIR = _paths.templates_dir()
 
 
 def migrate_custom_templates(config_path: Path | str | None = None) -> None:
@@ -55,17 +58,6 @@ def migrate_custom_templates(config_path: Path | str | None = None) -> None:
 
 
 def _migrate(config_path: Path | str | None) -> None:
-    # Ensure the current directory exists. For containers this covers the
-    # case where the volume is fresh; for bare-metal installs the installer
-    # has already created it.
-    try:
-        CURRENT_TEMPLATE_DIR.mkdir(parents=True, exist_ok=True)
-    except PermissionError:
-        # Read-only FS or service user lacks write permission. The admin
-        # will see a clear error the first time they try to save a template
-        # via the portal - nothing useful we can do here.
-        return
-
     if not LEGACY_TEMPLATE_DIR.is_dir():
         return
 
@@ -76,6 +68,18 @@ def _migrate(config_path: Path | str | None) -> None:
             LEGACY_TEMPLATE_DIR.rmdir()
         except OSError:
             pass
+        return
+
+    # The current directory is made only when there is something to move
+    # into it (the portal creates it on the first template it saves): next
+    # to a config.toml in a user's directory it would otherwise appear at
+    # every start, over stdio as well.
+    try:
+        _paths.ensure_dir(CURRENT_TEMPLATE_DIR, _paths.SUBDIR_MODES["templates"])
+    except PermissionError:
+        # Read-only FS or service user lacks write permission. The admin
+        # will see a clear error the first time they try to save a template
+        # via the portal - nothing useful we can do here.
         return
 
     moved: list[str] = []

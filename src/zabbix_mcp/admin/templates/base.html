@@ -512,7 +512,9 @@
         window.zmcpLeaving = function() { leaving = true; };
         window.addEventListener("beforeunload", function(e) {
             if (!initial || leaving) return;
-            var lost = forms.some(function(form, i) { return state(form) !== initial[i]; });
+            // data-dirty: the page came back from a refused save holding what was
+            // typed, so the form differs from what is stored from the start
+            var lost = forms.some(function(form, i) { return form.hasAttribute("data-dirty") || state(form) !== initial[i]; });
             if (lost) { e.preventDefault(); e.returnValue = ""; }
         });
     });

@@ -36,7 +36,7 @@ LLM call -> report_generate tool
               |
               v
        Jinja2 template (HTML)              <- /src/zabbix_mcp/reporting/templates/
-              |                                or /etc/zabbix-mcp/templates/ (custom)
+              |                                or /etc/zabbix-mcp/templates/ (custom; templates/ of the data directory)
               v
        WeasyPrint -> PDF bytes
               |
@@ -136,14 +136,14 @@ The recommended flow:
 2. Click **Create new** (or **Duplicate** on a built-in to start from a working template).
 3. Edit in the GrapesJS visual editor (drag & drop blocks: Header, Title, Info Table, Host Table, SLA Gauge, Graph) or switch to the **HTML** tab for direct Jinja2.
 4. Use **Preview** for a server-side render with sample data and the initMAX logo as a fallback.
-5. Save - the portal writes the HTML to `/etc/zabbix-mcp/templates/<name>.html` and adds a `[report_templates.<name>]` section to `config.toml`.
+5. Save - the portal writes the HTML to `/etc/zabbix-mcp/templates/<name>.html` and adds a `[report_templates.<name>]` section to `config.toml`. Where `/etc/zabbix-mcp` is not the data directory (a user-mode install, `ZABBIX_MCP_DATA_DIR`: see [Data directory](../INSTALL.md#data-directory)) the file goes to `templates/` of that directory instead, and the same holds for every `/etc/zabbix-mcp/templates/` path on this page. A name whose file already exists there without belonging to a template is refused.
 6. The template is in use as soon as it is saved (since v1.45; before, the server had to be restarted). `report_generate` lists it in the description of its `template` parameter.
 
 ### Authoring by hand
 
 If you prefer to work outside the portal:
 
-1. Create the HTML file in `/etc/zabbix-mcp/templates/`:
+1. Create the HTML file in `/etc/zabbix-mcp/templates/` (the template directory of the [data directory](../INSTALL.md#data-directory)):
 
    ```bash
    sudo install -m 640 -o zabbix-mcp -g zabbix-mcp my_template.html /etc/zabbix-mcp/templates/

@@ -25,6 +25,7 @@ import math
 from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 
+from zabbix_mcp import paths as _paths
 from zabbix_mcp.timezones import zone_name
 
 logger = logging.getLogger("zabbix_mcp.reporting")
@@ -54,7 +55,9 @@ TEMPLATE_DIR = Path(__file__).parent / "templates"
 # Custom templates added via the admin portal live here. `load_custom_templates`
 # validates that every configured `template_file` path resolves inside this
 # directory to prevent directory-traversal attacks.
-CUSTOM_TEMPLATE_DIR = Path("/etc/zabbix-mcp/templates")
+# The directory is decided at start (zabbix_mcp.paths.configure): the name is
+# read at call time, never captured.
+CUSTOM_TEMPLATE_DIR = _paths.templates_dir()
 
 _ALLOWED_LOGO_EXTENSIONS = {".png", ".jpg", ".jpeg", ".svg"}
 
@@ -189,8 +192,15 @@ class ReportEngine:
         # A custom template is loaded as "custom/<file>": by its bare name a
         # custom availability.html (or base.html) was found in TEMPLATE_DIR
         # first, so the built-in one rendered instead.
+        prefixed = {"custom": jinja2.FileSystemLoader(str(CUSTOM_TEMPLATE_DIR))}
+        # /etc/zabbix-mcp/templates when the data directory is elsewhere and
+        # that one exists: a template_file stored before the move is still
+        # read from there (load_custom_templates), under its own prefix
+        legacy_root = _paths.legacy_templates_dir(CUSTOM_TEMPLATE_DIR)
+        if legacy_root is not None:
+            prefixed["legacy"] = jinja2.FileSystemLoader(str(legacy_root))
         loader = jinja2.ChoiceLoader([
-            jinja2.PrefixLoader({"custom": jinja2.FileSystemLoader(str(CUSTOM_TEMPLATE_DIR))}),
+            jinja2.PrefixLoader(prefixed),
             jinja2.FileSystemLoader([
                 str(TEMPLATE_DIR),
                 str(CUSTOM_TEMPLATE_DIR),
@@ -255,6 +265,26 @@ class ReportEngine:
         self._templates.update({k: v for k, v in _REPORT_TEMPLATES.items() if k not in self._templates})
         self.load_custom_templates(custom_templates)
 
+    @staticmethod
+    def _legacy_template(raw: Path) -> Path | None:
+        """The file of an absolute ``template_file`` that points into
+        /etc/zabbix-mcp/templates while the data directory is elsewhere: the
+        path means the file it names (the one the portal shows and previews),
+        also when the directory in force holds a file of the same name.
+        Only a regular file directly inside that directory, no symlink."""
+        legacy_root = _paths.legacy_templates_dir(CUSTOM_TEMPLATE_DIR)
+        if legacy_root is None:
+            return None
+        try:
+            if raw.parent.resolve() != legacy_root:
+                return None
+            target = legacy_root / raw.name
+            if target.is_symlink() or not target.is_file() or target.resolve().parent != legacy_root:
+                return None
+        except (OSError, RuntimeError):
+            return None
+        return target
+
     def load_custom_templates(self, custom_templates: dict) -> None:
         """Register custom templates from config [report_templates.*].
 
@@ -285,6 +315,12 @@ class ReportEngine:
                 # admin portal uploaded the file; rewrite to just the
                 # basename and verify it lives under allowed_root.
                 candidate = allowed_root / raw.name
+                legacy = self._legacy_template(raw)
+                if legacy is not None:
+                    self._templates[key] = f"legacy/{legacy.name}"
+                    if key not in self.custom_templates:
+                        self.custom_templates.append(key)
+                    continue
             else:
                 candidate = (allowed_root / raw).resolve()
 

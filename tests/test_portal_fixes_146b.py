@@ -251,9 +251,10 @@ class TestATokenForNoServer(_Case):
         self._with_token('["a"]')
         before = self.path.read_text()
         r = self.client().post("/tokens/fresh", data={"name": "Fresh", "scopes": "monitoring", "allowed_servers": ""})
-        self.assertEqual((r.status_code, r.headers["location"]), (303, "/tokens/fresh"))
-        self.assertIn("Pick at least one Zabbix server, or choose All servers", self.flash(r))
-        self.assertEqual(r.cookies.get("_flash_type"), "danger")
+        # since 1.46.1 the page itself comes back, with the error and what was typed
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('class="toast toast-danger"', r.text)
+        self.assertIn("Pick at least one Zabbix server, or choose All servers", r.text)
         self.assertEqual(self.path.read_text(), before)
 
     def test_edit_keeps_a_star_that_is_sent_and_narrows_when_asked(self):
@@ -546,10 +547,12 @@ class TestSettingsRefuseNonsense(_Case):
     def _refused(self, section: str, data: dict, *words: str):
         before = self.path.read_text()
         r = self.client().post(f"/settings/{section}", data=data)
-        self.assertEqual((r.status_code, r.headers["location"]), (303, "/settings"))
-        self.assertEqual(r.cookies.get("_flash_type"), "danger", self.flash(r))
+        # since 1.46.1 the page itself comes back, with the error and what was typed
+        self.assertEqual(r.status_code, 200, self.flash(r))
+        import html as _html
+        toast = _html.unescape(r.text.split('class="toast toast-danger"', 1)[1].split("</div>", 1)[0])
         for word in words:
-            self.assertIn(word, self.flash(r))
+            self.assertIn(word, toast)
         self.assertEqual(self.path.read_text(), before)
 
     def test_a_log_file_in_a_directory_that_is_not_there(self):

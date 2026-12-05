@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import logging
+import re
 
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
@@ -205,6 +206,16 @@ def _validate_and_dedupe_ips(ip_lines: list[str]) -> tuple[list[str], str | None
 
 
 
+_SCOPE_NAME_RE = re.compile(r"^(?:\*|[a-z][a-z0-9_]{0,63})$")
+
+
+def _not_scope_names(scopes) -> list[str]:
+    """Entries that cannot be a scope: a scope is ``*``, a tool group or a tool
+    prefix, all lower-case words. Anything else was stored as typed (an admin
+    is not held to a list), so a pasted sentence became a "scope"."""
+    return [str(s)[:40] for s in (scopes or []) if not _SCOPE_NAME_RE.match(str(s))]
+
+
 def _beyond_role(role: str, scopes) -> list[str]:
     """The scopes of a token that *role* may not hand out (empty when all are within it).
 
@@ -343,6 +354,8 @@ async def token_create(request: Request) -> Response:
         scopes = form.getlist("scopes")
     if not scopes:
         scopes = ["*"]
+    if _not_scope_names(scopes):
+        return _err("Scopes: only tool group and tool names are accepted (lower-case words, or * for all).")
     beyond = _beyond_role(session.role, scopes)
     if beyond:
         return _err(f"Your role ({session.role}) cannot give a token these scopes: {', '.join(beyond)}. "
@@ -522,15 +535,16 @@ async def token_detail(request: Request) -> Response:
                 "danger",
             )
 
+        # A refused value comes back as the same page with everything that was
+        # typed still in the form (the redirect reloaded the stored values).
+        def _invalid(message: str) -> Response:
+            return _render_detail(admin_app, request, session, token, form=form, error=message)
+
         updates = {}
         name = str(form.get("name", "")).strip()
         if name:
             if len(name) > 100:
-                return admin_app.flash_redirect(
-                    f"/tokens/{token_id}",
-                    f"Token name must be 100 characters or fewer (you entered {len(name)}).",
-                    "danger",
-                )
+                return _invalid(f"Token name must be 100 characters or fewer (you entered {len(name)}).")
             # Display-name uniqueness across tokens - without this two
             # tokens can end up with the same visible name (different
             # ids, same label), which renders ambiguously in the list.
@@ -538,11 +552,7 @@ async def token_detail(request: Request) -> Response:
             # token's name silently dropped the change with no error.
             for t in admin_app.token_store.list_tokens():
                 if t.id != token_id and t.name == name:
-                    return admin_app.flash_redirect(
-                        f"/tokens/{token_id}",
-                        f"Another token already uses the name '{name}'. Pick a different one.",
-                        "danger",
-                    )
+                    return _invalid(f"Another token already uses the name '{name}'. Pick a different one.")
             updates["name"] = name
 
         scopes_raw = str(form.get("scopes", "")).strip()
@@ -550,14 +560,12 @@ async def token_detail(request: Request) -> Response:
             scopes = [s.strip() for s in scopes_raw.split(",") if s.strip()]
         else:
             scopes = form.getlist("scopes")
+        if scopes and _not_scope_names(scopes):
+            return _invalid("Scopes: only tool group and tool names are accepted (lower-case words, or * for all).")
         if scopes:
             beyond = _beyond_role(session.role, scopes)
             if beyond:
-                return admin_app.flash_redirect(
-                    f"/tokens/{token_id}",
-                    f"Your role ({session.role}) cannot give a token these scopes: {', '.join(beyond)}.",
-                    "danger",
-                )
+                return _invalid(f"Your role ({session.role}) cannot give a token these scopes: {', '.join(beyond)}.")
             updates["scopes"] = list(scopes)
 
         read_only = "read_only" in form
@@ -579,7 +587,7 @@ async def token_detail(request: Request) -> Response:
             ips = [ip.strip() for ip in allowed_ips_raw.split("\n") if ip.strip()]
             ips, ip_err = _validate_and_dedupe_ips(ips)
             if ip_err:
-                return admin_app.flash_redirect(f"/tokens/{token_id}", ip_err, "danger")
+                return _invalid(ip_err)
             updates["allowed_ips"] = ips
         else:
             updates["allowed_ips"] = []
@@ -598,19 +606,11 @@ async def token_detail(request: Request) -> Response:
                 except ValueError:
                     continue
             if parsed_dt is None:
-                return admin_app.flash_redirect(
-                    f"/tokens/{token_id}",
-                    f"Expiry date '{expires_at}' is not a recognized format. Use YYYY-MM-DD or YYYY-MM-DD HH:MM:SS.",
-                    "danger",
-                )
+                return _invalid(f"Expiry date '{expires_at}' is not a recognized format. Use YYYY-MM-DD or YYYY-MM-DD HH:MM:SS.")
             from datetime import timezone as _tz
             from zabbix_mcp.token_store import parse_expiry as _parse_expiry
             if _parse_expiry(expires_at) <= datetime.now(_tz.utc):
-                return admin_app.flash_redirect(
-                    f"/tokens/{token_id}",
-                    f"Expiry date '{expires_at}' is in the past. Pick a future date or leave the field empty for no expiry.",
-                    "danger",
-                )
+                return _invalid(f"Expiry date '{expires_at}' is in the past. Pick a future date or leave the field empty for no expiry.")
             updates["expires_at"] = expires_at
 
         # An empty selection is refused (it was stored as ["*"], every server).
@@ -619,17 +619,13 @@ async def token_detail(request: Request) -> Response:
             servers_raw = str(form.get("allowed_servers", "") or "").strip()
             servers_list = [s.strip() for s in servers_raw.split(",") if s.strip()]
             if not servers_list:
-                return admin_app.flash_redirect(f"/tokens/{token_id}", _NO_SERVER_PICKED, "danger")
+                return _invalid(_NO_SERVER_PICKED)
             known_servers = set(admin_app.client_manager.server_names)
             for sname in servers_list:
                 if sname == "*":
                     continue
                 if sname not in known_servers:
-                    return admin_app.flash_redirect(
-                        f"/tokens/{token_id}",
-                        f"Allowed server '{sname}' is not a configured Zabbix server. Known: {', '.join(sorted(known_servers)) or '(none)'}.",
-                        "danger",
-                    )
+                    return _invalid(f"Allowed server '{sname}' is not a configured Zabbix server. Known: {', '.join(sorted(known_servers)) or '(none)'}.")
             updates["allowed_servers"] = servers_list
 
         # Per-client time zone (issue #75). Text field: a value is
@@ -637,7 +633,7 @@ async def token_detail(request: Request) -> Response:
         # the file never carries `timezone = ""`.
         timezone_name, timezone_err = _parse_timezone(form.get("timezone", ""))
         if timezone_err:
-            return admin_app.flash_redirect(f"/tokens/{token_id}", timezone_err, "danger")
+            return _invalid(timezone_err)
         removals: list[str] = []
         if not expires_at and str(form.get("no_expiry", "")) == "1":
             # "Never expires" ticked: the date input is disabled then and
@@ -685,13 +681,48 @@ async def token_detail(request: Request) -> Response:
             logger.error("Failed to update token: %s", e)
             return admin_app.flash_redirect(f"/tokens/{token_id}", f"Failed to save: {e}", "danger")
 
+    return _render_detail(admin_app, request, session, token)
+
+
+def _render_detail(admin_app, request: Request, session, token, form=None, error: str | None = None) -> Response:
+    """The token page. With *form* (a refused save) the fields hold what was
+    submitted, the error is the page's flash and ``_cfg_mtime`` stays the one
+    the form was opened with, so a second submit is checked against the same
+    baseline."""
     from zabbix_mcp.admin.config_writer import config_mtime
+    token_id = token.id
     ctx = {
         "active": "tokens",
         "token": token,
         "token_id": token_id,
         "config_mtime": config_mtime(admin_app.config_path),
     }
+    if form is not None:
+        from dataclasses import replace
+        typed_ips = str(form.get("ip_allowlist", "") or "")
+        scopes_typed = str(form.get("scopes", "") or "").strip()
+        typed = replace(
+            token,
+            name=str(form.get("name", "") or ""),
+            scopes=([s.strip() for s in scopes_typed.split(",") if s.strip()] if scopes_typed
+                    else [str(s) for s in form.getlist("scopes") if str(s)] or list(token.scopes)),
+            read_only="read_only" in form,
+            allow_raw_json="allow_raw_json" in form,
+            allowed_ips=[typed_ips] if typed_ips.strip() else None,
+            expires_at=str(form.get("expires_at", "") or "") or None,
+            timezone=str(form.get("timezone", "") or "") or None,
+        )
+        if "_report_fields" in form:
+            typed.allow_report = "allow_report" in form
+            typed.allow_report_email = "allow_report_email" in form
+        if "allowed_servers" in form:
+            # an empty selection stays empty: that is what was refused
+            typed.allowed_servers = [s.strip() for s in str(form.get("allowed_servers", "") or "").split(",") if s.strip()]
+            ctx["form_no_servers"] = not typed.allowed_servers
+        ctx["form_token"] = typed
+        ctx["config_mtime"] = str(form.get("_cfg_mtime", "") or "") or ctx["config_mtime"]
+        ctx["flash_message"] = error
+        ctx["flash_type"] = "danger"
     ctx.update(_get_global_context(admin_app))
     # what this token did in the last 30 days (zabbix_mcp.usage), for the card on the page
     try:

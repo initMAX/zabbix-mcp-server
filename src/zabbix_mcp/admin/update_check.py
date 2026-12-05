@@ -23,7 +23,10 @@ The check fires:
      confirm they are on the latest version.
 
 The result is cached in memory and persisted to
-``/etc/zabbix-mcp/state/version-cache.json`` so a restart does not
+``state/version-cache.json`` of the data directory
+(``zabbix_mcp.paths``: ``/etc/zabbix-mcp`` when the configuration lives
+there or it is writable, otherwise the directory of config.toml;
+``ZABBIX_MCP_DATA_DIR`` overrides) so a restart does not
 lose the last known answer (survives the case where GitHub is
 briefly unreachable). Idle deployments with no admin sessions and
 no manual checks make zero outbound calls.
@@ -47,16 +50,20 @@ from urllib.error import HTTPError, URLError
 
 from zabbix_mcp import __version__ as CURRENT_VERSION
 
+from zabbix_mcp import paths as _paths
+
 logger = logging.getLogger("zabbix_mcp.admin.update_check")
 
 # GitHub releases endpoint - public, no auth, 60 req/h per IP. We hit
 # it at most once an hour so the rate limit is not a concern.
 RELEASES_URL = "https://api.github.com/repos/initMAX/zabbix-mcp-server/releases/latest"
-# Cache lives next to the audit log + config dir which is always
-# writable by the service user (chown'd by the installer / Docker
-# entrypoint). /var/lib/zabbix-mcp does not exist in the container
-# image, so we keep persistent state under /etc/zabbix-mcp/state/.
-CACHE_PATH = Path("/etc/zabbix-mcp/state/version-cache.json")
+# The cache lives in state/ of the data directory, decided at start
+# (zabbix_mcp.paths.configure) and read at call time: /etc/zabbix-mcp when
+# the configuration lives there or it is writable (chown'd to the service
+# user by the installer / Docker entrypoint; /var/lib/zabbix-mcp does not
+# exist in the container image), otherwise the directory of config.toml;
+# ZABBIX_MCP_DATA_DIR overrides.
+CACHE_PATH = _paths.state_dir() / "version-cache.json"
 # Minimum gap between two GitHub polls fired by the login-success or
 # boot path. The check runs lazily from successful admin logins so the
 # throttle only needs to absorb burst scenarios (browser reload loop,
@@ -250,7 +257,7 @@ class UpdateChecker:
 
     def _save_cache(self) -> None:
         try:
-            CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            _paths.ensure_dir(CACHE_PATH.parent, _paths.SUBDIR_MODES["state"])
             CACHE_PATH.write_text(
                 json.dumps({
                     "latest": self.latest_version,
