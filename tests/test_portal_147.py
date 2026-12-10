@@ -536,6 +536,46 @@ class TestSettingsThatWereInTheFileOnly(_PortalCase):
         self.assertIn("takes effect when the server restarts", page)
         self.assertNotIn('action="/oauth-clients/disable"', page)
         self.assertIn("already switched off", self.flash(self.client().post("/oauth-clients/disable", data={})))
+        # ... and the switch-off can be taken back before it
+        self.assertIn('action="/oauth-clients/keep-on"', page)
+        self.assertNotIn("/oauth-clients/keep-on", self.client("oper", "operator").get("/oauth-clients").text)
+        self.assertIn("Only the admin role",
+                      self.flash(self.client("oper", "operator").post("/oauth-clients/keep-on", data={})))
+        self.assertIs(self.doc()["oauth"]["enabled"], False)
+        response = self.client().post("/oauth-clients/keep-on", data={})
+        self.assertIn("stays switched on", self.flash(response))
+        self.assertIs(self.doc()["oauth"]["enabled"], True)
+        self.assertIn('"oauth.keep_on"', self.audit.read_text())
+        page = self.client().get("/oauth-clients").text
+        self.assertNotIn("/oauth-clients/keep-on", page)
+        self.assertIn('action="/oauth-clients/disable"', page)
+        self.assertIn("already switched on", self.flash(self.client().post("/oauth-clients/keep-on", data={})))
+
+    def test_oauth_is_not_switched_off_while_it_is_the_only_authentication(self):
+        self.oauth_on()
+        text = self.path.read_text()
+        start = text.index("[tokens.ci]")
+        end = text.index("\n[", start + 1)
+        self.path.write_text(text[:start] + text[end + 1:])
+        self.assertNotIn("tokens", self.doc())
+        response = self.client().post("/oauth-clients/disable", data={})
+        self.assertIn("only authentication", self.flash(response))
+        self.assertIs(self.doc()["oauth"]["enabled"], True)
+        self.assertNotIn('"oauth.disable"', self.audit.read_text() if self.audit.exists() else "")
+        # a legacy [server].auth_token is authentication too
+        self.path.write_text(self.path.read_text().replace("[server]", '[server]\nauth_token = "s3cret-s3cret-s3cret"', 1))
+        response = self.client().post("/oauth-clients/disable", data={})
+        self.assertIn("stop when the server restarts", self.flash(response))
+        self.assertIs(self.doc()["oauth"]["enabled"], False)
+
+    def test_a_quoted_false_does_not_disable_a_user(self):
+        from zabbix_mcp.admin.views.users import _enabled_admins
+        for written, disabled in (("false", False), ("no", False), ("0", False), (False, False), (None, False),
+                                  ("true", True), (True, True), ("yes", True), ("maybe", True)):
+            with self.subTest(written=written):
+                user = {"role": "admin"} if written is None else {"role": "admin", "disabled": written}
+                self.assertIs(config_mod.user_disabled(user), disabled)
+                self.assertEqual(_enabled_admins({"a": user}), set() if disabled else {"a"})
 
     def test_only_an_admin_switches_oauth_off(self):
         self.oauth_on()

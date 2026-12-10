@@ -18,6 +18,13 @@
 {% if oauth_waits_for_restart %}
 <div class="alert alert-warning" role="status" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); color:var(--text-primary);">
     OAuth is switched <strong>{{ 'off' if oauth_enabled else 'on' }}</strong> in <code>config.toml</code> and still <strong>{{ 'on' if oauth_enabled else 'off' }}</strong> in the running server: the change takes effect when the server restarts.
+    {% if can_keep_on %}
+    <form method="post" action="/oauth-clients/keep-on" style="margin-top: 10px;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        Until then the switch-off can be taken back, and the OAuth clients keep working across the restart:
+        <button type="submit" class="btn btn-secondary btn-sm" style="margin-left: 6px;">Keep OAuth on</button>
+    </form>
+    {% endif %}
 </div>
 {% endif %}
 {% if not oauth_enabled %}
@@ -238,7 +245,7 @@
 <div class="card" style="margin-top: 16px;">
     <h2 class="card-title">Switch OAuth off</h2>
     <p class="text-muted text-sm" style="margin-top: 8px;">
-        Takes the OAuth endpoints away at the next restart: every OAuth client (ChatGPT, Claude connectors, ...) stops working until OAuth is switched on again. MCP tokens are not affected, and the registered clients and their settings are kept.
+        Takes the OAuth endpoints away at the next restart: every OAuth client (ChatGPT, Claude connectors, ...) stops working until OAuth is switched on again. MCP tokens are not affected, and the registered clients and their settings are kept. Refused while OAuth is the only authentication of the server (no MCP token). Until the restart the switch-off can be taken back on this page.
     </p>
     <form id="oauth-disable-form" method="post" action="/oauth-clients/disable" style="margin-top: 12px;">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

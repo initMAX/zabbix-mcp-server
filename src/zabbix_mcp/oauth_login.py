@@ -136,7 +136,8 @@ def _verify_admin_user(config: Any, username: str, password: str) -> tuple[bool,
         # the same work whether the user exists or not (no timing tells the names)
         if not verify_password_timed(password, str((user or {}).get("password_hash", "")) or None):
             return False, "", None
-        if user is None or user.get("disabled"):
+        from zabbix_mcp.config import user_disabled
+        if user is None or user_disabled(user):
             return False, "", None
         timezone = _valid_timezone_or_none(user.get("timezone"))
         if user.get("timezone") and timezone is None:

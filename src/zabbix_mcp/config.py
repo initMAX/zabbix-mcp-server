@@ -673,6 +673,23 @@ def parse_bool(value: object, default: bool) -> bool | None:
     return None
 
 
+def user_disabled(user: object) -> bool:
+    """Whether a portal user (a ``[admin.users.<name>]`` table) is disabled.
+
+    Read through ``parse_bool``: a hand-written ``disabled = "false"`` is an
+    enabled user, not a locked-out one. A value that is no spelling of a
+    switch counts as disabled, the careful side for a flag that takes access
+    away.
+    """
+    if not user:
+        return False
+    try:
+        raw = user.get("disabled")  # type: ignore[attr-defined]
+    except AttributeError:
+        return False
+    return parse_bool(raw, False) is not False
+
+
 def _bool_setting(section: dict, key: str, default: bool, where: str) -> bool:
     """``parse_bool`` for the loader: anything else is a ConfigError."""
     raw = section.get(key)

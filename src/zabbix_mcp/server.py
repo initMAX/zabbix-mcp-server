@@ -3796,6 +3796,8 @@ def _register_tools(
         return _raise_if_extension_error(await asyncio.to_thread(
             graph_render, client_manager, srv,
             graphid=graphid, period=period, width=width, height=height, store=_store,
+            # a link that is only the configured default gives way to the picture
+            store_fallback=not (output or "").strip(),
         ), raw_json=bool(raw_json), tz=await asyncio.to_thread(resolve_zone, client_manager, srv))
 
     if _ext_allowed("graph_render"):

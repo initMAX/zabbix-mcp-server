@@ -485,7 +485,9 @@ login. Refresh tokens are rotated per OAuth 2.1 §4.3.1.
 
 ## Disabling OAuth
 
-In the portal: OAuth Clients - Switch OAuth off (administrators only).
+In the portal: OAuth Clients - Switch OAuth off (administrators only). It is
+refused while OAuth is the only authentication (no `[tokens.*]`, no
+`[server].auth_token`); until the restart, Keep OAuth on takes it back.
 In the file: set `enabled = false` in `[oauth]` (or remove the section). The
 server falls back to legacy bearer auth (`[tokens.X]`) on the next
 restart. Existing registered clients in `[oauth_clients.*]` stay in

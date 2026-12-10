@@ -145,6 +145,8 @@ async def oauth_clients_list(request: Request) -> Response:
         "can_revoke": session.role in ("admin", "operator"),
         "can_enable": session.role == "admin",
         "oauth_waits_for_restart": file_enabled != oauth_enabled,
+        # a switch-off that waits for the restart can still be taken back
+        "can_keep_on": session.role == "admin" and oauth_enabled and not file_enabled,
     })
 
 
@@ -624,6 +626,18 @@ async def oauth_disable(request: Request) -> Response:
         oauth = doc.get("oauth")
         if oauth is None or not oauth.get("enabled"):
             return admin_app.flash_redirect("/oauth-clients", "OAuth is already switched off in config.toml.", "warning")
+        # OAuth as the only authentication: without it the next start either
+        # serves the MCP endpoint to anybody ([server].require_auth off) or
+        # does not start at all (require_auth on). What the file holds is
+        # what the next start reads.
+        if not doc.get("tokens") and not str((doc.get("server") or {}).get("auth_token") or "").strip():
+            return admin_app.flash_redirect(
+                "/oauth-clients",
+                "Not switched off: OAuth is the only authentication of this server (there is no MCP token). "
+                "Without it the MCP endpoint would accept requests WITHOUT authentication after the next "
+                "restart, or the server would not start ([server].require_auth). Create an MCP token on "
+                "the Tokens page first.",
+                flash_type="danger")
         oauth["enabled"] = False
         save_config_document(admin_app.config_path, doc)
     except Exception as exc:
@@ -642,6 +656,53 @@ async def oauth_disable(request: Request) -> Response:
         "sudo systemctl restart zabbix-mcp-server). MCP tokens are not affected. The registered "
         "clients are kept for when OAuth is switched on again.",
         flash_type="warning",
+    )
+
+
+async def oauth_keep_on(request: Request) -> Response:
+    """POST /oauth-clients/keep-on -- takes back a switch-off that waits for
+    the restart: ``[oauth].enabled = true`` again, nothing else is touched.
+    Only while the running server still has OAuth on; a server without it
+    is switched on with the form of ``oauth_enable``, which asks for the
+    public URL."""
+    admin_app = request.app.state.admin_app
+    session = admin_app.require_auth(request)
+    if not session:
+        return RedirectResponse("/login", status_code=303)
+    if session.role != "admin":
+        return admin_app.flash_redirect(
+            "/oauth-clients", "Only the admin role can change OAuth settings.", flash_type="danger")
+    if not TOMLKIT_AVAILABLE:
+        return admin_app.flash_redirect(
+            "/oauth-clients", "Cannot edit config: tomlkit not installed.", flash_type="danger")
+    if not getattr(admin_app.config.oauth, "enabled", False):
+        return admin_app.flash_redirect(
+            "/oauth-clients", "OAuth is not running: switch it on with the form on this page.", "warning")
+    try:
+        from zabbix_mcp.admin.config_writer import load_config_document, save_config_document
+        from zabbix_mcp.config import parse_bool
+        doc = load_config_document(admin_app.config_path)
+        oauth = doc.get("oauth")
+        if oauth is None:
+            import tomlkit
+            oauth = tomlkit.table()
+            doc["oauth"] = oauth
+        if parse_bool(oauth.get("enabled", False), False) is True:
+            return admin_app.flash_redirect("/oauth-clients", "OAuth is already switched on in config.toml.", "warning")
+        oauth["enabled"] = True
+        save_config_document(admin_app.config_path, doc)
+    except Exception as exc:
+        logger.exception("oauth_keep_on: failed to write config")
+        return admin_app.flash_redirect("/oauth-clients", f"Could not save config: {exc}", flash_type="danger")
+
+    write_audit("oauth.keep_on", user=session.user,
+                ip=request.client.host if request.client else "unknown")
+    admin_app.apply_config(user=session.user)
+    return admin_app.flash_redirect(
+        "/oauth-clients",
+        "OAuth stays switched on: config.toml says on again, as the running server does. "
+        "The OAuth clients keep working across a restart.",
+        flash_type="success",
     )
 
 

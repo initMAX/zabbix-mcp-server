@@ -283,6 +283,7 @@ def graph_render(
             )
 
         store = kwargs.get("store")
+        link_refused = ""
         if store is not None:
             meta: dict[str, Any] = {
                 "server": server_name, "graphid": graphid, "period": period,
@@ -299,15 +300,28 @@ def graph_render(
                     meta["host"] = ", ".join(str(h.get("name", "")) for h in hosts[:3])
             except Exception:  # noqa: BLE001
                 logger.debug("graph_render: the name of graph %s could not be read", graphid, exc_info=True)
-            stored = store(data, meta)
-            return json.dumps({"graphid": graphid, "period": period, **stored}, ensure_ascii=False)
+            try:
+                stored = store(data, meta)
+            except ChartStoreError as exc:
+                # The caller asked for a link: say why there is none. The link
+                # was only the server's default: the picture is in hand and
+                # always works, so the call does not fail over the store.
+                if not kwargs.get("store_fallback"):
+                    raise
+                logger.warning("graph_render: the chart was not stored, the picture is returned instead: %s", exc)
+                link_refused = str(exc)
+            else:
+                return json.dumps({"graphid": graphid, "period": period, **stored}, ensure_ascii=False)
 
         encoded = base64.b64encode(data).decode("ascii")
-        return json.dumps({
+        answer = {
             "image": f"data:image/png;base64,{encoded}",
             "graphid": graphid,
             "period": period,
-        })
+        }
+        if link_refused:
+            answer["note"] = f"The picture is returned in place of a chart link: {link_refused}"
+        return json.dumps(answer)
 
     except urllib.error.HTTPError as exc:
         # 401 / 403 typically means the cached frontend cookie is no
@@ -1133,7 +1147,11 @@ def problem_history_get(
         # that was not the whole range.
         fetch = limit if status == "all" else min(limit * 4 + 50, HISTORY_MAX_LIMIT * 5)
         params: dict[str, Any] = {
-            "output": ["eventid", "objectid", "clock", "name", "severity", "acknowledged", "r_eventid"],
+            # r_eventid and userid come from event_recovery, which Zabbix keys by
+            # the PROBLEM event: the user who closed a problem by hand is read
+            # here, a recovery event asked for by its own id answers userid 0
+            "output": ["eventid", "objectid", "clock", "name", "severity", "acknowledged",
+                       "r_eventid", "userid"],
             "source": 0,
             "object": 0,
             "value": 1,
@@ -1166,19 +1184,15 @@ def problem_history_get(
 
         recovery_ids = sorted({str(e["r_eventid"]) for e in events if _resolved(e)})
         recovery_clock: dict[str, int] = {}
-        # the user who closed a problem by hand is on its recovery event
-        closed_by_user: set[str] = set()
         for start in range(0, len(recovery_ids), 500):
             for r in client_manager.call(server_name, "event.get", {
-                "output": ["eventid", "clock", "userid"],
+                "output": ["eventid", "clock"],
                 "eventids": recovery_ids[start:start + 500],
             }):
                 try:
                     recovery_clock[str(r["eventid"])] = int(r["clock"])
                 except (KeyError, TypeError, ValueError):
                     continue
-                if str(r.get("userid") or "0") not in ("", "0"):
-                    closed_by_user.add(str(r["eventid"]))
 
         zone = resolve_zone(client_manager, server_name)
         rows = []
@@ -1212,8 +1226,8 @@ def problem_history_get(
                         row["duration"] = _duration_human(seconds)
                     except (TypeError, ValueError):
                         pass
-                if r_clock is not None:
-                    row["closed_manually"] = str(e["r_eventid"]) in closed_by_user
+                if "userid" in e:   # absent = Zabbix did not say, so neither does the row
+                    row["closed_manually"] = str(e.get("userid") or "0") not in ("", "0")
             else:
                 row["status"] = "unresolved"
             rows.append(row)

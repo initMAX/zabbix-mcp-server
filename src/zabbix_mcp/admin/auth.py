@@ -183,7 +183,8 @@ def user_still_valid(config_path: str | None, username: str, role: str | None,
     if users is None:
         return False  # the file could not be read: nobody is vouched for (logged above)
     user = users.get(username)
-    if user is None or user.get("disabled"):
+    from zabbix_mcp.config import user_disabled
+    if user is None or user_disabled(user):
         return False
     if role is not None and str(user.get("role", "viewer")) != str(role):
         return False

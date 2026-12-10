@@ -26,6 +26,7 @@ from starlette.responses import RedirectResponse, Response
 
 from zabbix_mcp.admin.audit_writer import write_audit
 from zabbix_mcp.admin.auth import hash_password, verify_password
+from zabbix_mcp.config import user_disabled
 from zabbix_mcp.admin.config_writer import (
     add_config_table,
     load_config_document,
@@ -74,7 +75,7 @@ def _enabled_admins(users: dict) -> set[str]:
     """The admins that can sign in. A disabled one does not count as "an
     admin remains": nobody could use the portal through it."""
     return {name for name, data in users.items()
-            if data.get("role") == "admin" and not data.get("disabled")}
+            if data.get("role") == "admin" and not user_disabled(data)}
 
 
 async def user_list(request: Request) -> Response:
@@ -260,14 +261,14 @@ async def user_detail(request: Request) -> Response:
         # can always recover. Pair check with the self-delete guard
         # below.
         others = _enabled_admins(_get_admin_users(admin_app.config_path)) - {username}
-        was_usable_admin = current_role == "admin" and not user.get("disabled")
+        was_usable_admin = current_role == "admin" and not user_disabled(user)
         if not error and current_role == "admin" and new_role and new_role != "admin":
             if was_usable_admin and not others:
                 error = "At least one admin account must remain. Promote another user to admin before demoting this one."
 
         # Disabling: the account stays, with its role and password, and
         # cannot sign in. Not oneself, and not the last admin that can.
-        if not error and disable and not user.get("disabled"):
+        if not error and disable and not user_disabled(user):
             if is_self:
                 error = "You cannot disable your own account. Ask another admin to do it."
             elif was_usable_admin and not others:
@@ -324,7 +325,7 @@ async def user_detail(request: Request) -> Response:
                 user_section["role"] = new_role
 
             # written only when set, so the file never carries `disabled = false`
-            was_disabled = bool(user.get("disabled"))
+            was_disabled = user_disabled(user)
             if disable and not is_self:
                 user_section["disabled"] = True
             elif "disabled" in user_section:
@@ -365,7 +366,7 @@ async def user_detail(request: Request) -> Response:
         "edit_username": username,
         "edit_role": user.get("role", "viewer"),
         "edit_timezone": user.get("timezone", "") or "",
-        "edit_disabled": bool(user.get("disabled")),
+        "edit_disabled": user_disabled(user),
         "is_self": is_self,
         "config_mtime": config_mtime(admin_app.config_path),
     })
@@ -467,7 +468,7 @@ async def user_delete(request: Request) -> Response:
         # out of the portal with no recovery short of editing
         # config.toml on disk.
         target_role = users[username].get("role", "viewer")
-        if target_role == "admin" and not users[username].get("disabled"):
+        if target_role == "admin" and not user_disabled(users[username]):
             if not (_enabled_admins({u: dict(d) for u, d in users.items()}) - {username}):
                 return admin_app.flash_redirect(
                     "/users",

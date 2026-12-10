@@ -524,9 +524,11 @@ class TestWhichSeveritiesAreAsked(unittest.TestCase):
 
 
 def _event(eventid, clock, *, name="High CPU", severity="4", r_eventid="0", host="web01",
-           hostid="10", acknowledged="0", objectid="500"):
+           hostid="10", acknowledged="0", objectid="500", userid="0"):
+    # as Zabbix answers: r_eventid and userid (who closed it by hand) are on the PROBLEM event
     return {"eventid": str(eventid), "objectid": objectid, "clock": str(clock), "name": name,
             "severity": severity, "acknowledged": acknowledged, "r_eventid": str(r_eventid),
+            "userid": str(userid),
             "hosts": [{"hostid": hostid, "name": host}]}
 
 
@@ -539,13 +541,10 @@ class TestProblemsOfThePast(unittest.TestCase):
 
         def event_get(params):
             if "eventids" in params:
-                # a recovery is its clock, or (clock, the user who closed the problem by hand)
-                found = []
-                for i in params["eventids"]:
-                    if i in recoveries:
-                        clock, userid = recoveries[i] if isinstance(recoveries[i], tuple) else (recoveries[i], "0")
-                        found.append({"eventid": i, "clock": str(clock), "userid": userid})
-                return found
+                # a recovery event asked for by its own id: Zabbix answers userid 0
+                # there, whoever closed the problem (event_recovery is keyed by the problem)
+                return [{"eventid": i, "clock": str(recoveries[i]), "userid": "0"}
+                        for i in params["eventids"] if i in recoveries]
             return list(events)
 
         self.manager = _Manager(config or _config(), {"event.get": event_get})
@@ -587,10 +586,11 @@ class TestProblemsOfThePast(unittest.TestCase):
         self.assertEqual((answer["resolved"], answer["unresolved"]), (1, 0))
 
     def test_a_problem_closed_by_hand_says_so(self):
-        # as Zabbix has it: the user is on the recovery event, not on the problem
-        answer = self.run_tool([_event(1, self.NOW - 600, r_eventid=2)], recoveries={"2": (self.NOW - 60, "7")})
+        # as Zabbix has it: the user is on the problem event, not on its recovery
+        answer = self.run_tool([_event(1, self.NOW - 600, r_eventid=2, userid="7")], recoveries={"2": self.NOW - 60})
         self.assertTrue(answer["problems"][0]["closed_manually"])
-        self.assertEqual(self.manager.params_of("event.get")[1]["output"], ["eventid", "clock", "userid"])
+        self.assertIn("userid", self.manager.params_of("event.get")[0]["output"])
+        self.assertEqual(self.manager.params_of("event.get")[1]["output"], ["eventid", "clock"])
 
     def test_an_open_problem_is_unresolved_and_has_no_end(self):
         answer = self.run_tool([_event(1, self.NOW - 600)])
@@ -605,7 +605,11 @@ class TestProblemsOfThePast(unittest.TestCase):
         row = answer["problems"][0]
         self.assertEqual(row["status"], "resolved")
         self.assertNotIn("resolved_time", row)
-        self.assertNotIn("closed_manually", row, "not known without the recovery event")
+        self.assertIs(row["closed_manually"], False, "known from the problem event itself")
+
+    def test_a_problem_closed_by_hand_says_so_without_its_recovery_event(self):
+        answer = self.run_tool([_event(1, self.NOW - 600, r_eventid=2, userid="7")], recoveries={})
+        self.assertIs(answer["problems"][0]["closed_manually"], True)
 
     def test_status_filters_after_the_read(self):
         events = [_event(1, self.NOW - 100, r_eventid=11), _event(2, self.NOW - 200),
@@ -737,6 +741,14 @@ class TestGraphRenderWithAStore(_StoreCase):
         def full(png, meta):
             raise ChartStoreError("The chart store is full: delete some.")
         self.assertEqual(self.render(graphid="42", store=full)["error"], "The chart store is full: delete some.")
+
+    def test_a_link_that_was_only_the_default_gives_way_to_the_picture(self):
+        def full(png, meta):
+            raise ChartStoreError("The chart store is full: delete some.")
+        answer = self.render(graphid="42", store=full, store_fallback=True)
+        self.assertNotIn("error", answer)
+        self.assertTrue(answer["image"].startswith("data:image/png;base64,"))
+        self.assertIn("The chart store is full", answer["note"])
 
 
 class TestWhichOutputACallGets(unittest.TestCase):

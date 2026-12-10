@@ -387,7 +387,7 @@
           <span class="badge badge-success">OAuth</span>
         </div>
         <div class="wiz-card-info">
-          Skip the bearer token. Each operator signs in to <code>/oauth/login</code> with their own admin-portal user; the client receives an access token automatically. Available because <code>[oauth].enabled = true</code> in <code>config.toml</code>. Clients that can sign in this way carry an OAuth mark in step 3.</div>
+          Skip the bearer token. Each operator signs in to <code>{{ oauth_login_path }}</code> with their own admin-portal user; the client receives an access token automatically. Available because <code>[oauth].enabled = true</code> in <code>config.toml</code>. Clients that can sign in this way carry an OAuth mark in step 3.</div>
       </a>
     {% endif %}
 

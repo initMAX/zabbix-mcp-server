@@ -712,7 +712,7 @@ class AdminApp:
         )
         from zabbix_mcp.admin.views.oauth_clients import (
             oauth_clients_list, oauth_client_detail, oauth_client_revoke,
-            oauth_client_scope_update, oauth_client_settings_update, oauth_disable, oauth_enable,
+            oauth_client_scope_update, oauth_client_settings_update, oauth_disable, oauth_enable, oauth_keep_on,
         )
 
         routes = [
@@ -772,6 +772,7 @@ class AdminApp:
             Route("/oauth-clients", oauth_clients_list, methods=["GET"]),
             Route("/oauth-clients/enable", oauth_enable, methods=["POST"]),
             Route("/oauth-clients/disable", oauth_disable, methods=["POST"]),
+            Route("/oauth-clients/keep-on", oauth_keep_on, methods=["POST"]),
             Route("/oauth-clients/{client_id}", oauth_client_detail, methods=["GET"]),
             Route("/oauth-clients/{client_id}/scope", oauth_client_scope_update, methods=["POST"]),
             Route("/oauth-clients/{client_id}/settings", oauth_client_settings_update, methods=["POST"]),
@@ -1171,11 +1172,12 @@ class AdminApp:
 
         user_data = admin_users.get(username)
         from zabbix_mcp.admin.auth import verify_password_timed
+        from zabbix_mcp.config import user_disabled
         # A disabled user is refused here, with the same words as a wrong
         # password: the session check would end the session on the next
         # request anyway, after a "login_success" row that was not one.
         if (not verify_password_timed(password, (user_data or {}).get("password_hash") or None)
-                or not user_data or user_data.get("disabled")):
+                or not user_data or user_disabled(user_data)):
             self.rate_limiter.record_attempt(client_ip)
             logger.warning("Failed login attempt for user '%s' from %s", username, client_ip)
             write_audit("login_failure", user=username, ip=client_ip)
