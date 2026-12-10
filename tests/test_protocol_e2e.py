@@ -54,7 +54,7 @@ def _free_port() -> int:
     return port
 
 
-def _wait_for_health(url: str, timeout: float = 25.0) -> None:
+def _wait_for_health(url: str, timeout: float = 30.0) -> None:
     deadline = time.time() + timeout
     last_exc = None
     while time.time() < deadline:

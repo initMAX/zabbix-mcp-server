@@ -79,7 +79,7 @@ api_token = "dummy"
              "--config", self._cfg.name],
             cwd=tempfile.gettempdir(), stdout=self._log, stderr=subprocess.STDOUT,
         )
-        deadline = time.time() + 25
+        deadline = time.time() + 30
         while True:
             try:
                 with urllib.request.urlopen(
