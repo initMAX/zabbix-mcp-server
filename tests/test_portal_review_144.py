@@ -215,7 +215,7 @@ class TestSettingsNumbers(unittest.TestCase):
 
     def test_text_settings_are_listed(self):
         from zabbix_mcp.admin.views.settings import INT_BOUNDS, TEXT_KEYS
-        self.assertTrue({"host", "log_file", "smtp_password", "api_key"} <= TEXT_KEYS)
+        self.assertLessEqual({"host", "log_file", "smtp_password", "api_key"}, TEXT_KEYS)
         self.assertFalse(TEXT_KEYS & set(INT_BOUNDS))
 
 

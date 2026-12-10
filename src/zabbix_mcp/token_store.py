@@ -25,7 +25,6 @@ import contextvars
 import re
 import hashlib
 import hmac
-import json
 import logging
 import time
 from dataclasses import dataclass, field

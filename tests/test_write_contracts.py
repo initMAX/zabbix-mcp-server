@@ -21,7 +21,6 @@ and the hand-written state-dependent rules next to it."""
 
 import asyncio
 import copy
-import json
 import sys
 import unittest
 from pathlib import Path

@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.47.1 - 2026-12-10
+## v1.47.1 - 2026-12-11
 
 A small follow-up of v1.47: one more client in the wizard, and three findings of the code scanning (CodeQL) that was switched on for the repository with that release. Nothing to change on upgrade.
 
@@ -16,9 +16,14 @@ A small follow-up of v1.47: one more client in the wizard, and three findings of
 - **The password of the first administrator is no longer written to the log file.** When the server starts with the portal on and no user (a container without the installer), it creates `admin` with a generated password and shows it once. It was handed to the logger as well, so with `log_file` set it stayed in a file that is rotated and possibly shipped elsewhere. It is printed on standard error only now (the terminal, `docker logs`, `journalctl`), and the log says where to look. If you started a server this way and still use that generated password, change it.
 - **A malformed `[oauth_clients.<id>]` in `config.toml` could put the value of the refused field into the log**, the client secret included when that was the field of the wrong type. The message names the fields and what is wrong with them now, never their values. Entries the server writes itself were not affected, only a hand-edited one.
 
+### Fixed
+
+- **`configuration_import` with a `source_file` that is not UTF-8 text answered "Bad file descriptor".** The file's descriptor was closed twice on that path (and on another error it was not closed at all). The answer is "source_file is not UTF-8 text." now, and the descriptor is closed exactly once on every path. Found by GitHub's code quality scan.
+
 ### Changed
 
 - **`[admin.ai]`: the OpenAI parameter name is chosen by the host of `base_url`**, not by whether the address contains `api.openai.com` somewhere. No effect on a real configuration; a proxy whose address merely contained that text was treated as OpenAI.
+- **A clean-up after the first code quality scan of the repository**: unused imports and variables removed, a block of the token form that had computed a "needs restart" flag nobody read since v1.45, every deliberately ignored error now says why in a comment, and four places where an error was dropped silently write a debug line instead (the update check setting and `[admin.users]` at login, Test connection of a Zabbix server, an unreadable `[admin]` at start). No behaviour changes.
 - **`SECURITY.md`: a vulnerability can be reported through GitHub's private reporting** (the Report a vulnerability button), next to the e-mail address.
 
 ## v1.47 - 2026-12-10

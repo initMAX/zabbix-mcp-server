@@ -122,7 +122,7 @@ def _audit_files() -> list[Path]:
             else:
                 dated.append((match.group(2), path))
     except OSError:
-        pass
+        pass  # the directory cannot be listed: only what was found so far is shown
     files = [path for _n, path in sorted(numbered)] + [path for _d, path in sorted(dated, reverse=True)]
     if current.exists() and not current.is_symlink() and current.is_file():
         files.insert(0, current)

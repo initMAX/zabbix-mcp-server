@@ -81,7 +81,7 @@ def config_problem(text: str) -> str | None:
         try:
             os.unlink(tmp_name)
         except OSError:
-            pass
+            pass  # the temporary file is gone already
 
     server = cfg.server
     for key in ("host", "log_file", "tls_cert_file", "tls_key_file", "public_url"):
@@ -346,7 +346,7 @@ def signal_reload(pid_file: str | None = None) -> None:
                 if candidate > 0:
                     pid = candidate
         except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
-            pass
+            pass  # no systemd here, or no answer from it: pid stays None
 
     if pid is None:
         logger.warning("Could not determine server PID, skipping reload signal")

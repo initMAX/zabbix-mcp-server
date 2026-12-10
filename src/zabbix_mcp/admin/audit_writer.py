@@ -98,7 +98,7 @@ def write_audit(
             try:
                 _rotate_audit_log(AUDIT_LOG_PATH)
             except OSError:
-                pass
+                pass  # rotation failed: the entry is still appended to the file as it is
         with open(AUDIT_LOG_PATH, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry) + "\n")
     except Exception as e:

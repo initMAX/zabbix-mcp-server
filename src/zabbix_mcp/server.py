@@ -19,7 +19,6 @@
 
 import asyncio
 import base64
-import hashlib
 import hmac
 import inspect
 import json
@@ -39,18 +38,13 @@ from typing import Annotated, Any, Optional
 from pydantic import Field
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.server.mcpserver.utilities import func_metadata as _fm_module
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import (
     CallToolResult,
-    CreateTaskResult,
     Icon,
-    ListToolsRequest,
-    ListToolsResult,
     ResourceLink,
-    ServerResult,
     TextContent,
     ToolAnnotations,
     ToolExecution,
@@ -69,7 +63,7 @@ from zabbix_mcp.api.contracts import (
 from zabbix_mcp.api import schema_constraints as _sc
 from zabbix_mcp.api import trigger_expressions
 from zabbix_mcp.api.schema_constraints import schema_extra
-from zabbix_mcp.api.types import MethodDef, ParamDef
+from zabbix_mcp.api.types import MethodDef
 from zabbix_mcp.api.versions import deprecated_reason, parse_version, unavailable_reason
 from zabbix_utils.exceptions import APIRequestError
 from zabbix_mcp.client import ClientManager, RateLimitError, ReadOnlyError, UnknownOutcomeError
@@ -755,14 +749,12 @@ def _normalize_nested_interfaces(params: dict[str, Any]) -> dict[str, Any]:
     if "interfaces" not in params or not isinstance(params["interfaces"], list):
         return params
 
-    changed = False
     for iface in params["interfaces"]:
         if not isinstance(iface, dict) or "type" not in iface:
             continue
         new_val = _resolve_enum_value(iface["type"], _INTERFACE_TYPES)
         if new_val is not iface["type"]:
             iface["type"] = new_val
-            changed = True
 
     return params
 
@@ -776,14 +768,12 @@ def _normalize_nested_dchecks(params: dict[str, Any]) -> dict[str, Any]:
     if "dchecks" not in params or not isinstance(params["dchecks"], list):
         return params
 
-    changed = False
     for check in params["dchecks"]:
         if not isinstance(check, dict) or "type" not in check:
             continue
         new_val = _resolve_enum_value(check["type"], _DCHECK_TYPES)
         if new_val is not check["type"]:
             check["type"] = new_val
-            changed = True
 
     return params
 
@@ -1295,11 +1285,16 @@ def _resolve_source_file(
             raise ValueError(
                 "source_file must be a regular file (security restriction)."
             )
-        with os.fdopen(fd, "r", encoding="utf-8") as fh:
-            content = fh.read()
-    except ValueError:
+        fh = os.fdopen(fd, "r", encoding="utf-8")
+    except BaseException:
+        # fd is still ours here: once os.fdopen has returned, fh owns it
         os.close(fd)
         raise
+    with fh:
+        try:
+            content = fh.read()
+        except UnicodeDecodeError:
+            raise ValueError("source_file is not UTF-8 text.") from None
     result = {**params, "source": content}
     del result["source_file"]
 
@@ -3150,12 +3145,12 @@ def _server_instructions(
         )
     lines += [
         "- history_get needs 'history' equal to the item's value_type; trend_get is for long periods.",
-        "- history_get (with itemids), problem_get, event_get, alert_get and auditlog_get return the "
-        "newest rows first unless a sort is given.",
-        "- Times go in as Unix time, ISO 8601 or relative (now-1h). Each answer names its time zone and "
-        "carries <field>_local next to Unix times.",
-        "- A list cut at the size limit ends with {\"_truncated\": true, \"_total_count\", \"_returned\"}: "
-        "narrow the call, do not treat it as complete.",
+        ("- history_get (with itemids), problem_get, event_get, alert_get and auditlog_get return the "
+         "newest rows first unless a sort is given."),
+        ("- Times go in as Unix time, ISO 8601 or relative (now-1h). Each answer names its time zone and "
+         "carries <field>_local next to Unix times."),
+        ("- A list cut at the size limit ends with {\"_truncated\": true, \"_total_count\", \"_returned\"}: "
+         "narrow the call, do not treat it as complete."),
         "- A refused call says which names or values are allowed: correct it, do not repeat it.",
     ]
     if writes:
@@ -4971,7 +4966,7 @@ def _serve(asgi_app: Any, uvicorn_kwargs: dict[str, Any], streams: "_StopNotific
     try:
         server.run()
     except KeyboardInterrupt:
-        pass
+        pass  # Ctrl-C: stop without a traceback, as uvicorn.run does
     if not server.started:
         sys.exit(3)      # as uvicorn.run does when the server did not start (the port is taken)
 
@@ -5233,7 +5228,7 @@ class _McpBodyLimit:
                         await self._refuse(send)
                         return
                 except ValueError:
-                    pass
+                    pass  # not a number: the body itself is counted below
         pending: list[Any] = []
         size = 0
         while True:
@@ -6668,7 +6663,7 @@ def run_server(
                             try:
                                 await cleanup_task
                             except (asyncio.CancelledError, Exception):
-                                pass
+                                pass  # the task was cancelled just above: whatever it raises ends here
 
                 asgi_app.router.lifespan_context = _lifespan_with_cleanup
 
@@ -6700,7 +6695,6 @@ def run_server(
                 logger.info("TLS enabled (cert: %s)", config.server.tls_cert_file)
 
             # Start admin portal on separate port (if configured)
-            admin_config = getattr(config.server, "_admin_config", None)
             admin_enabled = False
             config_path = getattr(config, "_config_path", None)
 
@@ -6713,7 +6707,7 @@ def run_server(
                         from zabbix_mcp.admin_bootstrap import admin_enabled as _admin_on
                         admin_enabled = _admin_on(admin_section)
                 except Exception:
-                    pass
+                    logger.debug("Admin portal: [admin] could not be read from %s; the portal is not started", config_path, exc_info=True)
 
             if admin_enabled and config_path:
                 admin_port = admin_section.get("port", 9090)

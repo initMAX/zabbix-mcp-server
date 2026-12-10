@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from zabbix_mcp.admin.config_writer import load_config_document
-from zabbix_mcp.config import ConfigError, load_config
+from zabbix_mcp.config import load_config
 from zabbix_mcp.token_store import TokenStore
 
 BASE = """

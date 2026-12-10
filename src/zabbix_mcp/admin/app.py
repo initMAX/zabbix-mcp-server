@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from starlette.applications import Starlette
-from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route
@@ -145,7 +144,7 @@ class _BodyLimitMiddleware:
                         await self._refuse(send)
                         return
                 except ValueError:
-                    pass
+                    pass  # not a number: the body itself is counted below
         chunks: list[Any] = []
         size = 0
         trailing = None
@@ -315,7 +314,7 @@ def _csrf_expired_page(headers: dict) -> str:
                 and (not referer.netloc or referer.netloc == host)):
             back = path
     except ValueError:
-        pass
+        pass  # an unparseable Referer: the link goes back to the start page
     return (
         '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
@@ -565,7 +564,7 @@ class AdminApp:
                     update_check_enabled = parse_bool(
                         doc.get("admin", {}).get("update_check_enabled", True), True) is not False
             except Exception:
-                pass
+                logger.debug("Update check: [admin].update_check_enabled could not be read; it stays on", exc_info=True)
             get_checker().start(enabled=update_check_enabled)
         except Exception as exc:
             logger.debug("Update checker not started: %s", exc)
@@ -1100,7 +1099,7 @@ class AdminApp:
             for name, reason in self.client_manager.skipped_servers.items():
                 results[name] = {"status": "config_error", "error": reason[:300]}
         except Exception:
-            pass
+            pass  # best effort: the status of the loaded servers is returned either way
         return JSONResponse(results)
 
     async def _check_updates(self, request: Request) -> Response:
@@ -1168,7 +1167,7 @@ class AdminApp:
                     users_section = admin_section.get("users", {})
                     admin_users = {k: dict(v) for k, v in users_section.items()}
                 except Exception:
-                    pass
+                    logger.debug("Login: [admin.users] could not be read from the config file", exc_info=True)
 
         user_data = admin_users.get(username)
         from zabbix_mcp.admin.auth import verify_password_timed
@@ -1210,7 +1209,7 @@ class AdminApp:
             from zabbix_mcp.admin.update_check import get_checker
             get_checker().trigger_async()
         except Exception:
-            pass
+            pass  # the update check is optional and must never fail a login
 
         response = RedirectResponse("/", status_code=303)
         # Defense-in-depth: SameSite=Strict blocks most CSRF. The

@@ -109,7 +109,7 @@ class _Server:
                 if self.get("/health")[0] == 200:
                     break
             except Exception:
-                pass
+                pass  # not listening yet: poll again until the deadline below
             if self.proc.poll() is not None or time.time() > deadline:
                 text = self.log()
                 self.stop()

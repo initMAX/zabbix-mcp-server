@@ -108,7 +108,7 @@ def save_report(pdf_bytes: bytes, output_dir: str, filename: str) -> str:
     try:
         target.chmod(0o640)
     except OSError:
-        pass
+        pass  # chmod not permitted here: the report is written either way
     logger.info("Report written to %s (%d bytes)", target, len(pdf_bytes))
     return str(target)
 

@@ -99,7 +99,7 @@ def _get_host_ips() -> list[str]:
                 if ip and ip not in ips:
                     ips.append(ip)
     except (FileNotFoundError, subprocess.TimeoutExpired):
-        pass
+        pass  # no `hostname -I` here (macOS, minimal images): the fallbacks below apply
 
     # Fallback: socket.gethostbyname_ex for the hostname
     if not ips:
@@ -110,7 +110,7 @@ def _get_host_ips() -> list[str]:
                 if ip and ip not in ips and not ip.startswith("127."):
                     ips.append(ip)
         except OSError:
-            pass
+            pass  # the host name does not resolve: the final fallback below applies
 
     # Final fallback so the wizard always has something to show
     if not ips:
@@ -445,7 +445,7 @@ async def wizard_view(request: Request) -> Response:
             if ti:
                 selected_token_tools = _expand_scope_tools(ti.scopes)
         except Exception:
-            pass
+            pass  # informational only: the list stays empty
 
     # Step 3: client. Gated on either a picked token OR explicit skip_auth.
     # Without that gate we'd render Step 3 on a fresh /wizard hit where

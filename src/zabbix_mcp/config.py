@@ -941,7 +941,6 @@ def validate_additional_host(entry: str) -> str | None:
     address, optionally with a port (``:8080``, or ``:*`` for any). No
     scheme and no path - that is ``public_url`` / ``allowed_origins``.
     """
-    import re
     if not entry:
         return "'additional_hosts' has an empty entry."
     if "://" in entry or "/" in entry:

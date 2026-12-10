@@ -14,7 +14,6 @@ each takes the new value without being built anew.
 from __future__ import annotations
 
 import asyncio
-import json
 import sys
 import tempfile
 import time
@@ -28,7 +27,6 @@ sys.path.insert(0, str(Path(__file__).parent))
 from zabbix_mcp import server  # noqa: E402
 from zabbix_mcp.client import ClientManager, RateLimitError  # noqa: E402
 from zabbix_mcp.config import AppConfig, LiveProxyMatcher, ServerConfig, ZabbixServerConfig, load_config  # noqa: E402
-from zabbix_mcp.reload import ConfigReloader  # noqa: E402
 
 
 def _config(**server_fields) -> AppConfig:

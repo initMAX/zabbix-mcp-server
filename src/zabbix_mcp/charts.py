@@ -166,14 +166,14 @@ class ChartStore:
             try:
                 os.chmod(self.directory, DIR_MODE)
             except OSError:
-                pass
+                pass  # chmod not permitted here: the directory is used as it is
 
     def _write(self, path: Path, data: bytes) -> None:
         tmp = path.with_name(path.name + ".tmp")
         try:
             tmp.unlink()            # left by a write that was cut short
         except FileNotFoundError:
-            pass
+            pass  # nothing was left behind: the usual case
         # created here and nowhere else: never through a link somebody put in its place
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), FILE_MODE)
         try:
@@ -184,7 +184,7 @@ class ChartStore:
             try:
                 os.unlink(tmp)
             except OSError:
-                pass
+                pass  # the temporary file is gone already; the original error is raised below
             raise
 
     def _remove_files(self, chart_id: str) -> None:
@@ -192,7 +192,7 @@ class ChartStore:
             try:
                 path.unlink()
             except FileNotFoundError:
-                pass
+                pass  # already removed
             except OSError as exc:
                 logger.warning("Chart %s: %s cannot be removed: %s", chart_id[:8], path.name, exc)
 

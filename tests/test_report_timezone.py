@@ -20,10 +20,10 @@ from __future__ import annotations
 
 import unittest
 from datetime import datetime, timezone
-from unittest import mock
+import unittest.mock
 from zoneinfo import ZoneInfo
 
-from zabbix_mcp.reporting import data_fetcher, engine
+from zabbix_mcp.reporting import engine
 from zabbix_mcp.reporting.data_fetcher import (
     _ts_to_str,
     fetch_availability_data,
@@ -153,7 +153,7 @@ class TestEngineGeneratedAt(unittest.TestCase):
     def _engine(self):
         # jinja2 is a hard dependency of the package; weasyprint is not
         # installed in every venv, so only the HTML side is exercised.
-        with mock.patch.object(engine, "REPORTING_AVAILABLE", True):
+        with unittest.mock.patch.object(engine, "REPORTING_AVAILABLE", True):
             return engine.ReportEngine(company_name="initMAX")
 
     def test_context_carries_zone_name_and_drops_tzinfo(self):
@@ -192,7 +192,7 @@ class TestEngineGeneratedAt(unittest.TestCase):
             seen.update(context)
             return b"%PDF"
 
-        with mock.patch.object(eng, "render_pdf", side_effect=fake_render_pdf):
+        with unittest.mock.patch.object(eng, "render_pdf", side_effect=fake_render_pdf):
             eng.generate_report("capacity_host", {"metrics": []}, tz=PRAGUE)
         self.assertIs(seen["tz"], PRAGUE)
 

@@ -28,9 +28,7 @@ from zabbix_mcp.admin.audit_writer import write_audit
 from zabbix_mcp.admin.auth import hash_password, verify_password
 from zabbix_mcp.config import user_disabled
 from zabbix_mcp.admin.config_writer import (
-    add_config_table,
     load_config_document,
-    remove_config_table,
     save_config_document,
     TOMLKIT_AVAILABLE,
 )
@@ -484,5 +482,3 @@ async def user_delete(request: Request) -> Response:
     except Exception as e:
         logger.error("Failed to delete user: %s", e)
         return admin_app.flash_redirect("/users", f"Failed to delete user: {e}", "danger")
-
-    return RedirectResponse("/users", status_code=303)

@@ -91,12 +91,12 @@ try:
                 req.add_header("Origin", origin)
                 req.add_header("Referer", origin + "/")
             except Exception:
-                pass
+                pass  # no usable URL on the request: it goes without Origin / Referer
         return _orig_urlopen(req, *args, **kwargs)
 
     _zb_api_mod.ul.urlopen = _patched_urlopen
 except Exception:
-    pass
+    pass  # zabbix_utils without this internal: requests go out with the library's own headers
 
 from zabbix_mcp.config import AppConfig, ZabbixServerConfig
 

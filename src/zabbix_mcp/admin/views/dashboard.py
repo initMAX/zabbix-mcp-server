@@ -19,8 +19,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
 from pathlib import Path
 
@@ -56,7 +54,7 @@ async def dashboard(request: Request) -> Response:
             users_section = admin_section.get("users", {})
             admin_user_count = len(users_section)
     except Exception:
-        pass
+        pass  # config not readable: the count stays 0
 
     # Zabbix server status — include both live and config-only servers
     servers = []
@@ -66,7 +64,7 @@ async def dashboard(request: Request) -> Response:
             doc2 = load_config_document(admin_app.config_path)
             config_servers = set(doc2.get("zabbix", {}).keys())
     except Exception:
-        pass
+        pass  # config not readable: only the loaded servers are listed
 
     # Don't check live status here — it blocks page load
     # Use cached version if available, otherwise show as "unknown"
@@ -96,7 +94,7 @@ async def dashboard(request: Request) -> Response:
                         and _normalize_url(cfg["url"]) != _normalize_url(live_config.url)):
                     status = "changed"
             except Exception:
-                pass
+                pass  # the drift check is informational: the status stays as it is
             servers.append({"name": name, "status": status})
         elif name in skipped:
             # Section failed validation at boot and was skipped - a
@@ -120,7 +118,7 @@ async def dashboard(request: Request) -> Response:
             custom = doc.get("report_templates", {})
             report_template_count += len(custom)
     except Exception:
-        pass
+        pass  # reporting not installed or config not readable: the count stays as it is
 
     # Recent audit entries
     # the newest 20, rotated files included (the same reader as the Audit Log page)

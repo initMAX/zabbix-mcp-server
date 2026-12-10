@@ -1227,7 +1227,7 @@ def problem_history_get(
                         row["duration_s"] = seconds
                         row["duration"] = _duration_human(seconds)
                     except (TypeError, ValueError):
-                        pass
+                        pass  # a clock that is not a number: the row goes without a duration
                 if r_clock is not None:
                     row["closed_manually"] = str(e["r_eventid"]) in closed_by_user
             else:
@@ -1692,7 +1692,7 @@ def item_history_summary_get(
                 try:
                     values.append(float(h.get("value", 0)))
                 except (TypeError, ValueError):
-                    pass
+                    pass  # a value that is not a number is left out of the statistics
             if values:
                 stats = {
                     "samples": len(values),

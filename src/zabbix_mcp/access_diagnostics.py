@@ -184,7 +184,7 @@ class _SdkRefusalFilter(logging.Filter):
                         self._target.record(kind, message[len(prefix):])
                         break
         except Exception:
-            pass
+            pass  # a logging filter must never raise: the diagnostics are best effort
         return record.levelno >= self._visible_from
 
 

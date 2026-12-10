@@ -21,8 +21,6 @@ import unittest
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from jinja2 import Template  # noqa: E402
-
 from test_portal_forms_1461 import _Case as _PortalCase  # noqa: E402
 
 from zabbix_mcp import config as config_mod  # noqa: E402
@@ -127,8 +125,8 @@ class TestEverySnippet(unittest.TestCase):
                 for key in ("name", "format", "transports", "config_paths", "template", "instructions", "checked"):
                     self.assertIn(key, meta)
                 self.assertIn(meta["format"], ("json", "toml", "yaml", "cli", "text"))
-                self.assertTrue(set(meta["transports"]) <= {"http", "sse", "stdio"})
-                self.assertTrue(set(meta.get("auth_modes") or ["bearer"]) <= {"bearer", "oauth"})
+                self.assertLessEqual(set(meta["transports"]), {"http", "sse", "stdio"})
+                self.assertLessEqual(set(meta.get("auth_modes") or ["bearer"]), {"bearer", "oauth"})
                 if "oauth" in (meta.get("auth_modes") or []):
                     self.assertTrue(meta.get("oauth_instructions"), "an OAuth client says how to sign in")
                 self.assertRegex(meta["checked"], r"^(\d{4}-\d{2})?$")

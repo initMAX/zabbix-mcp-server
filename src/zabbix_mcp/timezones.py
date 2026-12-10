@@ -123,7 +123,7 @@ def host_zone() -> tzinfo:
         if "zoneinfo/" in target:
             candidates.append(target.split("zoneinfo/", 1)[1])
     except OSError:
-        pass
+        pass  # /etc/localtime is not a link (or is missing): TZ or the fixed offset decide
     for key in candidates:
         key = (key or "").strip().lstrip(":")
         if not key:

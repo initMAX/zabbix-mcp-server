@@ -10,7 +10,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
+import unittest.mock
 
 import zabbix_mcp.reporting.engine as eng
 
@@ -19,8 +19,8 @@ class TestCustomTemplates(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir, True)
-        for patcher in (mock.patch.object(eng, "CUSTOM_TEMPLATE_DIR", self.dir),
-                        mock.patch.object(eng, "REPORTING_AVAILABLE", True)):
+        for patcher in (unittest.mock.patch.object(eng, "CUSTOM_TEMPLATE_DIR", self.dir),
+                        unittest.mock.patch.object(eng, "REPORTING_AVAILABLE", True)):
             patcher.start()
             self.addCleanup(patcher.stop)
 

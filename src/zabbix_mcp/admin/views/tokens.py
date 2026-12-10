@@ -29,7 +29,6 @@ from zabbix_mcp.admin.config_writer import (
     add_config_table,
     load_config_document,
     remove_config_table,
-    update_config_section,
     TOMLKIT_AVAILABLE,
 )
 from zabbix_mcp.admin.audit_writer import write_audit
@@ -128,7 +127,7 @@ def _get_global_context(admin_app) -> dict:
             if isinstance(raw_hosts, list):
                 global_allowed_hosts = list(raw_hosts)
         except Exception:
-            pass
+            pass  # config not readable: the form shows no global restrictions
     # Expand groups into individual tool prefixes for the full disabled set
     from zabbix_mcp.config import _expand_tool_groups
     expanded_disabled = _expand_tool_groups(disabled_tools) if disabled_tools else []
@@ -141,7 +140,7 @@ def _get_global_context(admin_app) -> dict:
             zabbix_section = doc.get("zabbix", {})
             zabbix_servers = list(zabbix_section.keys())
         except Exception:
-            pass
+            pass  # config not readable: only the loaded servers below are offered
     # Also include runtime servers
     if hasattr(admin_app, 'client_manager'):
         for s in admin_app.client_manager.server_names:
@@ -432,7 +431,6 @@ async def token_create(request: Request) -> Response:
     raw_token, token_hash = TokenStore.generate_token()
 
     # Create a safe config key from the name
-    import re
     token_id = re.sub(r"[^a-z0-9_]", "_", name.lower())[:50]
     if not token_id or not token_id[0].isalpha():
         token_id = "t_" + token_id
@@ -650,18 +648,6 @@ async def token_detail(request: Request) -> Response:
             doc = load_config_document(admin_app.config_path)
             tokens_section = doc.get("tokens", {})
             if token_id in tokens_section:
-                # Detect if any non-name field actually changed
-                current = dict(tokens_section[token_id])
-                changed_restart = any(k in current for k in removals)
-                for k, v in updates.items():
-                    if k == "name":
-                        continue
-                    old_val = str(current.get(k, ""))
-                    new_val = str(v)
-                    if old_val != new_val:
-                        changed_restart = True
-                        break
-
                 for k, v in updates.items():
                     tokens_section[token_id][k] = v
                 for k in removals:

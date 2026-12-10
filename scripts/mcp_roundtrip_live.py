@@ -304,7 +304,7 @@ def main(argv: list[str]) -> int:
                         rows += _rows(mcp, f"{obj}_get", {"output": "extend", "extra_params": dict(extra, **more),
                                                           "limit": more["limit"]})
                     except (ToolError, json.JSONDecodeError):
-                        pass
+                        pass  # extra sample rows are optional; the main get above already succeeded
             picked: OrderedDict = OrderedDict()
             for row in rows:
                 if isinstance(row, dict) and "_truncated" not in row:

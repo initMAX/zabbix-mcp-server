@@ -102,7 +102,6 @@ FIELDS = ("expression", "recovery_expression")
 PAGE = 2000
 
 _MACRO = re.compile(trigger_expressions.USER_MACRO)
-_MACRO_NAME = re.compile(r"\{\$([A-Z0-9_.]+)")
 # what a macro may have turned into, by where it stood
 _NUMBER = re.compile(r"-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[KMGTsmhdw]?")
 _IN_BRACKETS = re.compile(r'[^,()\[\]"\s]*')

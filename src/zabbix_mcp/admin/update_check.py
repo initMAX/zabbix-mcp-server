@@ -253,7 +253,7 @@ class UpdateChecker:
                 and _parse_version(self.latest_version) > _parse_version(self.current_version)
             )
         except (OSError, json.JSONDecodeError, ValueError):
-            pass
+            pass  # no usable cache: the next check writes a new one
 
     def _save_cache(self) -> None:
         try:

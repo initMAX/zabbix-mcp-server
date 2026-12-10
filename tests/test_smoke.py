@@ -65,7 +65,7 @@ def _make_config(**server_overrides):
 class TestVersion(unittest.TestCase):
     def test_version_is_string(self):
         self.assertIsInstance(__version__, str)
-        self.assertTrue(len(__version__) > 0)
+        self.assertGreater(len(__version__), 0)
 
 
 class TestConfig(unittest.TestCase):
@@ -249,7 +249,7 @@ class TestToolRegistration(unittest.TestCase):
 
     def test_register_write_tools_false_registers_only_read_tools(self):
         from mcp.server.mcpserver import MCPServer
-        import zabbix_mcp.server as srv
+        from zabbix_mcp import server as srv
 
         cfg = _make_config()
         mgr = ClientManager(cfg)
@@ -259,7 +259,7 @@ class TestToolRegistration(unittest.TestCase):
         names = {t.name for t in mcp._tool_manager.list_tools()}
         self.assertEqual(len(names), count)
         self.assertFalse(names & srv._WRITE_TOOLS, sorted(names & srv._WRITE_TOOLS))
-        self.assertTrue({m.tool_name for m in ALL_METHODS if m.read_only} <= names)
+        self.assertLessEqual({m.tool_name for m in ALL_METHODS if m.read_only}, names)
         self.assertIn("health_check", names)
         self.assertNotIn("host_create", names)
         self.assertNotIn("zabbix_raw_api_call", names)

@@ -273,7 +273,7 @@ class UsageStats:
             try:
                 self._lock_file.close()
             except OSError:
-                pass
+                pass  # best effort: the lock goes away with the process in any case
             self._lock_file = None
 
     def _run(self) -> None:
@@ -341,7 +341,7 @@ class UsageStats:
         try:
             os.chmod(tmp, 0o640)
         except OSError:
-            pass
+            pass  # chmod not permitted here: the file keeps the mode it was created with
         os.replace(tmp, path)
 
     def _prune_files(self, cutoff: str) -> None:
@@ -351,7 +351,7 @@ class UsageStats:
                 if match and match.group(1) < cutoff:
                     entry.unlink()
         except OSError:
-            pass
+            pass  # housekeeping only: the next prune tries again
 
     def _claim(self) -> None:
         """Take the directory for this process (an advisory lock on a file in

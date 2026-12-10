@@ -95,7 +95,7 @@ def _list_registered_clients(admin_app) -> list[dict]:
                     if str(getattr(rt, "client_id", "")) == cid
                 )
             except Exception:
-                pass
+                pass  # the counts are informational: they stay 0
 
         rows.append({
             "id": cid,

@@ -25,7 +25,7 @@ import re
 from pathlib import Path
 
 from starlette.requests import Request
-from starlette.responses import RedirectResponse, Response
+from starlette.responses import Response
 
 from zabbix_mcp import paths as _paths
 from zabbix_mcp.admin.audit_writer import write_audit

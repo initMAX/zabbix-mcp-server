@@ -224,4 +224,4 @@ def ensure_dir(path: Path, mode: int | None = None) -> None:
         try:
             os.chmod(path, mode)
         except OSError:
-            pass
+            pass  # chmod not permitted here: the directory is used as it is

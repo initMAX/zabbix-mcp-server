@@ -13,7 +13,6 @@ import hashlib
 import json
 import os
 import tempfile
-import threading
 import time
 import unittest
 
@@ -823,12 +822,12 @@ class TestAuditWriter(unittest.TestCase):
         self.tmpdir = tempfile.mkdtemp()
         self.log_path = os.path.join(self.tmpdir, "audit.log")
         # Monkey-patch the audit log path
-        import zabbix_mcp.admin.audit_writer as aw
+        from zabbix_mcp.admin import audit_writer as aw
         self._orig = aw.AUDIT_LOG_PATH
         aw.AUDIT_LOG_PATH = type(aw.AUDIT_LOG_PATH)(self.log_path)
 
     def tearDown(self):
-        import zabbix_mcp.admin.audit_writer as aw
+        from zabbix_mcp.admin import audit_writer as aw
         aw.AUDIT_LOG_PATH = self._orig
         import shutil
         shutil.rmtree(self.tmpdir, ignore_errors=True)

@@ -16,7 +16,6 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from fake_zabbix import FakeZabbix  # noqa: E402
 from test_reload_e2e import TOKEN_ALL, _Portal, _Server, _token_section, _zabbix_section  # noqa: E402
 from test_user_token_e2e import ALICE, SHARED, _fake, _session, _tool  # noqa: E402
 

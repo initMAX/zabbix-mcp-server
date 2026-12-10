@@ -53,7 +53,7 @@ def hold() -> None:
         signal.signal(signal.SIGHUP, _on_hup)
         _state["held"] = True
     except ValueError:
-        pass
+        pass  # not the main thread: a handler cannot be set from here
 
 
 def ready(target: Callable[[], None]) -> None:
@@ -72,5 +72,5 @@ def release() -> None:
         try:
             signal.signal(signal.SIGHUP, signal.SIG_DFL)
         except ValueError:
-            pass
+            pass  # not the main thread: there is no handler of ours to give back
     _state.update(target=None, pending=False, held=False)

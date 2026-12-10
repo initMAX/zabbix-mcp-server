@@ -26,7 +26,7 @@ import importlib
 import sys
 import types
 import unittest
-from unittest import mock
+import unittest.mock
 
 from tests.test_smoke import _make_config
 from zabbix_mcp.client import ClientManager
@@ -46,7 +46,7 @@ class TestEngineImportGuard(unittest.TestCase):
             return real_import(name, *args, **kwargs)
 
         sys.modules.pop(ENGINE, None)
-        with mock.patch.object(builtins, "__import__", side_effect=failing_import):
+        with unittest.mock.patch.object(builtins, "__import__", side_effect=failing_import):
             return importlib.import_module(ENGINE)
 
     def tearDown(self):
@@ -80,7 +80,7 @@ class TestServerImportGuard(unittest.TestCase):
                 raise OSError("cannot load library 'libgobject-2.0-0'")
 
         broken = _BrokenEngine(ENGINE)
-        with mock.patch.dict(sys.modules, {ENGINE: broken}):
+        with unittest.mock.patch.dict(sys.modules, {ENGINE: broken}):
             mcp = MCPServer(name="guard-test")
             # Before #85 this raised OSError straight out of registration.
             count = _register_tools(mcp, ClientManager(_make_config()))

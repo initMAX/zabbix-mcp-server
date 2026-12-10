@@ -19,7 +19,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest import mock
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -245,7 +245,7 @@ class _InProcess(unittest.TestCase):
         from zabbix_mcp.server import ZabbixMCPServer
         self.tmp = tempfile.TemporaryDirectory()
         self.audit = Path(self.tmp.name) / "audit.log"
-        patch = mock.patch.object(audit_writer, "AUDIT_LOG_PATH", self.audit)
+        patch = unittest.mock.patch.object(audit_writer, "AUDIT_LOG_PATH", self.audit)
         patch.start()
         self.addCleanup(patch.stop)
         self.addCleanup(self.tmp.cleanup)
@@ -393,7 +393,7 @@ class TestCountingIsCheapAndSafe(unittest.TestCase):
         from zabbix_mcp import server
         text = json.dumps([{"hostid": str(i)} for i in range(40000)])
         self.assertGreater(len(text), 200 * 1024)
-        with mock.patch.object(server.json, "JSONDecoder", side_effect=AssertionError("parsed")):
+        with unittest.mock.patch.object(server.json, "JSONDecoder", side_effect=AssertionError("parsed")):
             self.assertIsNone(server._audit_result_count(self._result(text)))
             self.assertIsNone(server._audit_result_count(self._result("x" * (200 * 1024))))
 

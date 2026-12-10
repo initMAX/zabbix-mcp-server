@@ -332,7 +332,7 @@ async def template_create(request: Request) -> Response:
         try:
             file_path.unlink()
         except OSError:
-            pass
+            pass  # already gone or not removable: the error above is the one reported
         return admin_app.render("report_templates/edit.html", request, {
             "active": "templates",
             "create_mode": True,
@@ -457,7 +457,7 @@ async def template_edit(request: Request) -> Response:
                 try:
                     moved_to.unlink()
                 except OSError:
-                    pass
+                    pass  # already gone or not removable: the error above is the one reported
                 return _again(f"Not saved: config.toml could not be updated ({e.__class__.__name__}: {e}).")
             return admin_app.flash_redirect(
                 f"/templates/{template_id}",

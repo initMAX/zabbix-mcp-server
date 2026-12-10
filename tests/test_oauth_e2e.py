@@ -56,12 +56,10 @@ hook landed in 1.26).
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import contextlib
 import hashlib
 import os
-import re
 import secrets
 import socket
 import subprocess

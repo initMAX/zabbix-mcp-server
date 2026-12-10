@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import io
 import json
-import logging
 import os
 import sys
 import tempfile
@@ -151,6 +150,41 @@ class TestTheRegistryEntryFollowsTheRelease(unittest.TestCase):
         self.assertEqual([(a["name"], a["value"]) for a in package["packageArguments"]],
                          [("--config", "/etc/zabbix-mcp/config.toml"), ("--transport", "stdio")])
         self.assertIn(":/etc/zabbix-mcp/config.toml:ro", package["runtimeArguments"][0]["value"])
+
+
+
+class TestAnImportFileThatIsNotText(unittest.TestCase):
+    """The descriptor of source_file was closed twice when the file was not
+    UTF-8 (the caller saw "Bad file descriptor"), and leaked on another error."""
+
+    def descriptors(self):
+        return {int(n) for n in os.listdir("/dev/fd")} if os.path.isdir("/dev/fd") else None
+
+    def test_it_is_refused_with_a_sentence_and_no_descriptor_is_left(self):
+        from zabbix_mcp.server import _resolve_source_file
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "template.yaml")
+            with open(path, "wb") as f:
+                f.write(b"\xff\xfe\x00binary")
+            before = self.descriptors()
+            with self.assertRaises(ValueError) as ctx:
+                _resolve_source_file({"source_file": path}, allowed_import_dirs=[tmp])
+            self.assertEqual(str(ctx.exception), "source_file is not UTF-8 text.")
+            self.assertNotIsInstance(ctx.exception, UnicodeDecodeError)
+            if before is not None:
+                self.assertEqual(self.descriptors(), before)
+
+    def test_a_text_file_is_read_as_before(self):
+        from zabbix_mcp.server import _resolve_source_file
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "template.yaml")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("zabbix_export: {}\n")
+            before = self.descriptors()
+            result = _resolve_source_file({"source_file": path}, allowed_import_dirs=[tmp])
+            self.assertEqual((result["source"], result["format"]), ("zabbix_export: {}\n", "yaml"))
+            if before is not None:
+                self.assertEqual(self.descriptors(), before)
 
 
 if __name__ == "__main__":

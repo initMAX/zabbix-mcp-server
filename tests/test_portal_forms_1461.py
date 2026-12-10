@@ -603,8 +603,7 @@ class TestWhatWasTypedIsWrittenBackEscaped(_Case):
                          if k not in views_settings.BOOL_KEYS and k not in views_settings.SECRET_KEEP_EMPTY]
             with self.subTest(section=section):
                 r = self.client().post(f"/settings/{section}", data={key: h for key in text_keys})
-                page = self._clean(r)
-                names = views_settings._TEMPLATE_KEYS.get(section, {})
+                self._clean(r)
                 form = [f for f in re.findall(r'<form method="post" action="/settings/([a-z_]+)">(.*?)</form>', r.text, re.S)
                         if f[0] == section][0][1]
                 fields = _Form(form)

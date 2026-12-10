@@ -25,7 +25,6 @@ in favour of ``selectDiscoveryData`` / ``selectDiscoveryRules``. The version
 table carries the first, the get contracts the second, and ``tools/list``
 shows both where they apply."""
 
-import asyncio
 import sys
 import unittest
 from unittest.mock import patch

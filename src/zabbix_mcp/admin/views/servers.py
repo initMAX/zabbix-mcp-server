@@ -32,7 +32,6 @@ from zabbix_mcp.admin.config_writer import (
     load_config_document,
     remove_config_table,
     save_config_document,
-    TOMLKIT_AVAILABLE,
 )
 
 logger = logging.getLogger("zabbix_mcp.admin")
@@ -139,7 +138,7 @@ def _render_servers_list(request: Request, admin_app, extra: dict | None = None)
         doc = load_config_document(admin_app.config_path)
         config_zabbix = {k: dict(v) for k, v in doc.get("zabbix", {}).items()}
     except Exception:
-        pass
+        pass  # config not readable: the list stays empty
 
     # Show only servers that exist in the *config* — that's the source of
     # truth the user just edited. Stale live entries (ones that exist in
@@ -152,7 +151,7 @@ def _render_servers_list(request: Request, admin_app, extra: dict | None = None)
         try:
             live_config = client_manager.get_server_config(name)
         except Exception:
-            pass
+            pass  # not loaded by the running server (new or skipped): live_config stays None
 
         # Use config URL (latest saved), fall back to live
         url = cfg.get("url", live_config.url if live_config else "")
@@ -809,7 +808,7 @@ async def server_test(request: Request) -> Response:
         doc = load_config_document(admin_app.config_path)
         saved = dict(doc.get("zabbix", {}).get(server_name, {}) or {})
     except Exception:
-        pass
+        logger.debug("Test connection: the saved config of '%s' could not be read", server_name, exc_info=True)
 
     if saved.get("legacy_auth"):
         # Explicit legacy entry: password login, version-locked in the probe.

@@ -67,7 +67,7 @@ def _migrate(config_path: Path | str | None) -> None:
         try:
             LEGACY_TEMPLATE_DIR.rmdir()
         except OSError:
-            pass
+            pass  # not empty or not removable: left where it is
         return
 
     # The current directory is made only when there is something to move
@@ -115,7 +115,7 @@ def _migrate(config_path: Path | str | None) -> None:
     try:
         LEGACY_TEMPLATE_DIR.rmdir()
     except OSError:
-        pass
+        pass  # not empty or not removable: left where it is
 
 
 def _rewrite_config_paths(config_path: Path | str | None) -> None:

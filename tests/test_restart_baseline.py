@@ -139,7 +139,7 @@ class TestRestartBaseline(unittest.TestCase):
         self.assertFalse(self.app._compute_restart_needed())
 
     def test_refresh_is_a_noop_without_a_running_portal(self):
-        import zabbix_mcp.admin.app as app_mod
+        from zabbix_mcp.admin import app as app_mod
         saved = app_mod._LIVE_ADMIN_APP
         app_mod._LIVE_ADMIN_APP = None
         try:
