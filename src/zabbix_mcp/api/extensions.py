@@ -1147,11 +1147,7 @@ def problem_history_get(
         # that was not the whole range.
         fetch = limit if status == "all" else min(limit * 4 + 50, HISTORY_MAX_LIMIT * 5)
         params: dict[str, Any] = {
-            # r_eventid and userid come from event_recovery, which Zabbix keys by
-            # the PROBLEM event: the user who closed a problem by hand is read
-            # here, a recovery event asked for by its own id answers userid 0
-            "output": ["eventid", "objectid", "clock", "name", "severity", "acknowledged",
-                       "r_eventid", "userid"],
+            "output": ["eventid", "objectid", "clock", "name", "severity", "acknowledged", "r_eventid"],
             "source": 0,
             "object": 0,
             "value": 1,
@@ -1184,15 +1180,21 @@ def problem_history_get(
 
         recovery_ids = sorted({str(e["r_eventid"]) for e in events if _resolved(e)})
         recovery_clock: dict[str, int] = {}
+        # The user who closed a problem by hand is on its RECOVERY event. Checked
+        # live on Zabbix 5.0 to 8.0: event.get answers userid 0 for the problem
+        # event and the closing user for the event its r_eventid points to.
+        closed_by_user: set[str] = set()
         for start in range(0, len(recovery_ids), 500):
             for r in client_manager.call(server_name, "event.get", {
-                "output": ["eventid", "clock"],
+                "output": ["eventid", "clock", "userid"],
                 "eventids": recovery_ids[start:start + 500],
             }):
                 try:
                     recovery_clock[str(r["eventid"])] = int(r["clock"])
                 except (KeyError, TypeError, ValueError):
                     continue
+                if str(r.get("userid") or "0") not in ("", "0"):
+                    closed_by_user.add(str(r["eventid"]))
 
         zone = resolve_zone(client_manager, server_name)
         rows = []
@@ -1226,8 +1228,8 @@ def problem_history_get(
                         row["duration"] = _duration_human(seconds)
                     except (TypeError, ValueError):
                         pass
-                if "userid" in e:   # absent = Zabbix did not say, so neither does the row
-                    row["closed_manually"] = str(e.get("userid") or "0") not in ("", "0")
+                if r_clock is not None:
+                    row["closed_manually"] = str(e["r_eventid"]) in closed_by_user
             else:
                 row["status"] = "unresolved"
             rows.append(row)
