@@ -2265,17 +2265,6 @@ def _report_download_base(config, transport: str) -> tuple[str | None, str | Non
     )
 
 
-def _chart_ttl_text(seconds: int) -> str:
-    """A link lifetime for a sentence: "24 hours", "90 minutes", "7 days"."""
-    if seconds % 86400 == 0 and seconds >= 2 * 86400:
-        return f"{seconds // 86400} days"
-    if seconds % 3600 == 0:
-        hours = seconds // 3600
-        return f"{hours} hour" + ("" if hours == 1 else "s")
-    minutes = max(1, seconds // 60)
-    return f"{minutes} minute" + ("" if minutes == 1 else "s")
-
-
 def _chart_store(config):
     """The store behind chart links (see :func:`zabbix_mcp.charts.store_for`)."""
     from zabbix_mcp.charts import store_for
@@ -3755,9 +3744,10 @@ def _register_tools(
 
             def _store(png: bytes, meta: dict) -> dict:
                 charts = config.charts
+                _dropped: list = []
                 entry = _chart_store(config).put(
                     png, ttl_s=(charts.link_ttl or None), max_charts=charts.max_charts,
-                    created_by=_label, created_kind=_kind, owner=_cid, **meta)
+                    dropped=_dropped, created_by=_label, created_kind=_kind, owner=_cid, **meta)
                 # who put which graph behind a link, and until when; never the
                 # id, which is the credential of the link
                 try:
@@ -3768,7 +3758,8 @@ def _register_tools(
                                 details={"server": meta.get("server", ""), "graphid": meta.get("graphid", ""),
                                          "period": meta.get("period", ""), "size_bytes": entry.size,
                                          "expires": "never" if entry.expires is None
-                                         else int(entry.expires - entry.created)})
+                                         else int(entry.expires - entry.created),
+                                         **({"replaced_links": len(_dropped)} if _dropped else {})})
                 except Exception:  # noqa: BLE001 - the audit row must not fail the call
                     logger.debug("chart.stored could not be written to the audit log", exc_info=True)
                 answer = {
@@ -3782,11 +3773,24 @@ def _register_tools(
                         "The chart is stored on the MCP server and the link works until an "
                         "administrator deletes it. Show the user the url or embed it as an image.")
                 else:
+                    from zabbix_mcp.charts import span_text as _span_text
                     answer["expires_in_s"] = int(entry.expires - entry.created)
                     answer["note"] = (
                         f"The chart is stored on the MCP server; the link works for "
-                        f"{_chart_ttl_text(int(entry.expires - entry.created))}. "
+                        f"{_span_text(int(entry.expires - entry.created))}. "
                         "Show the user the url or embed it as an image.")
+                if _dropped:
+                    # an older link stopped working before its time: say so,
+                    # the caller may have handed that link to somebody
+                    _mine = sum(1 for d in _dropped if d.owner == _cid)
+                    answer["replaced_links"] = len(_dropped)
+                    answer["note"] += (
+                        f" To make room, {len(_dropped)} older chart link(s) stopped working"
+                        + (" (your own oldest)" if _mine == len(_dropped) else "")
+                        + f": the store holds {charts.max_charts} charts ([charts].max_charts)"
+                        + (", of which one caller may hold half while others store charts too."
+                           if _mine == len(_dropped) and len({e.owner for e in _chart_store(config).entries()}) > 1
+                           else "."))
                 return answer
 
         return _raise_if_extension_error(await asyncio.to_thread(
@@ -4089,7 +4093,7 @@ def _register_tools(
         if _raw_err:
             raise ToolError(_raw_err)
         srv = _resolve_server_for_caller(client_manager, server or _default_server_for_caller(client_manager))
-        _auth_err = check_token_authorization(srv, tool_prefix="problem")
+        _auth_err = check_token_authorization(srv, tool_prefixes=["problem", "event"])  # every source it reads
         if _auth_err:
             raise ToolError(_auth_err)
         return _raise_if_extension_error(await asyncio.to_thread(

@@ -753,7 +753,7 @@
         <div class="settings-row">
             <div class="settings-label"><label for="set-report-email-timeout">SMTP timeout (s)</label> <span class="tooltip-icon" tabindex="0" data-tooltip="How long to wait for the mail relay before giving up. Default 30 seconds.">&#x1F6C8;</span>{{ restart_mark('report_email', ['timeout']) }}</div>
             <div>
-                <input id="set-report-email-timeout" type="number" name="timeout" class="form-input" value="{{ settings.mail_timeout | default(30) }}" min="5" max="300">
+                <input id="set-report-email-timeout" type="number" name="timeout" class="form-input" value="{{ settings.mail_timeout | default(30) }}" min="5" max="600">
             </div>
         </div>
         {% if current_user_role == 'admin' %}
@@ -946,8 +946,8 @@
         <div class="settings-row">
             <div class="settings-label"><label for="set-oauth-default-scopes">Scopes of a new client</label> <span class="tooltip-icon" tabindex="0" data-tooltip="The most a client that registered itself may ask for. * = everything; or scope names such as monitoring, extensions. What a person grants at sign-in is further limited by their portal role and by what they tick.">&#x1F6C8;</span>{{ restart_mark('oauth', ['default_scopes']) }}</div>
             <div>
-                <input id="set-oauth-default-scopes" autocomplete="off" spellcheck="false" type="text" name="default_scopes" class="form-input" value="{{ settings.oauth_default_scopes | default('*') }}" placeholder="monitoring, extensions…" style="max-width:420px;">
-                <div class="form-hint"><code>*</code> or a comma separated list of <code>monitoring</code>, <code>data_collection</code>, <code>alerts</code>, <code>users</code>, <code>administration</code>, <code>extensions</code>. Empty = <code>*</code>. Each client can be narrowed on its own page.</div>
+                <input id="set-oauth-default-scopes" autocomplete="off" spellcheck="false" type="text" name="default_scopes" class="form-input" required value="{{ settings.oauth_default_scopes | default('*') }}" placeholder="monitoring, extensions…" style="max-width:420px;">
+                <div class="form-hint"><code>*</code> or a comma separated list of <code>monitoring</code>, <code>data_collection</code>, <code>alerts</code>, <code>users</code>, <code>administration</code>, <code>extensions</code>. Not empty: a new client always has a ceiling, and <code>*</code> says "everything" in so many words. Each client can be narrowed on its own page.</div>
             </div>
         </div>
         {% for key, name, label, value, default, lo, hi, tip, hint in [
@@ -1056,7 +1056,7 @@
             <div>
                 <div class="number-input-group">
                     <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
-                    <input id="set-admin-ai-timeout" type="number" name="timeout" value="{{ settings.ai_timeout | default(180) }}" min="30" max="600" step="30">
+                    <input id="set-admin-ai-timeout" type="number" name="timeout" value="{{ settings.ai_timeout | default(180) }}" min="5" max="600" step="5">
                     <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                 </div>
                 <div class="form-hint">How long to wait for the LLM to respond before giving up. Default 180 s. Large reasoning models (Claude Opus, GPT-5) regularly need 90-150 s for a full template; bump to 300 s if you keep hitting &ldquo;read operation timed out&rdquo;.</div>
@@ -1067,7 +1067,7 @@
             <div>
                 <div class="number-input-group">
                     <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
-                    <input id="set-admin-ai-max-tokens" type="number" name="max_tokens" value="{{ settings.ai_max_tokens | default(8000) }}" min="1000" max="32000" step="1000">
+                    <input id="set-admin-ai-max-tokens" type="number" name="max_tokens" value="{{ settings.ai_max_tokens | default(8000) }}" min="256" max="200000">
                     <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                 </div>
                 <div class="form-hint">Upper bound on the template length the LLM may produce. Default 8000 is enough for a full A4 report; raise only if generated output gets cut off.</div>

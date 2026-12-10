@@ -383,6 +383,18 @@ class TestSettingsThatWereInTheFileOnly(_PortalCase):
         self.assertIn('value="monitoring, extensions"', page)
         self.assertIn('name="access_token_ttl_seconds" class="form-input" value="900"', page)
 
+    def test_the_oauth_scopes_the_loader_takes_can_be_saved(self):
+        # one tool prefix, one tool, any letter case: a file written by hand
+        # with these in it loads, so the form must not refuse to save it
+        response = self.post("oauth", dynamic_registration_enabled="on",
+                             default_scopes="problem, graph_render, Monitoring",
+                             access_token_ttl_seconds="3600", refresh_token_ttl_seconds="2592000",
+                             auth_code_ttl_seconds="600")
+        self.assertEqual(response.status_code, 303, self.flash(response))
+        self.assertEqual(list(self.doc()["oauth"]["default_scopes"]), ["problem", "graph_render", "Monitoring"])
+        self.assertEqual(config_mod.load_config(str(self.path)).oauth.default_scopes,
+                         ["problem", "graph_render", "Monitoring"])
+
     def test_saving_the_oauth_section_does_not_switch_oauth_on(self):
         self.post("oauth", dynamic_registration_enabled="on", default_scopes="*", access_token_ttl_seconds="3600",
                   refresh_token_ttl_seconds="2592000", auth_code_ttl_seconds="600")
@@ -423,6 +435,146 @@ class TestSettingsThatWereInTheFileOnly(_PortalCase):
         self.edit_server()
         self.assertNotIn("skip_version_check", self.doc()["zabbix"]["a"])
 
+    def edit_user(self, name: str, client=None, **fields):
+        data = {"_cfg_mtime": self.mtime(), "role": str(self.doc()["admin"]["users"][name]["role"]), "timezone": ""}
+        data.update(fields)
+        return (client or self.client()).post(f"/users/{name}", data=data)
+
+    def test_a_user_can_be_disabled_and_enabled_again(self):
+        from zabbix_mcp.admin.auth import user_still_valid
+        oper = self.client("oper", "operator")
+        self.assertEqual(oper.get("/tokens").status_code, 200)
+        self.assertNotRegex(self.client().get("/users/oper").text, r'name="disabled"[^>]*checked')
+        response = self.edit_user("oper", disabled="on")
+        self.assertEqual(response.status_code, 303, self.flash(response))
+        self.assertIs(self.doc()["admin"]["users"]["oper"]["disabled"], True)
+        self.assertEqual(str(self.doc()["admin"]["users"]["oper"]["role"]), "operator", "the account is kept")
+        self.assertFalse(user_still_valid(str(self.path), "oper", "operator"), "what OAuth tokens are checked with")
+        self.assertEqual(oper.get("/tokens").status_code, 303, "signed out")
+        self.assertRegex(self.client().get("/users/oper").text, r'name="disabled"[^>]*checked')
+        self.assertIn(">disabled</span>", self.client().get("/users").text)
+        rows = [json.loads(line) for line in self.audit.read_text().splitlines()]
+        self.assertEqual([r["details"] for r in rows if r["action"] == "user_edit"][-1], {"disabled": True})
+        self.edit_user("oper")
+        self.assertNotIn("disabled", self.doc()["admin"]["users"]["oper"])
+        self.assertTrue(user_still_valid(str(self.path), "oper", "operator"))
+
+    def test_a_disabled_user_is_refused_at_the_login_form(self):
+        self.edit_user("oper", disabled="on")
+        anonymous = self.TestClient(self.admin.app, follow_redirects=False)
+        page = anonymous.get("/login")
+        import re
+        csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text)
+        data = {"username": "oper", "password": "Portal-forms-147!"}
+        if csrf:
+            data["csrf_token"] = csrf.group(1)
+        response = anonymous.post("/login", data=data)
+        self.assertEqual(response.status_code, 401, response.text[:300])
+        self.assertIn("Invalid username or password.", response.text)
+        self.assertNotIn("login_success", self.audit.read_text())
+
+    def test_nobody_disables_oneself(self):
+        self.refused(self.edit_user("boss", disabled="on"), "cannot disable your own account")
+        self.assertNotIn("disabled", self.doc()["admin"]["users"]["boss"])
+        self.assertRegex(self.client().get("/users/boss").text, r'name="disabled"[^>]*\sdisabled')
+
+    def test_a_disabled_admin_does_not_count_as_an_admin_that_remains(self):
+        self.path.write_text(self.path.read_text()
+                             + '[admin.users.off]\npassword_hash = "x"\nrole = "admin"\ndisabled = true\n')
+        # boss is the only admin that can sign in: not deleted, alone or in a batch
+        response = self.client().post("/users/boss/delete", data={})
+        self.assertIn("boss", self.doc()["admin"]["users"], self.flash(response))
+        response = self.client().post("/users/bulk-delete", data={"ids": "boss"})
+        self.assertIn("boss", self.doc()["admin"]["users"], self.flash(response))
+        # the disabled one may go
+        response = self.client().post("/users/off/delete", data={})
+        self.assertEqual(response.status_code, 303)
+        self.assertNotIn("off", self.doc()["admin"]["users"], self.flash(response))
+
+    def test_a_token_page_says_when_the_portal_created_it(self):
+        text = self.path.read_text().replace('[tokens.ci]', '[tokens.ci]\ncreated_at = "2026-12-01T10:00:00Z"')
+        self.path.write_text(text)
+        self.admin.token_store.load_from_config({k: dict(v) for k, v in self.doc().get("tokens", {}).items()})
+        self.assertIn('datetime="2026-12-01T10:00:00Z"', self.client().get("/tokens/ci").text)
+
+    def test_tool_names_are_taken_in_any_letter_case_as_the_loader_does(self):
+        response = self.post("tools", tools="Monitoring, problem", register_write_tools="on",
+                             tools_list_cache_ttl="3600")
+        self.assertEqual(response.status_code, 303, self.flash(response))
+        self.assertEqual(list(self.doc()["server"]["tools"]), ["Monitoring", "problem"])
+        self.assertTrue(config_mod.load_config(str(self.path)).server.tools)
+
+    def test_a_quoted_false_switches_the_update_check_off(self):
+        from zabbix_mcp import reload as reload_mod
+        for written, expected in (('"false"', False), ("false", False), ("true", True), ('"yes"', True)):
+            with self.subTest(written=written):
+                raw = tomllib.loads(f"[admin]\nenabled = true\nupdate_check_enabled = {written}\n")
+                self.assertIs(reload_mod._admin_values(raw)["admin.update_check_enabled"], expected)
+
+    def oauth_on(self):
+        self.path.write_text(self.path.read_text().replace(
+            "[admin]\nenabled = true", '[oauth]\nenabled = true\n[admin]\nenabled = true'))
+        object.__setattr__(self.admin.config.oauth, "enabled", True)
+        object.__setattr__(self.admin.config.server, "public_url", "https://mcp.example.com")
+
+    def test_oauth_can_be_switched_off_where_it_was_switched_on(self):
+        self.assertNotIn("/oauth-clients/disable", self.client().get("/oauth-clients").text, "nothing to switch off yet")
+        self.oauth_on()
+        page = self.client().get("/oauth-clients").text
+        self.assertIn('action="/oauth-clients/disable"', page)
+        self.assertNotIn("takes effect when the server restarts", page)
+        response = self.client().post("/oauth-clients/disable", data={})
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("stop when the server restarts", self.flash(response))
+        self.assertIs(self.doc()["oauth"]["enabled"], False)
+        self.assertEqual(str(self.doc()["oauth_clients"]["c1"]["client_name"]), "One", "the clients are kept")
+        self.assertFalse(config_mod.load_config(str(self.path)).oauth.enabled)
+        self.assertIn('"oauth.disable"', self.audit.read_text())
+        # until the restart the page says which way it is waiting, and offers no second switch
+        object.__setattr__(self.admin.config.oauth, "enabled", True)
+        page = self.client().get("/oauth-clients").text
+        self.assertIn("takes effect when the server restarts", page)
+        self.assertNotIn('action="/oauth-clients/disable"', page)
+        self.assertIn("already switched off", self.flash(self.client().post("/oauth-clients/disable", data={})))
+
+    def test_only_an_admin_switches_oauth_off(self):
+        self.oauth_on()
+        operator = self.client("oper", "operator")
+        self.assertNotIn("/oauth-clients/disable", operator.get("/oauth-clients").text)
+        response = operator.post("/oauth-clients/disable", data={})
+        self.assertIn("Only the admin role", self.flash(response))
+        self.assertIs(self.doc()["oauth"]["enabled"], True)
+
+    def test_the_scopes_of_a_new_client_cannot_be_emptied_into_everything(self):
+        base = {"dynamic_registration_enabled": "on", "access_token_ttl_seconds": "3600",
+                "refresh_token_ttl_seconds": "2592000", "auth_code_ttl_seconds": "600"}
+        self.post("oauth", default_scopes="monitoring", **base)
+        for empty in ("", "  ", " , "):
+            with self.subTest(typed=empty):
+                self.refused(self.post("oauth", default_scopes=empty, **base), "cannot be empty")
+                self.assertEqual(list(self.doc()["oauth"]["default_scopes"]), ["monitoring"])
+        self.assertRegex(self.client().get("/settings").text, r'name="default_scopes"[^>]*required')
+
+    def test_a_request_timeout_the_portal_changes_says_so_and_why(self):
+        response = self.edit_server(request_timeout="7200")
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("lowered from 7200 to 3600 seconds", self.flash(response))
+        self.assertIn("worker threads", self.flash(response))
+        self.assertEqual(self.doc()["zabbix"]["a"]["request_timeout"], 3600)
+        response = self.edit_server(request_timeout="1")
+        self.assertIn("raised from 1 to 5 seconds", self.flash(response))
+        self.assertNotIn("request timeout was", self.flash(self.edit_server(request_timeout="600")))
+
+    def test_a_timeout_of_the_file_outside_the_portals_range_is_explained_before_the_save(self):
+        self.assertNotIn("has <code>", self.client().get("/servers/a/edit").text)
+        self.path.write_text(self.path.read_text().replace(
+            'api_token = "stored-zabbix-token"\n', 'api_token = "stored-zabbix-token"\nrequest_timeout = 7200\n'))
+        object.__setattr__(self.admin.config.zabbix_servers["a"], "request_timeout", 7200)
+        page = self.client().get("/servers/a/edit").text
+        self.assertIn("<code>config.toml</code> has <code>7200</code> seconds here", page)
+        self.assertIn("worker threads", page)
+        self.assertRegex(page, r'name="request_timeout"[^>]*value="3600"')
+
     def test_every_setting_has_a_field_or_a_reason_not_to(self):
         """A new option in config.toml gets a place in the portal, or is listed
         here with why it has none."""
@@ -434,7 +586,7 @@ class TestSettingsThatWereInTheFileOnly(_PortalCase):
             "server.auth_token": "the legacy single token: [tokens.*] replaced it",
             "server.report_logo": "set by the logo upload, never typed",
             "server.stdio_allow_raw_json": "stdio has no portal",
-            "oauth.enabled": "switched on the OAuth Clients page, which checks the Public URL first",
+            "oauth.enabled": "switched on and off on the OAuth Clients page, which checks the Public URL first",
             "oauth.login_path": "part of the address clients were given; changing it breaks every one of them",
         }
         self.assertEqual(sorted(set(SETTINGS) - in_the_portal - set(file_only)), [])

@@ -71,6 +71,23 @@ def _parse_timeout(raw) -> int:
     return v
 
 
+def _timeout_note(raw, saved: int) -> str:
+    """What to tell the administrator when the timeout that was saved is not
+    the one that was asked for, and why there is a limit at all."""
+    try:
+        asked = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return ""
+    if asked > _MAX_TIMEOUT:
+        return (f" The request timeout was lowered from {asked} to {saved} seconds, the most the portal "
+                "saves: a call that waits holds one of the server's worker threads for that long, and a "
+                "few of them waiting for an hour leave none for anybody else.")
+    if asked < _MIN_TIMEOUT:
+        return (f" The request timeout was raised from {asked} to {saved} seconds, the least the portal "
+                "saves: below that an ordinary Zabbix API call does not finish and every tool call fails.")
+    return ""
+
+
 def _parse_timezone(raw) -> tuple[str, str | None]:
     """Coerce the optional ``timezone`` form field (issue #75).
 
@@ -333,7 +350,8 @@ async def server_create(request: Request) -> Response:
         logger.info("Zabbix server '%s' added by %s", name, session.user)
         client_ip = request.client.host if request.client else ""
         write_audit("server_create", user=session.user, target_type="server", target_id=name, ip=client_ip)
-        return admin_app.flash_redirect("/servers", *admin_app.saved_message(f"Server '{name}' added.", session.user))
+        return admin_app.flash_redirect("/servers", *admin_app.saved_message(
+            f"Server '{name}' added." + _timeout_note(form.get("request_timeout"), request_timeout), session.user))
     except Exception as e:
         logger.error("Failed to add server: %s", e)
         return _err(f"Failed to add server: {e}")
@@ -634,6 +652,7 @@ async def server_edit(request: Request) -> Response:
             details={"old_name": server_name, "new_name": new_name} if renamed else None,
             ip=client_ip,
         )
+        action_msg += _timeout_note(form.get("request_timeout"), request_timeout)
         return admin_app.flash_redirect("/servers", *admin_app.saved_message(action_msg, session.user))
     except Exception as e:
         logger.error("Failed to update server: %s", e)

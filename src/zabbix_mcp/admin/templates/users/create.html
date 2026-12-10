@@ -82,6 +82,14 @@
             <div class="form-hint">Determines what actions the user can perform in the admin portal.</div>
         </div>
 
+        {% if edit_mode %}
+        <div class="form-group">
+            <span class="label-with-help"><label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                <input type="checkbox" name="disabled" id="user-disabled" {% if edit_disabled %}checked{% endif %} {% if is_self %}disabled{% endif %}> Disabled
+            </label> <span class="tooltip-icon" tabindex="0" data-tooltip="A disabled user keeps the account, the role and the password, but cannot sign in to the portal or approve an OAuth client, and is signed out everywhere. The access of OAuth clients this user approved stops with it, and comes back when the user is enabled again.">&#x1F6C8;</span></span>
+            {% if is_self %}<small class="text-muted">You cannot disable your own account.</small>{% endif %}
+        </div>
+        {% endif %}
         <div class="form-group">
             <label class="form-label" for="timezone">Time zone <span class="tooltip-icon" tabindex="0" data-tooltip="IANA name such as Europe/London, or UTC, or system. Carried by the OAuth tokens (ChatGPT, Claude connectors) this user authorizes, so their *_local times and zone-less dates use it.">&#x1F6C8;</span></label>
             <input type="text" id="timezone" name="timezone" class="form-input" placeholder="Europe/London…" spellcheck="false"

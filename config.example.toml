@@ -754,6 +754,8 @@ update_check_enabled = true
 # [admin.users.admin]
 # password_hash = "scrypt:131072:8:1$salt$hash"
 # role = "admin"     # admin | operator | viewer
+# disabled = true    # the account is kept but cannot sign in, and the OAuth
+#                    # access it approved stops with it (Users > Edit)
 
 # ---------------------------------------------------------------------------
 # Admin AI - report template generator (optional, since v1.23)

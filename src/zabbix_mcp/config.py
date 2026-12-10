@@ -862,7 +862,7 @@ def _parse_zabbix_server(name: str, srv: object) -> "ZabbixServerConfig":
         timezone=_validate_timezone_setting(srv.get("timezone", ""), f"[zabbix.{name}].timezone"),
         frontend_username=str(srv.get("frontend_username", "")),
         frontend_password=_resolve_env_vars(str(srv.get("frontend_password", ""))),
-        request_timeout=int(srv.get("request_timeout", 300)),
+        request_timeout=_int_setting(srv, "request_timeout", 300, f"[zabbix.{name}]", empty_is_default=False),
         user_token=_user_token_setting(srv.get("user_token", "off"), name, legacy_auth),
         problem_min_severity=_min_severity_setting(
             srv.get("problem_min_severity", ""), f"[zabbix.{name}].problem_min_severity", allow_off=True),
@@ -997,6 +997,22 @@ def _validate_public_url(value: str, tls_cert_file: object) -> str:
     return value.rstrip("/")
 
 
+def _int_setting(raw: dict, key: str, default: int, where: str, *, empty_is_default: bool = True) -> int:
+    """A whole number from the file, or a ConfigError that names the option.
+
+    ``int()`` on a value such as ``"five minutes"`` raised ValueError, which
+    is not a ConfigError: the per-server skip did not catch it and the whole
+    load stopped with a traceback instead of a sentence.
+    """
+    value = raw.get(key, default)
+    if empty_is_default and not value:
+        value = default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ConfigError(f"{where}.{key} must be a whole number, got {value!r}") from None
+
+
 def _expand_tool_groups(tools: list[str]) -> list[str]:
     """Expand group names (e.g. 'monitoring') into individual tool prefixes."""
     expanded: list[str] = []
@@ -1062,6 +1078,10 @@ def load_config(path: str | Path) -> AppConfig:
 
     # Validate log_level
     log_level = server_raw.get("log_level", "info")
+    if not isinstance(log_level, str):
+        raise ConfigError(
+            f"Invalid log_level {log_level!r}, must be one of: debug, info, warning, error, critical"
+        )
     if log_level.upper() not in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
         raise ConfigError(
             f"Invalid log_level '{log_level}', must be one of: debug, info, warning, error, critical"
@@ -1353,8 +1373,8 @@ def load_config(path: str | Path) -> AppConfig:
         api_key=str(ai_raw.get("api_key", "") or "").strip(),
         model=str(ai_raw.get("model", "") or "").strip(),
         api_base=str(ai_raw.get("api_base", "") or "").strip(),
-        max_tokens=int(ai_raw.get("max_tokens", 8000) or 8000),
-        timeout=int(ai_raw.get("timeout", 180) or 180),
+        max_tokens=_int_setting(ai_raw, "max_tokens", 8000, "[admin.ai]"),
+        timeout=_int_setting(ai_raw, "timeout", 180, "[admin.ai]"),
     )
 
     # Optional [oauth] block for the embedded OAuth 2.1 AS. Missing
@@ -1371,9 +1391,9 @@ def load_config(path: str | Path) -> AppConfig:
         login_path=str(oauth_raw.get("login_path", "/oauth/login") or "/oauth/login"),
         dynamic_registration_enabled=_bool_setting(oauth_raw, "dynamic_registration_enabled", True, "[oauth]"),
         default_scopes=[str(s) for s in default_scopes_raw],
-        auth_code_ttl_seconds=int(oauth_raw.get("auth_code_ttl_seconds", 600) or 600),
-        access_token_ttl_seconds=int(oauth_raw.get("access_token_ttl_seconds", 3600) or 3600),
-        refresh_token_ttl_seconds=int(oauth_raw.get("refresh_token_ttl_seconds", 30 * 24 * 3600) or 30 * 24 * 3600),
+        auth_code_ttl_seconds=_int_setting(oauth_raw, "auth_code_ttl_seconds", 600, "[oauth]"),
+        access_token_ttl_seconds=_int_setting(oauth_raw, "access_token_ttl_seconds", 3600, "[oauth]"),
+        refresh_token_ttl_seconds=_int_setting(oauth_raw, "refresh_token_ttl_seconds", 30 * 24 * 3600, "[oauth]"),
     )
 
     # ------------------------------------------------------------------
@@ -1401,14 +1421,14 @@ def load_config(path: str | Path) -> AppConfig:
     email_cfg = ReportEmailConfig(
         enabled=email_enabled,
         smtp_host=str(email_raw.get("smtp_host", "") or ""),
-        smtp_port=int(email_raw.get("smtp_port", 587) or 587),
+        smtp_port=_int_setting(email_raw, "smtp_port", 587, "[reporting.email]"),
         smtp_user=str(email_raw.get("smtp_user", "") or ""),
         smtp_password=_resolve_env_vars(str(email_raw.get("smtp_password", "") or "")),
         from_address=str(email_raw.get("from_address", "") or ""),
         use_starttls=_bool_setting(email_raw, "use_starttls", True, "[reporting.email]"),
         use_ssl=_bool_setting(email_raw, "use_ssl", False, "[reporting.email]"),
         verify_tls=_bool_setting(email_raw, "verify_tls", True, "[reporting.email]"),
-        timeout=int(email_raw.get("timeout", 30) or 30),
+        timeout=_int_setting(email_raw, "timeout", 30, "[reporting.email]"),
         allowed_recipients=list(allowed_recipients_raw),
     )
     if email_enabled:

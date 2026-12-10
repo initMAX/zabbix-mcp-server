@@ -263,10 +263,11 @@ def _admin_values(raw: dict) -> dict[str, Any]:
         enabled = bool(admin_enabled(section))
     except Exception:  # noqa: BLE001
         enabled = bool(section.get("enabled", False))
+    from zabbix_mcp.config import parse_bool as _parse_bool
     return {
         "admin.enabled": enabled,
         "admin.port": section.get("port", 9090),
-        "admin.update_check_enabled": bool(section.get("update_check_enabled", True)),
+        "admin.update_check_enabled": _parse_bool(section.get("update_check_enabled", True), True) is not False,
     }
 
 

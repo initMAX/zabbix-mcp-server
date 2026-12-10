@@ -24,6 +24,7 @@ link, so it is not offered to the roles that see only part of the portal.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from datetime import datetime
@@ -32,7 +33,7 @@ from typing import Any
 from starlette.requests import Request
 from starlette.responses import Response
 
-from zabbix_mcp.charts import ChartEntry, store_for, valid_id
+from zabbix_mcp.charts import ChartEntry, span_text, store_for, valid_id
 
 logger = logging.getLogger("zabbix_mcp.admin")
 
@@ -40,15 +41,10 @@ logger = logging.getLogger("zabbix_mcp.admin")
 FALLBACK_TTL_S = 86400
 
 
-def _span(seconds: float) -> str:
-    seconds = max(0, int(seconds))
-    if seconds >= 2 * 86400:
-        return f"{seconds // 86400} days"
-    if seconds >= 2 * 3600:
-        return f"{seconds // 3600} hours"
-    if seconds >= 120:
-        return f"{seconds // 60} minutes"
-    return "less than 2 minutes"
+def _store_call(config: Any, method: str, *args: Any, **kwargs: Any) -> Any:
+    """One call into the store, made whole in a worker thread: the store is
+    files on disk, and the portal's event loop serves everybody."""
+    return getattr(store_for(config), method)(*args, **kwargs)
 
 
 def _size(count: int) -> str:
@@ -72,7 +68,7 @@ def _row(entry: ChartEntry, base: str, now: float) -> dict[str, Any]:
         "permanent": entry.permanent,
         "expires": ("" if entry.expires is None
                     else datetime.fromtimestamp(entry.expires).strftime("%Y-%m-%d %H:%M:%S")),
-        "expires_in": "" if entry.expires is None else _span(entry.expires - now),
+        "expires_in": "" if entry.expires is None else span_text(entry.expires - now),
         "size": _size(entry.size),
         "link": f"{base}/charts/{entry.id}.png" if base else "",
     }
@@ -94,8 +90,9 @@ async def charts_view(request: Request) -> Response:
 
     config = admin_app.config
     charts_cfg = getattr(config, "charts", None)
-    store = store_for(config)
-    entries = store.entries()
+    # the store reads its directory: off the event loop, as the public link is
+    store = await asyncio.to_thread(store_for, config)
+    entries = await asyncio.to_thread(store.entries)
     base = (getattr(config.server, "public_url", "") or "").strip().rstrip("/")
     now = time.time()
     ttl = int(getattr(charts_cfg, "link_ttl", 86400) or 0)
@@ -105,7 +102,7 @@ async def charts_view(request: Request) -> Response:
         "links_enabled": bool(getattr(charts_cfg, "links", False)),
         "has_public_url": bool(base),
         "link_ttl": ttl,
-        "link_ttl_text": _span(ttl) if ttl else "",
+        "link_ttl_text": span_text(ttl) if ttl else "",
         "max_charts": int(getattr(charts_cfg, "max_charts", 200) or 200),
         "kept_count": sum(1 for e in entries if e.permanent),
         "total_size": _size(sum(e.size for e in entries)) if entries else "0 kB",
@@ -119,7 +116,7 @@ async def chart_image(request: Request) -> Response:
     admin_app, session, refused = _admin(request)
     if refused is not None:
         return refused
-    found = store_for(admin_app.config).get(request.path_params["chart_id"])
+    found = await asyncio.to_thread(_store_call, admin_app.config, "get", request.path_params["chart_id"])
     if found is None:
         return Response("This chart has expired or does not exist.", status_code=404)
     png, _entry = found
@@ -142,7 +139,7 @@ async def chart_delete(request: Request) -> Response:
     if refused is not None:
         return refused
     chart_id = request.path_params["chart_id"]
-    if valid_id(chart_id) and store_for(admin_app.config).delete(chart_id):
+    if valid_id(chart_id) and await asyncio.to_thread(_store_call, admin_app.config, "delete", chart_id):
         _audit(request, session, "chart.delete", chart_id)
         return admin_app.flash_redirect("/charts", "Chart deleted. Its link no longer works.")
     return admin_app.flash_redirect("/charts", "That chart no longer exists.", "warning")
@@ -153,7 +150,7 @@ async def chart_keep(request: Request) -> Response:
     if refused is not None:
         return refused
     chart_id = request.path_params["chart_id"]
-    if valid_id(chart_id) and store_for(admin_app.config).keep(chart_id):
+    if valid_id(chart_id) and await asyncio.to_thread(_store_call, admin_app.config, "keep", chart_id):
         _audit(request, session, "chart.keep", chart_id)
         return admin_app.flash_redirect("/charts", "The chart is kept: it no longer expires.")
     return admin_app.flash_redirect("/charts", "That chart no longer exists.", "warning")
@@ -165,9 +162,9 @@ async def chart_expire(request: Request) -> Response:
         return refused
     chart_id = request.path_params["chart_id"]
     ttl = int(getattr(getattr(admin_app.config, "charts", None), "link_ttl", 0) or 0) or FALLBACK_TTL_S
-    if valid_id(chart_id) and store_for(admin_app.config).expire_in(chart_id, ttl):
+    if valid_id(chart_id) and await asyncio.to_thread(_store_call, admin_app.config, "expire_in", chart_id, ttl):
         _audit(request, session, "chart.expire", chart_id, ttl_s=ttl)
-        return admin_app.flash_redirect("/charts", f"The chart now expires in {_span(ttl)}.")
+        return admin_app.flash_redirect("/charts", f"The chart now expires in {span_text(ttl)}.")
     return admin_app.flash_redirect("/charts", "That chart no longer exists.", "warning")
 
 
@@ -178,7 +175,7 @@ async def charts_delete_many(request: Request) -> Response:
         return refused
     form = await request.form()
     only_expiring = str(form.get("scope", "expiring")) != "all"
-    count = store_for(admin_app.config).delete_all(only_expiring=only_expiring)
+    count = await asyncio.to_thread(_store_call, admin_app.config, "delete_all", only_expiring=only_expiring)
     if count:
         _audit(request, session, "chart.delete_many", count=count,
                scope="expiring" if only_expiring else "all")

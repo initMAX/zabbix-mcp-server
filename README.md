@@ -1060,7 +1060,7 @@ Two tools answer the two questions an operator asks, each in one call:
 | `problem_active_get` | What is wrong **now**: problems on enabled triggers and hosts | `problem.get` |
 | `problem_history_get` (since v1.47) | What **happened** in a time range, resolved problems included | `event.get` |
 
-`problem_active_get` (and the raw `problem_get`) only know the present: a problem that was resolved is gone from them. `problem_history_get` returns every problem that **started** in the range (`period` such as `"24h"` or `"7d"`, or `time_from` / `time_till`), with `status` `"resolved"` or `"unresolved"`. A resolved one carries `resolved_time`, `duration` and `closed_manually`. Filters: `status`, `severities`, `hostids`, `groupids`, `limit` (up to 1000), `sortorder`. `truncated: true` says the range holds more than was returned (more than `limit`, or more than fits the server's response size limit).
+`problem_active_get` (and the raw `problem_get`) only know the present: a problem that was resolved is gone from them. `problem_history_get` returns every problem that **started** in the range (`period` such as `"24h"` or `"7d"`, or `time_from` / `time_till`), with `status` `"resolved"` or `"unresolved"`. A resolved one carries `resolved_time`, `duration` and `closed_manually`. It reads events, so a token with limited scopes needs `event` next to `problem` for it. Filters: `status`, `severities`, `hostids`, `groupids`, `limit` (up to 1000), `sortorder`. `truncated: true` says the range holds more than was returned (more than `limit`, or more than fits the server's response size limit).
 
 **Default severity.** Both tools return warning and above unless the call passes `severities`. An installation that only acts on, say, average and above can make that the default, for all Zabbix servers and per server:
 
@@ -1094,7 +1094,7 @@ In the portal: Settings - Charts. With `links = true`, a call with `output = "ur
  "mime_type": "image/png", "size_bytes": 48211, "expires_in_s": 86400, "note": "..."}
 ```
 
-and the picture never enters the conversation. `output = "image"` (the default) is unchanged and always available: it is the fallback for a client that cannot fetch a URL.
+and the picture never enters the conversation. When the store was full and an older chart had to make room for this one, the answer also carries `replaced_links` and says so in `note`. `output = "image"` (the default) is unchanged and always available: it is the fallback for a client that cannot fetch a URL.
 
 <table>
 <tr>
@@ -1106,7 +1106,7 @@ and the picture never enters the conversation. `output = "image"` (the default) 
 - **Off by default.** With links on, the server writes files to its data directory (`state/charts/`) and serves them on the MCP port.
 - **The link needs no token.** A picture embedded in a chat is fetched by a browser that has none. The 192 random bits in the link are the only credential (a capability URL, as for report downloads): whoever has the link sees the chart until it expires or is deleted. It is served as `image/png` only, never cached, with no referrer.
 - **A link needs an address somebody vouched for**: `[server].public_url`, or `X-Forwarded-Host` / `-Proto` from a proxy in `trusted_proxies`, exactly as for report downloads. Without one, a call that asks for a link is refused with the reason; a `default_output = "url"` falls back to the picture. Behind a proxy that forwards individual paths, forward `/charts/` too.
-- **Lifetime and room.** A chart lives for `link_ttl`; with `0` it is kept until an administrator deletes it. At `max_charts` a chart that expires is dropped for a new one, the oldest of the caller that holds the most. One MCP token or OAuth client holds at most half of `max_charts`; past that its own oldest chart makes room, so a busy client cannot take the links of the others. Kept charts are never dropped automatically: a store full of them refuses a new link and says so.
+- **Lifetime and room.** A chart lives for `link_ttl`; with `0` it is kept until an administrator deletes it. At `max_charts` a chart that expires is dropped for a new one, the oldest of the caller that holds the most. Where several MCP tokens or OAuth clients store charts, one of them holds at most half of `max_charts`; past that its own oldest chart makes room, so a busy client cannot take the links of the others. A caller that is alone in the store has all of it. Kept charts are never dropped automatically: a store full of them refuses a new link and says so.
 - **The Charts page of the portal** (administrators only) lists every stored chart with a preview, who rendered it (MCP token or OAuth client), from which Zabbix server, when it expires and its link, and lets an administrator keep a chart, let it expire or delete it. Switching `links` off makes every link answer 404 at once; the files stay until they expire or are deleted.
 - **Only what Zabbix returned as a PNG is stored**, and storing a chart is a row in the audit log (`chart.stored`).
 - **With the caller's own Zabbix token** the right to see the graph is checked under that token first, as before. The link that results is not bound to the caller: it is theirs to share.

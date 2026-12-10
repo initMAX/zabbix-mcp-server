@@ -197,13 +197,78 @@ class TestTheStore(_StoreCase):
         self.assertNotIn(alice[0].id, alive, "the oldest of the largest holder")
         self.assertTrue(all(c.id in alive for c in bob + carol + alice[1:]))
 
-    def test_one_caller_cannot_fill_the_store_with_kept_charts(self):
+    def test_among_several_callers_one_cannot_fill_the_store_with_kept_charts(self):
+        self.store.put(TINY_PNG, ttl_s=None, max_charts=10, owner="bob")
         for _ in range(5):
             self.store.put(TINY_PNG, ttl_s=None, max_charts=10, owner="alice")
         with self.assertRaises(ChartStoreError) as caught:
             self.store.put(TINY_PNG, ttl_s=None, max_charts=10, owner="alice")
         self.assertIn("one caller may hold", str(caught.exception))
+        self.assertIn("5 of [charts].max_charts = 10", str(caught.exception), "the limit that was hit")
         self.assertTrue(self.store.put(TINY_PNG, ttl_s=None, max_charts=10, owner="bob").permanent)
+
+    def test_a_caller_alone_in_the_store_has_all_of_it(self):
+        # one token, or no authentication: the usual installation
+        mine = [self.store.put(TINY_PNG, ttl_s=3600, max_charts=10, owner="alice") for _ in range(12)]
+        alive = {e.id for e in self.store.entries()}
+        self.assertEqual([m.id in alive for m in mine], [False] * 2 + [True] * 10)
+
+    def test_a_caller_alone_may_keep_as_many_as_the_store_holds(self):
+        for _ in range(10):
+            self.store.put(TINY_PNG, ttl_s=None, max_charts=10, owner="alice")
+        with self.assertRaises(ChartStoreError) as caught:
+            self.store.put(TINY_PNG, ttl_s=None, max_charts=10, owner="alice")
+        self.assertIn("10 of [charts].max_charts = 10.", str(caught.exception), "the whole store, said as it is")
+
+    def test_a_second_caller_does_not_cost_the_first_its_links_at_once(self):
+        mine = [self.store.put(TINY_PNG, ttl_s=3600, max_charts=10, owner="alice") for _ in range(8)]
+        self.store.put(TINY_PNG, ttl_s=3600, max_charts=10, owner="bob")
+        self.store.put(TINY_PNG, ttl_s=3600, max_charts=10, owner="alice")
+        alive = {e.id for e in self.store.entries()}
+        self.assertEqual([m.id in alive for m in mine], [False] + [True] * 7, "one out for the one in")
+        self.assertEqual(len([e for e in self.store.entries() if e.owner == "alice"]), 8)
+
+    def test_the_caller_is_told_which_charts_made_room(self):
+        first = self.store.put(TINY_PNG, ttl_s=3600, max_charts=2, owner="alice")
+        dropped: list = []
+        self.store.put(TINY_PNG, ttl_s=3600, max_charts=2, owner="alice", dropped=dropped)
+        self.assertEqual(dropped, [])
+        self.store.put(TINY_PNG, ttl_s=3600, max_charts=2, owner="alice", dropped=dropped)
+        self.assertEqual([d.id for d in dropped], [first.id])
+        expired: list = []
+        with mock.patch.object(charts_mod.time, "time", return_value=time.time() + 7200):
+            self.store.put(TINY_PNG, ttl_s=3600, max_charts=2, owner="alice", dropped=expired)
+        self.assertEqual(expired, [], "a chart that ran out on its own is not one that made room")
+
+    def test_two_first_uses_at_once_share_one_store(self):
+        import threading
+        from types import SimpleNamespace
+        config, made, gate = SimpleNamespace(), [], threading.Barrier(8)
+
+        class Slow(ChartStore):
+            def __init__(self, directory):
+                time.sleep(0.05)
+                super().__init__(directory)
+                made.append(self)
+
+        def first_use():
+            gate.wait()
+            charts_mod.store_for(config)
+
+        with mock.patch.object(charts_mod, "ChartStore", Slow), \
+                mock.patch.object(charts_mod, "default_directory", return_value=self.dir):
+            threads = [threading.Thread(target=first_use) for _ in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(len(made), 1)
+
+    def test_a_length_of_time_reads_the_same_everywhere(self):
+        for seconds, text in ((86400, "24 hours"), (9000, "150 minutes"), (7 * 86400, "7 days"),
+                              (3600, "1 hour"), (60, "1 minute"), (5400, "90 minutes"),
+                              (8873, "2 hours"), (5 * 86400 + 7, "5 days"), (45, "less than 2 minutes")):
+            self.assertEqual(charts_mod.span_text(seconds), text, seconds)
 
     def test_the_id_pattern_is_the_whole_string(self):
         self.assertTrue(charts_mod.valid_id("a" * 32))
@@ -263,6 +328,33 @@ class _ConfigCase(unittest.TestCase):
             path = Path(tmp) / "config.toml"
             path.write_text(_BASE.format(server=server, a=a, b=b, rest=rest))
             return config_mod.load_config(str(path))
+
+
+class TestAWrongTypeIsAConfigErrorNotATraceback(_ConfigCase):
+
+    def test_one_zabbix_server_with_text_for_a_timeout_is_skipped_not_fatal(self):
+        config = self.load(a='request_timeout = "five minutes"')
+        self.assertEqual(list(config.zabbix_servers), ["b"])
+        self.assertIn("[zabbix.a].request_timeout must be a whole number", config.skipped_zabbix_servers["a"])
+
+    def test_what_loaded_before_still_loads(self):
+        config = self.load(a='request_timeout = 7200', b='request_timeout = "45"',
+                           rest='[oauth]\naccess_token_ttl_seconds = 0\n[admin.ai]\nmax_tokens = 64000\n')
+        self.assertEqual((config.zabbix_servers["a"].request_timeout, config.zabbix_servers["b"].request_timeout),
+                         (7200, 45))
+        self.assertEqual((config.oauth.access_token_ttl_seconds, config.admin_ai.max_tokens), (3600, 64000))
+
+    def test_the_sections_that_stopped_the_load_with_a_traceback(self):
+        for rest, named in (('[oauth]\nrefresh_token_ttl_seconds = "a month"\n', "[oauth].refresh_token_ttl_seconds"),
+                            ('[admin.ai]\ntimeout = "long"\n', "[admin.ai].timeout"),
+                            ('[reporting.email]\nsmtp_port = "smtp"\n', "[reporting.email].smtp_port")):
+            with self.subTest(rest=rest):
+                with self.assertRaises(config_mod.ConfigError) as caught:
+                    self.load(rest=rest)
+                self.assertIn(named + " must be a whole number", str(caught.exception))
+        with self.assertRaises(config_mod.ConfigError) as caught:
+            self.load(server="log_level = 5")
+        self.assertIn("Invalid log_level 5", str(caught.exception))
 
 
 class TestChartSettings(_ConfigCase):

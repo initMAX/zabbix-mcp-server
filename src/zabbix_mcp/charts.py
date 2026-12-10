@@ -96,6 +96,45 @@ class ChartEntry:
     def expired(self, now: float | None = None) -> bool:
         return self.expires is not None and self.expires <= (time.time() if now is None else now)
 
+    @classmethod
+    def from_meta(cls, chart_id: str, meta: Any, *, created: float, expires: float | None,
+                  size: int) -> "ChartEntry":
+        """An entry from the metadata of a chart, as the tool passes it or
+        as it was read back from disk: the same cleaning either way."""
+        return cls(
+            id=chart_id, created=created, expires=expires, size=size,
+            server=_clean(meta.get("server")), graphid=_clean(meta.get("graphid")),
+            name=_clean(meta.get("name")), host=_clean(meta.get("host")),
+            period=_clean(meta.get("period")),
+            width=int(meta.get("width") or 0), height=int(meta.get("height") or 0),
+            created_by=_clean(meta.get("created_by")), created_kind=_clean(meta.get("created_kind")),
+            owner=_clean(meta.get("owner")),
+        )
+
+
+def span_text(seconds: float) -> str:
+    """A length of time for a sentence: "24 hours", "150 minutes", "7 days".
+
+    A whole number of a unit is said exactly (a configured lifetime is one);
+    anything else, such as the time a link has left, in the largest unit
+    there are two of. The tool's answer and the Charts page both use this,
+    so the same lifetime reads the same in both.
+    """
+    seconds = max(0, int(seconds))
+    if seconds >= 2 * 86400 and seconds % 86400 == 0:
+        return f"{seconds // 86400} days"
+    if seconds >= 3600 and seconds % 3600 == 0:
+        return "1 hour" if seconds == 3600 else f"{seconds // 3600} hours"
+    if seconds >= 60 and seconds % 60 == 0:
+        return "1 minute" if seconds == 60 else f"{seconds // 60} minutes"
+    if seconds >= 2 * 86400:
+        return f"{seconds // 86400} days"
+    if seconds >= 2 * 3600:
+        return f"{seconds // 3600} hours"
+    if seconds >= 120:
+        return f"{seconds // 60} minutes"
+    return "less than 2 minutes"
+
 
 def _clean(value: object) -> str:
     """Text of the metadata as it may be stored: one line, bounded."""
@@ -183,22 +222,8 @@ class ChartStore:
                 expires = None if expires is None else float(expires)
                 if not math.isfinite(created) or (expires is not None and not math.isfinite(expires)):
                     raise ValueError("a time that is not a number")
-                self._entries[chart_id] = ChartEntry(
-                    id=chart_id,
-                    created=created,
-                    expires=expires,
-                    size=png.stat().st_size,
-                    server=_clean(raw.get("server")),
-                    graphid=_clean(raw.get("graphid")),
-                    name=_clean(raw.get("name")),
-                    host=_clean(raw.get("host")),
-                    period=_clean(raw.get("period")),
-                    width=int(raw.get("width") or 0),
-                    height=int(raw.get("height") or 0),
-                    created_by=_clean(raw.get("created_by")),
-                    created_kind=_clean(raw.get("created_kind")),
-                    owner=_clean(raw.get("owner")),
-                )
+                self._entries[chart_id] = ChartEntry.from_meta(
+                    chart_id, raw, created=created, expires=expires, size=png.stat().st_size)
             except (OSError, ValueError, TypeError, AttributeError, OverflowError):
                 logger.warning("Chart metadata %s is not readable, the chart is removed", meta_path.name)
         leftovers = 0
@@ -230,12 +255,14 @@ class ChartStore:
     # -- what the tool uses -----------------------------------------------
 
     def put(self, png: bytes, *, ttl_s: int | None, max_charts: int = DEFAULT_MAX_CHARTS,
-            **meta: Any) -> ChartEntry:
+            dropped: list[ChartEntry] | None = None, **meta: Any) -> ChartEntry:
         """Store *png* and return its entry. ``ttl_s`` None keeps it for good.
 
         At the ceiling the oldest chart that expires makes room. Charts that
         are kept are never dropped for a new one: a store full of them
-        refuses, and says what to do about it.
+        refuses, and says what to do about it. The charts that made room
+        are appended to *dropped* when the caller passes a list: their links
+        stopped working before their time, which the caller may want to say.
         """
         if not isinstance(png, (bytes, bytearray)) or not bytes(png[:8]) == PNG_MAGIC:
             raise ChartStoreError("The Zabbix frontend did not return a PNG image, nothing was stored.")
@@ -245,10 +272,6 @@ class ChartStore:
                 "of a stored chart. Ask for a smaller width and height.")
         now = time.time()
         ceiling = max(1, int(max_charts))
-        # One caller can hold at most half of the store (all of a store of
-        # one): filling it up then costs that caller its own oldest links,
-        # not everybody else's.
-        share = ceiling if ceiling < 2 else max(1, ceiling // 2)
         owner = _clean(meta.get("owner"))
         with self._lock:
             self._ensure_dir()
@@ -258,18 +281,29 @@ class ChartStore:
             def drop(entry: ChartEntry) -> None:
                 del self._entries[entry.id]
                 self._remove_files(entry.id)
+                if dropped is not None:
+                    dropped.append(entry)
 
             own = [e for e in self._entries.values() if owner and e.owner == owner]
-            while owner and len(own) >= share:
+            # Where several callers store charts, one of them can hold at
+            # most half of the store: filling it up then costs that caller
+            # its own oldest links, not everybody else's. A caller that is
+            # alone in the store (one token, or no authentication at all)
+            # has all of it.
+            shared = len(own) < len(self._entries)
+            share = max(1, ceiling // 2) if shared and ceiling >= 2 else ceiling
+            if owner and len(own) >= share:
+                # one out for the one coming in: a caller that had the store
+                # to itself is not cut down to the share in one go when a
+                # second caller turns up
                 expiring = [e for e in own if not e.permanent]
                 if not expiring:
                     raise ChartStoreError(
                         f"This caller already holds {len(own)} charts that are kept without an expiry, "
-                        f"the most one caller may hold ([charts].max_charts = {ceiling}). An administrator "
-                        "can delete some on the Charts page of the admin portal.")
-                oldest = min(expiring, key=lambda e: e.created)
-                drop(oldest)
-                own.remove(oldest)
+                        f"the most one caller may hold here: {share} of [charts].max_charts = {ceiling}"
+                        + (", as other callers store charts too" if share < ceiling else "")
+                        + ". An administrator can delete some on the Charts page of the admin portal.")
+                drop(min(expiring, key=lambda e: e.created))
             while len(self._entries) >= ceiling:
                 expiring = [e for e in self._entries.values() if not e.permanent]
                 if not expiring:
@@ -284,17 +318,9 @@ class ChartStore:
                 biggest = max(held.values())
                 drop(min((e for e in expiring if held[e.owner] == biggest), key=lambda e: e.created))
             chart_id = secrets.token_urlsafe(24)
-            entry = ChartEntry(
-                id=chart_id, created=now,
-                expires=None if ttl_s is None else now + max(1, int(ttl_s)),
-                size=len(png),
-                server=_clean(meta.get("server")), graphid=_clean(meta.get("graphid")),
-                name=_clean(meta.get("name")), host=_clean(meta.get("host")),
-                period=_clean(meta.get("period")),
-                width=int(meta.get("width") or 0), height=int(meta.get("height") or 0),
-                created_by=_clean(meta.get("created_by")), created_kind=_clean(meta.get("created_kind")),
-                owner=owner,
-            )
+            entry = ChartEntry.from_meta(
+                chart_id, {**meta, "owner": owner}, created=now,
+                expires=None if ttl_s is None else now + max(1, int(ttl_s)), size=len(png))
             try:
                 self._write(self._png(chart_id), bytes(png))
                 self._save_meta_locked(entry)
@@ -398,6 +424,9 @@ class ChartStore:
             return sum(e.size for e in self._entries.values())
 
 
+_STORE_FOR_LOCK = threading.Lock()
+
+
 def default_directory() -> Path:
     """``state/charts`` of the server's data directory (see :mod:`zabbix_mcp.paths`)."""
     from zabbix_mcp import paths
@@ -410,6 +439,11 @@ def store_for(config: Any) -> ChartStore:
     store does: two servers in one process have two configs and two stores."""
     store = getattr(config, "_chart_store", None)
     if store is None:
-        store = ChartStore(default_directory())
-        object.__setattr__(config, "_chart_store", store)
+        # Two first uses at once would make two stores over one directory,
+        # and each would clear away the other's half-written chart.
+        with _STORE_FOR_LOCK:
+            store = getattr(config, "_chart_store", None)
+            if store is None:
+                store = ChartStore(default_directory())
+                object.__setattr__(config, "_chart_store", store)
     return store

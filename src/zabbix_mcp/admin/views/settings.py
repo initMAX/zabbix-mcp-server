@@ -220,9 +220,14 @@ def _validate_list_entry(key: str, entry: str) -> str | None:
             return f"Trusted proxy '{entry}' is not an IPv4 / IPv6 address or CIDR range."
         return None
     if key == "default_scopes":
-        from zabbix_mcp.config import TOOL_GROUPS
-        if entry != "*" and entry not in TOOL_GROUPS:
-            return (f"'{entry}' is not a scope. Use * or one of: " + ", ".join(TOOL_GROUPS) + ".")
+        # What the loader takes, no less: *, a tool group, or one tool
+        # prefix or tool name, in any letter case. A config written by
+        # hand with "problem" in it has to stay saveable from here.
+        from zabbix_mcp.config import TOOL_GROUPS, _expand_tool_groups
+        known = set(TOOL_GROUPS) | set(_expand_tool_groups(list(TOOL_GROUPS)))
+        if entry != "*" and entry.lower() not in known:
+            return (f"'{entry}' is not a scope. Use *, a tool group ("
+                    + ", ".join(TOOL_GROUPS) + ") or the name of one tool or tool prefix.")
         return None
     if key == "additional_hosts":
         from zabbix_mcp.config import validate_additional_host
@@ -264,7 +269,8 @@ def _validate_list_entry(key: str, entry: str) -> str | None:
         from zabbix_mcp.config import TOOL_GROUPS, _expand_tool_groups
         all_groups = set(TOOL_GROUPS.keys())
         all_tools = set(_expand_tool_groups(list(TOOL_GROUPS.keys())))
-        if entry not in all_groups and entry not in all_tools:
+        # any letter case, as the loader reads it
+        if entry.lower() not in all_groups and entry.lower() not in all_tools:
             return f"'{entry}' is not a known tool or tool group."
         return None
     return None
@@ -699,6 +705,13 @@ async def settings_update(request: Request) -> Response:
                 config_section[key] = key in form
             elif key in LIST_KEYS:
                 raw = str(form.get(key, "")).strip()
+                if key == "default_scopes" and key in form and not raw.strip(", \n"):
+                    # An empty list removes the key, and without the key the
+                    # loader's default is "*": clearing the field to hand out
+                    # nothing would hand out everything.
+                    return await _invalid(
+                        "Scopes of a new client cannot be empty: without the option a new client "
+                        "may ask for everything. Type * for that, or the scopes it may ask for.")
                 if raw:
                     # Tools list comes from the drag-and-drop bubbles
                     # which use newline separators; everything else

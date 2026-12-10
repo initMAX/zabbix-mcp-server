@@ -560,9 +560,10 @@ class AdminApp:
                 from zabbix_mcp.admin.config_writer import load_config_document, TOMLKIT_AVAILABLE
                 if TOMLKIT_AVAILABLE:
                     doc = load_config_document(self.config_path)
-                    update_check_enabled = bool(
-                        doc.get("admin", {}).get("update_check_enabled", True)
-                    )
+                    # a quoted "false" is off too, as for every other switch
+                    from zabbix_mcp.config import parse_bool
+                    update_check_enabled = parse_bool(
+                        doc.get("admin", {}).get("update_check_enabled", True), True) is not False
             except Exception:
                 pass
             get_checker().start(enabled=update_check_enabled)
@@ -678,7 +679,9 @@ class AdminApp:
         if "admin.update_check_enabled" in changed:
             try:
                 from zabbix_mcp.admin.update_check import get_checker
-                enabled = bool(((info.get("raw") or {}).get("admin") or {}).get("update_check_enabled", True))
+                from zabbix_mcp.config import parse_bool
+                enabled = parse_bool(((info.get("raw") or {}).get("admin") or {}).get("update_check_enabled", True),
+                                     True) is not False
                 get_checker().start(enabled=enabled)
             except Exception:
                 logger.debug("Update checker not switched", exc_info=True)
@@ -709,7 +712,7 @@ class AdminApp:
         )
         from zabbix_mcp.admin.views.oauth_clients import (
             oauth_clients_list, oauth_client_detail, oauth_client_revoke,
-            oauth_client_scope_update, oauth_client_settings_update, oauth_enable,
+            oauth_client_scope_update, oauth_client_settings_update, oauth_disable, oauth_enable,
         )
 
         routes = [
@@ -768,6 +771,7 @@ class AdminApp:
             Route("/audit/export", audit_export),
             Route("/oauth-clients", oauth_clients_list, methods=["GET"]),
             Route("/oauth-clients/enable", oauth_enable, methods=["POST"]),
+            Route("/oauth-clients/disable", oauth_disable, methods=["POST"]),
             Route("/oauth-clients/{client_id}", oauth_client_detail, methods=["GET"]),
             Route("/oauth-clients/{client_id}/scope", oauth_client_scope_update, methods=["POST"]),
             Route("/oauth-clients/{client_id}/settings", oauth_client_settings_update, methods=["POST"]),
@@ -1167,7 +1171,11 @@ class AdminApp:
 
         user_data = admin_users.get(username)
         from zabbix_mcp.admin.auth import verify_password_timed
-        if not verify_password_timed(password, (user_data or {}).get("password_hash") or None) or not user_data:
+        # A disabled user is refused here, with the same words as a wrong
+        # password: the session check would end the session on the next
+        # request anyway, after a "login_success" row that was not one.
+        if (not verify_password_timed(password, (user_data or {}).get("password_hash") or None)
+                or not user_data or user_data.get("disabled")):
             self.rate_limiter.record_attempt(client_ip)
             logger.warning("Failed login attempt for user '%s' from %s", username, client_ip)
             write_audit("login_failure", user=username, ip=client_ip)

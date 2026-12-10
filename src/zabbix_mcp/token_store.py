@@ -195,6 +195,9 @@ class TokenInfo:
     # read-only token may do only when allowed here, without any other write.
     allow_report: bool = True
     allow_report_email: bool = False
+    # When the portal created the token (ISO 8601, UTC); None for a token
+    # written by hand. Shown on the token's page, nothing else reads it.
+    created_at: str | None = None
     # Zone this token's caller lives in (issue #75): ``<field>_local``
     # renderings and zone-less date inputs use it. Wins over the Zabbix
     # entry's and ``[server]``'s ``timezone``. None = inherit.
@@ -352,6 +355,7 @@ class TokenStore:
                 allow_raw_json=allow_raw_json_val,
                 allow_report=allow_report_val,
                 allow_report_email=allow_report_email_val,
+                created_at=(str(cfg.get("created_at")) if cfg.get("created_at") else None),
                 timezone=tz_val,
             )
 

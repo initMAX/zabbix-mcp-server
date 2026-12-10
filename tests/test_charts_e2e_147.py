@@ -181,10 +181,21 @@ class TestAChartBehindALink(_LinksOn):
                 self.assertEqual(status, 404)
                 self.assertNotIn(b"api_token", body)
 
-    def test_past_its_share_a_callers_oldest_link_stops_working(self):
-        # max_charts = 3: one caller holds at most one (half, rounded down)
-        urls = [self.render(output="url")["url"] for _ in range(3)]
-        self.assertEqual([self.fetch(url)[0] for url in urls], [404, 404, 200])
+    def test_past_the_ceiling_the_oldest_link_stops_working(self):
+        # max_charts = 3, and one caller alone in the store has all three
+        answers = [self.render(output="url") for _ in range(4)]
+        urls = [a["url"] for a in answers]
+        self.assertEqual([self.fetch(url)[0] for url in urls], [404, 200, 200, 200])
+        # the answer that cost an older link says so, the others do not
+        # the answer that cost an older link says so (the store of this class
+        # may hold charts of the tests before, so only the last one is certain)
+        self.assertEqual(answers[3].get("replaced_links"), 1)
+        self.assertIn("1 older chart link(s) stopped working (your own oldest)", answers[3]["note"])
+        self.assertIn("the store holds 3 charts", answers[3]["note"])
+        for answer in answers:
+            self.assertEqual("replaced_links" in answer, "stopped working" in answer["note"])
+        row = [json.loads(line) for line in self.audit.read_text().splitlines() if '"chart.stored"' in line][-1]
+        self.assertEqual(row["details"]["replaced_links"], 1)
 
     def test_what_the_frontend_returns_instead_of_a_png_is_not_stored(self):
         self.zabbix.chart = (b"<html><script>alert(1)</script></html>", "image/png")
@@ -239,9 +250,30 @@ class TestLinksAreOffByDefault(_Case):
         self.assertEqual(self.server.get("/charts/" + "a" * 32 + ".png")[0], 404)
 
 
+TOKEN_PROBLEMS = "e2e-charts-token-problems-0123456789abcdef"
+TOKEN_EVENTS_TOO = "e2e-charts-token-events-too-0123456789abcdef"
+
+
 class TestProblemHistoryEndToEnd(_Case):
     SERVER = 'problem_min_severity = "average"'
-    BODY = '\n[zabbix.loud]\nurl = "ZABBIX"\napi_token = "good-token"\nproblem_min_severity = "off"\n'
+    BODY = ('\n[zabbix.loud]\nurl = "ZABBIX"\napi_token = "good-token"\nproblem_min_severity = "off"\n'
+            + _token_section("problems", TOKEN_PROBLEMS).replace('scopes = ["*"]', 'scopes = ["problem"]')
+            + _token_section("events_too", TOKEN_EVENTS_TOO).replace('scopes = ["*"]', 'scopes = ["problem", "event"]'))
+
+    def test_it_reads_events_and_so_needs_the_scope_for_them(self):
+        # it is event.get underneath, with who closed the problem: a token
+        # that may read problems but not events does not get it this way
+        narrow = _session(self.server, token=TOKEN_PROBLEMS)
+        is_error, text = _tool(self.server, narrow, "problem_history_get", {}, token=TOKEN_PROBLEMS)
+        self.assertTrue(is_error, text)
+        self.assertIn("scope does not include ['event']", text)
+        self.assertFalse([m for m, _p in self.zabbix.asked if m == "event.get"], "nothing was asked of Zabbix")
+        is_error, text = _tool(self.server, narrow, "problem_active_get", {}, token=TOKEN_PROBLEMS)
+        self.assertFalse(is_error, text)
+        both = _session(self.server, token=TOKEN_EVENTS_TOO)
+        is_error, text = _tool(self.server, both, "problem_history_get", {}, token=TOKEN_EVENTS_TOO)
+        self.assertFalse(is_error, text)
+        self.assertEqual(_payload(text)["count"], 2)
 
     def asked(self) -> dict:
         return [params for method, params in self.zabbix.asked

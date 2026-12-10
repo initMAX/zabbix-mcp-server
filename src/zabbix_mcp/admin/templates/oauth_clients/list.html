@@ -15,6 +15,11 @@
     </div>
 </div>
 
+{% if oauth_waits_for_restart %}
+<div class="alert alert-warning" role="status" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); color:var(--text-primary);">
+    OAuth is switched <strong>{{ 'off' if oauth_enabled else 'on' }}</strong> in <code>config.toml</code> and still <strong>{{ 'on' if oauth_enabled else 'off' }}</strong> in the running server: the change takes effect when the server restarts.
+</div>
+{% endif %}
 {% if not oauth_enabled %}
 <div class="card">
     <h2 class="card-title">
@@ -229,9 +234,35 @@
     {% endif %}
 </div>
 
+{% if can_enable and not oauth_waits_for_restart %}
+<div class="card" style="margin-top: 16px;">
+    <h2 class="card-title">Switch OAuth off</h2>
+    <p class="text-muted text-sm" style="margin-top: 8px;">
+        Takes the OAuth endpoints away at the next restart: every OAuth client (ChatGPT, Claude connectors, ...) stops working until OAuth is switched on again. MCP tokens are not affected, and the registered clients and their settings are kept.
+    </p>
+    <form id="oauth-disable-form" method="post" action="/oauth-clients/disable" style="margin-top: 12px;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="button" class="btn btn-danger" id="oauth-disable-btn">Switch OAuth off</button>
+    </form>
+</div>
+{% endif %}
+
 {% endif %}
 
 <script>
+(function() {
+    var off = document.getElementById('oauth-disable-btn');
+    if (!off) return;
+    off.addEventListener('click', function() {
+        showConfirm(
+            'Switch OAuth off',
+            'Every OAuth client stops working at the next restart of the server. MCP tokens keep working, and the registered clients are kept.',
+            'Switch off',
+            'btn-danger',
+            function() { document.getElementById('oauth-disable-form').submit(); }
+        );
+    });
+})();
 // Revoke confirmation - reuses the showConfirm modal helper from
 // base.html so the dialog matches every other destructive action
 // in the portal (Restart, Delete token, ...) instead of the bare
