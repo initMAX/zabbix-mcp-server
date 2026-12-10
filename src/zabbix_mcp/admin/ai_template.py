@@ -64,6 +64,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib import request as urllib_request
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
 
 logger = logging.getLogger("zabbix_mcp.admin.ai")
 
@@ -329,16 +330,21 @@ class OpenAIProvider:
     # a base URL a caller gave: connect to public addresses only
     public_only: bool = False
 
+    def _token_key(self) -> str:
+        """The name of the output limit: by the HOST of the address, not by
+        whether the address contains "api.openai.com" somewhere."""
+        try:
+            host = (urlparse(self.base_url).hostname or "").lower()
+        except ValueError:
+            host = ""
+        return "max_completion_tokens" if host == "api.openai.com" else "max_tokens"
+
     def generate(self, system: str, user: str) -> str:
         # Some OpenAI-compatible backends (Ollama, older forks)
         # reject `max_completion_tokens` and only accept the legacy
         # `max_tokens` key. Use the legacy key except for canonical
         # OpenAI where the new one is required for gpt-5.
-        token_key = (
-            "max_completion_tokens"
-            if "api.openai.com" in self.base_url
-            else "max_tokens"
-        )
+        token_key = self._token_key()
         payload = {
             "model": self.model,
             token_key: self.max_tokens,

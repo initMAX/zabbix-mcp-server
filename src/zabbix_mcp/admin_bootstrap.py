@@ -158,12 +158,11 @@ def _bootstrap(config_path: Path | str | None) -> None:
         )
         return
 
-    # Print the credentials prominently. We write directly to stderr as well
-    # as logging, because the configured log_file might send logger output to
-    # a file (e.g. /var/log/zabbix-mcp/server.log inside a container), in
-    # which case operators running `podman logs` / `docker logs` would not
-    # see the banner. Writing to stderr guarantees visibility in both
-    # container log streams and systemd journalctl.
+    # The generated password is shown once, on standard error only: that is
+    # the terminal, `docker logs` / `podman logs`, or the journal of the
+    # service. It is NOT handed to the logger, whose output may be a log
+    # file that is rotated, shipped elsewhere and read by more people than
+    # the one who installs the server.
     banner = "=" * 70
     lines = [
         banner,
@@ -177,15 +176,22 @@ def _bootstrap(config_path: Path | str | None) -> None:
         f"[admin.users.admin] in {path} directly.",
         banner,
     ]
-    for line in lines:
-        logger.warning(line)
-    # Also write to stderr so the banner shows up in `podman logs` / stdio
-    # transports even when log_file is set.
+    shown = True
     try:
         sys.stderr.write("\n" + "\n".join(lines) + "\n\n")
         sys.stderr.flush()
-    except Exception:
-        pass
+    except Exception:  # noqa: BLE001 - no standard error to write to
+        shown = False
+    if shown:
+        logger.warning(
+            "Admin bootstrap: the first administrator '%s' was created in %s. Its generated "
+            "password was printed once on standard error (the terminal, `docker logs`, "
+            "`journalctl`); it is not repeated here.", _ADMIN_USERNAME, path)
+    else:
+        logger.warning(
+            "Admin bootstrap: the first administrator '%s' was created in %s, but its generated "
+            "password could not be shown (no standard error). Set a password hash in "
+            "[admin.users.%s] by hand.", _ADMIN_USERNAME, path, _ADMIN_USERNAME)
 
 
 def _generate_password() -> str:

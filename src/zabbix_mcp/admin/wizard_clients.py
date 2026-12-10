@@ -508,6 +508,49 @@ Authentication:  OAuth
         "notes": "",
         "checked": "2026-12",
     },
+    "kilo": {
+        "name": "Kilo (Kilo Code)",
+        "vendor": "Kilo",
+        "format": "json",
+        "transports": ["http"],
+        "auth_modes": ["bearer", "oauth"],
+        "config_paths": {
+            "user": "~/.config/kilo/kilo.jsonc",
+            "project": "kilo.jsonc or .kilo/kilo.jsonc (in your project root)",
+            "ui": "Kilo panel → Settings → MCP → Add Server → Remote (HTTP)",
+        },
+        "template": """{
+  "mcp": {
+    "{{ server_key }}": {
+      "type": "remote",
+      "url": "{{ url }}",
+      "enabled": true{% if token or zabbix_token %},
+      "oauth": false,
+      "headers": {
+{%- if token %}
+        "Authorization": "Bearer {{ token }}"{% if zabbix_token %},{% endif %}
+{%- endif %}
+{%- if zabbix_token %}
+        "X-Zabbix-Token": "{{ zabbix_token }}"
+{%- endif %}
+      }{% endif %}
+    }
+  }
+}""",
+        "instructions": [
+            "Open `{config_path}` in a text editor (create it if it does not exist). The VS Code extension and the Kilo CLI read the same file.",
+            "Merge the `mcp` entry shown here into it. `\"oauth\": false` tells Kilo to use the header and not to start a sign-in.",
+            "Save the file. The server appears in Kilo under Settings → MCP.",
+            "Or add it in the extension instead: Settings → MCP → Add Server → Remote (HTTP), with the address and the `Authorization` header from the snippet.",
+        ],
+        "oauth_instructions": [
+            "Open `{config_path}` in a text editor and merge the entry shown here (the address only, no token).",
+            "Connect to the server in Kilo. It shows that the server needs a sign-in and offers to start it; a browser opens at the sign-in page of this server.",
+            "Sign in with your Zabbix MCP admin-portal user and allow the access.",
+        ],
+        "notes": "This is the `kilo.jsonc` format of the current Kilo. An older Kilo Code with `mcp_settings.json` takes the Roo Code snippet.",
+        "checked": "2026-12",
+    },
     # =====================================================================
     # Standalone desktop and server apps
     # =====================================================================

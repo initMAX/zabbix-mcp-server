@@ -49,7 +49,7 @@ The server runs as a standalone HTTP service. AI clients connect to it over the 
 
 - **Complete API coverage** - All 68 Zabbix API groups (241 tools): hosts, problems, triggers, templates, users, dashboards, and more
 - **Extension tools** (15) - **Pre-correlated views**: `host_status_get`, `hostgroup_overview_get`, `infrastructure_summary_get`, `item_history_summary_get`, `problem_active_get`, `problem_history_get` (fold 3-5 raw API calls into one round-trip). Plus `graph_render` (PNG export, inline or [behind a link](#charts-behind-a-link)), `anomaly_detect` (z-score analysis), `capacity_forecast` (linear regression), `item_threshold_search` (filter items by `lastvalue` thresholds), `report_generate` (PDF reports), `action_prepare`/`action_confirm` (two-step write approval), `health_check` (server diagnostics) and `zabbix_raw_api_call` (admin escape hatch for un-wrapped methods).
-- **Admin web portal** - Full web UI on port 9090 for managing tokens, users, servers, templates, settings, and audit log; dark/light mode; point-and-click **Client MCP Wizard (beta)** that generates copy-paste-ready config snippets for 19 AI clients (Claude, Codex, ChatGPT, VS Code, Cursor, Cline, Roo Code, Zed, JetBrains, Gemini CLI, opencode, goose, LM Studio, Open WebUI, LibreChat, n8n, ...)
+- **Admin web portal** - Full web UI on port 9090 for managing tokens, users, servers, templates, settings, and audit log; dark/light mode; point-and-click **Client MCP Wizard (beta)** that generates copy-paste-ready config snippets for 20 AI clients (Claude, Codex, ChatGPT, VS Code, Cursor, Cline, Roo Code, Zed, JetBrains, Gemini CLI, opencode, goose, LM Studio, Open WebUI, LibreChat, n8n, ...)
 - **Multi-token authentication** - Named tokens with scopes, IP restrictions, server binding, expiry; managed via admin portal, CLI (`generate-token`), or config.toml
 - **Multi-server support** - Connect to multiple Zabbix instances (production, staging, ...) with separate tokens
 - **HTTP + SSE transports** - Streamable HTTP (recommended) and SSE for clients like n8n that lack session management
@@ -559,7 +559,7 @@ The installer generates an admin password automatically. To reset: `sudo ./deplo
 | MCP Tokens | Create, revoke, per-token scope control (group + individual tool level), **per-token Zabbix server binding**, IP restrictions, expiry, read-only flag; legacy token migration with tooltip |
 | Tool Exposure | Drag & drop bubble UI for enabling/disabling tools globally and per-token; groups + individual tool prefixes; globally disabled tools shown as locked in token scopes |
 | Zabbix Servers | Connection status with **API + token validation** (detects "API online but token invalid"), version display, test connection, add/edit/delete |
-| Client MCP Wizard (beta) | Point-and-click generator: pick a Zabbix server -> pick a token (or skip auth) -> pick one of 19 AI clients -> get a copy-paste-ready config snippet + per-client install instructions. Handles URL composition, `0.0.0.0` host override, transport picker, token substitution in the snippet and curl test. **Feedback wanted** - please report issues at https://github.com/initMAX/zabbix-mcp-server/issues. |
+| Client MCP Wizard (beta) | Point-and-click generator: pick a Zabbix server -> pick a token (or skip auth) -> pick one of 20 AI clients -> get a copy-paste-ready config snippet + per-client install instructions. Handles URL composition, `0.0.0.0` host override, transport picker, token substitution in the snippet and curl test. **Feedback wanted** - please report issues at https://github.com/initMAX/zabbix-mcp-server/issues. |
 | Users | Admin / operator / viewer roles; password complexity enforcement (10+ chars, uppercase, digit) |
 | Report Templates | Built-in + custom templates, GrapesJS visual editor with Zabbix blocks, HTML code editor, variable picker, server-side Jinja2 preview |
 | Settings | All config.toml sections editable — MCP Server, TLS & Security, Tool Exposure (allowlist + denylist), PDF Reports & Branding, Admin Portal |
@@ -575,11 +575,11 @@ All changes are written back to `config.toml` (preserving comments and formattin
 
 > **Beta** - introduced in v1.20 with 14 supported clients and wide test coverage, but we are still collecting real-world feedback on the per-client snippets, the OAuth-vs-Bearer handling (especially Claude Desktop + ChatGPT), and edge cases around Docker / NAT / reverse-proxy host overrides. Please report issues at https://github.com/initMAX/zabbix-mcp-server/issues so we can graduate it out of beta.
 
-A standalone page at `/wizard` (sidebar entry **Client MCP Wizard**) that replaces hand-editing JSON / TOML config files for 19 AI clients. Single-page progressive disclosure in four steps:
+A standalone page at `/wizard` (sidebar entry **Client MCP Wizard**) that replaces hand-editing JSON / TOML config files for 20 AI clients. Single-page progressive disclosure in four steps:
 
 1. **Pick a Zabbix server** - cards list all `[zabbix.*]` entries from `config.toml`.
 2. **Pick an MCP token** - cards show every token whose `allowed_servers` includes the chosen server, plus per-token scope chips (groups + individual prefixes), IP restrictions, and expiry. When the MCP server is in no-auth mode, a **Continue without token** card generates a tokenless snippet; when auth is enabled, the **+ Create new token** card chains into `/tokens/create?return_to=/wizard` and comes back with the new token pre-filled via a URL fragment (never sent to the server).
-3. **Pick your AI client** - grid of 19 cards: Claude Code, Claude Desktop / claude.ai, OpenAI Codex, ChatGPT, VS Code / GitHub Copilot, Cursor, Cline, Roo Code, Zed, JetBrains AI Assistant, Gemini CLI, opencode, goose, LM Studio, Open WebUI, LibreChat, 5ire, n8n, Generic MCP Client. A card says whether the client can sign in through OAuth.
+3. **Pick your AI client** - grid of 20 cards: Claude Code, Claude Desktop / claude.ai, OpenAI Codex, ChatGPT, VS Code / GitHub Copilot, Cursor, Cline, Roo Code, Zed, JetBrains AI Assistant, Gemini CLI, opencode, Kilo, goose, LM Studio, Open WebUI, LibreChat, 5ire, n8n, Generic MCP Client. A card says whether the client can sign in through OAuth.
 4. **Copy the config** - host override picker when `[server].host = 0.0.0.0` (Docker container IPs are de-emphasized with a manual-entry input on top), transport picker with a "detected" badge on the running transport, per-client install instructions on the left, syntax-highlighted snippet on the right with a copy-on-hover overlay icon, download-as-file button, and a matching curl quick-test block. Both code blocks substitute a pasted Bearer token live so the operator can verify before copying.
 
 Where a Zabbix server takes [the caller's own Zabbix token](#calls-under-the-callers-own-zabbix-user-optional), step 4 offers the snippet with the `X-Zabbix-Token` header in the place that client takes custom headers (it is in by default when the picked server refuses calls without it), and says so when a client cannot send one (ChatGPT, a Claude connector, Open WebUI). stdio is explained as what it is: a separate server process the client starts on its own machine.
@@ -660,7 +660,7 @@ python3 -m venv /opt/zabbix-mcp/venv
 
 ## Connecting AI Clients
 
-> **Recommended (beta):** use the **[Client MCP Wizard](#client-mcp-wizard-beta)** in the admin portal at `/wizard`. It generates copy-paste-ready config snippets for 19 AI clients (Claude Desktop, Codex, Cursor, Cline, VS Code Copilot, JetBrains AI, Goose, Open WebUI, 5ire, Gemini CLI, n8n, Claude Code, ChatGPT, Generic) with the correct URL, transport, and Bearer header substitution. Still beta - feedback welcome at https://github.com/initMAX/zabbix-mcp-server/issues. The manual instructions below stay for reference.
+> **Recommended (beta):** use the **[Client MCP Wizard](#client-mcp-wizard-beta)** in the admin portal at `/wizard`. It generates copy-paste-ready config snippets for 20 AI clients (Claude Desktop, Codex, Cursor, Cline, VS Code Copilot, JetBrains AI, Goose, Open WebUI, 5ire, Gemini CLI, n8n, Claude Code, ChatGPT, Generic) with the correct URL, transport, and Bearer header substitution. Still beta - feedback welcome at https://github.com/initMAX/zabbix-mcp-server/issues. The manual instructions below stay for reference.
 
 The server uses the **Streamable HTTP** transport by default and listens on `http://127.0.0.1:8080/mcp`. SSE transport is also available (`http://127.0.0.1:8080/sse`) for clients that do not support Streamable HTTP session management.
 
@@ -833,7 +833,7 @@ http_headers = { Authorization = "Bearer zmcp_your-token-here" }
 
 ##### Other clients
 
-Cursor, Cline, Roo Code, Zed, JetBrains AI Assistant, Gemini CLI, opencode, goose, LM Studio, Open WebUI, LibreChat, n8n, ChatGPT: the same URL and `Authorization` header, each in its own file and spelling (Cline wants `"type": "streamableHttp"`, Roo Code `"streamable-http"`, Gemini CLI the key `httpUrl`, ...). The [Client MCP Wizard](#client-mcp-wizard-beta) writes the exact snippet for each and says when it was last compared with the client's documentation.
+Cursor, Cline, Roo Code, Zed, JetBrains AI Assistant, Gemini CLI, opencode, Kilo, goose, LM Studio, Open WebUI, LibreChat, n8n, ChatGPT: the same URL and `Authorization` header, each in its own file and spelling (Cline wants `"type": "streamableHttp"`, Roo Code `"streamable-http"`, Gemini CLI the key `httpUrl`, ...). The [Client MCP Wizard](#client-mcp-wizard-beta) writes the exact snippet for each and says when it was last compared with the client's documentation.
 
 #### Programmatic clients (Python scripts, n8n, raw JSON output)
 

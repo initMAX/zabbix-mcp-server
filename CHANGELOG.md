@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.47.1 - 2026-12-10
+
+A small follow-up of v1.47: one more client in the wizard, and three findings of the code scanning (CodeQL) that was switched on for the repository with that release. Nothing to change on upgrade.
+
+### Added
+
+- **Kilo in the client wizard** (20 clients now): the `kilo.jsonc` entry of the current Kilo (VS Code extension and CLI), with a token or with OAuth sign-in.
+
+### Security
+
+- **The password of the first administrator is no longer written to the log file.** When the server starts with the portal on and no user (a container without the installer), it creates `admin` with a generated password and shows it once. It was handed to the logger as well, so with `log_file` set it stayed in a file that is rotated and possibly shipped elsewhere. It is printed on standard error only now (the terminal, `docker logs`, `journalctl`), and the log says where to look. If you started a server this way and still use that generated password, change it.
+- **A malformed `[oauth_clients.<id>]` in `config.toml` could put the value of the refused field into the log**, the client secret included when that was the field of the wrong type. The message names the fields and what is wrong with them now, never their values. Entries the server writes itself were not affected, only a hand-edited one.
+
+### Changed
+
+- **`[admin.ai]`: the OpenAI parameter name is chosen by the host of `base_url`**, not by whether the address contains `api.openai.com` somewhere. No effect on a real configuration; a proxy whose address merely contained that text was treated as OpenAI.
+- **`SECURITY.md`: a vulnerability can be reported through GitHub's private reporting** (the Report a vulnerability button), next to the e-mail address.
+
 ## v1.47 - 2026-12-10
 
 Three of the four requests of [#121](https://github.com/initMAX/zabbix-mcp-server/issues/121) by @metehan25, all additions and all off until switched on: `graph_render` can answer with a link instead of base64, `problem_history_get` returns the problems of a past time range with resolved ones included, and the default severity of the problem tools can be set for the installation and per Zabbix server.

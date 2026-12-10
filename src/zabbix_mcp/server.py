@@ -399,6 +399,22 @@ _RANGE_END_FIELDS: frozenset[str] = frozenset({
 })
 
 
+def _validation_summary(exc: Exception) -> str:
+    """What a failed model validation was about, without the values it refused."""
+    errors = getattr(exc, "errors", None)
+    if not callable(errors):
+        return type(exc).__name__
+    try:
+        found = errors(include_input=False, include_url=False, include_context=False)
+    except Exception:  # noqa: BLE001 - not a pydantic error after all
+        return type(exc).__name__
+    parts = []
+    for e in found[:8]:
+        where = ".".join(str(x) for x in e.get("loc", ())) or "(entry)"
+        parts.append(f"{where}: {e.get('type', 'invalid')}")
+    return "; ".join(parts) or type(exc).__name__
+
+
 def _shift_datetime(dt: datetime, amount: int, unit: str) -> datetime:
     if unit == "M":
         total = dt.year * 12 + (dt.month - 1) + amount
@@ -6061,7 +6077,11 @@ def run_server(
                     try:
                         ci = OAuthClientInformationFull.model_validate(body)
                     except Exception as exc:
-                        logger.warning("Skipping malformed [oauth_clients.%s]: %s", cid, exc)
+                        # which fields and why, never what was in them: a
+                        # pydantic error quotes the value it refused, and one
+                        # of the fields is the client secret
+                        logger.warning("Skipping malformed [oauth_clients.%s]: %s", cid,
+                                       _validation_summary(exc))
                         continue
                     if allowed_ips:
                         object.__setattr__(ci, "_allowed_ips", list(allowed_ips))

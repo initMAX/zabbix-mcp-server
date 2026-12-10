@@ -6,10 +6,10 @@ If you discover a security vulnerability in Zabbix MCP Server, please report it 
 
 **Do not open a public GitHub issue for security vulnerabilities.**
 
-Instead, contact us directly:
+Instead, report it privately, in one of two ways:
 
-- **Email:** [info@initmax.com](mailto:info@initmax.com)
-- **Subject:** `[SECURITY] Zabbix MCP Server — <brief description>`
+- **GitHub (preferred):** the **Report a vulnerability** button on the [Security tab](https://github.com/initMAX/zabbix-mcp-server/security/advisories/new) of the repository. The report is visible only to you and to the maintainers, and the fix and the advisory are prepared in the same place.
+- **Email:** [info@initmax.com](mailto:info@initmax.com), subject `[SECURITY] Zabbix MCP Server - <brief description>`
 
 We will acknowledge your report within 48 hours and work with you on a fix.
 
@@ -174,8 +174,8 @@ Fixes, security fixes included, are released as a new version; older versions ar
 
 | Version | Supported |
 |---|---|
-| 1.47 (latest) | Yes |
-| 1.30 - 1.46.1 | Upgrade to the latest version |
+| 1.47.1 (latest) | Yes |
+| 1.30 - 1.47 | Upgrade to the latest version |
 | < 1.30 | No |
 
 Releases that fixed a privately reported vulnerability (other releases carry smaller hardening too, see the Security sections of the changelog):
