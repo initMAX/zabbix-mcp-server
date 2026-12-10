@@ -1,0 +1,116 @@
+#
+# Zabbix MCP Server
+# Copyright (C) 2026 initMAX s.r.o.
+#
+# Runs when a release is published (or by hand for an existing tag):
+#   1. builds the Docker image of that tag and pushes it to
+#      ghcr.io/initmax/zabbix-mcp-server (<version> and latest),
+#   2. publishes server.json to the official MCP Registry
+#      (https://registry.modelcontextprotocol.io), which other catalogs read.
+# No secret is needed: the image is pushed with the workflow's own token and
+# the registry trusts the workflow's OIDC identity for io.github.initMAX/*.
+#
+name: Publish image and MCP Registry entry
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to publish, e.g. v1.47.1"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/initmax/zabbix-mcp-server
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  image:
+    name: Docker image to GHCR
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: The tag, pyproject.toml and server.json name the same version
+        id: version
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          grep -qx "version = \"${version}\"" pyproject.toml \
+            || { echo "pyproject.toml is not at ${version}"; exit 1; }
+          [ "$(jq -r .version server.json)" = "${version}" ] \
+            || { echo "server.json is not at ${version}"; exit 1; }
+          [ "$(jq -r '.packages[0].identifier' server.json)" = "${IMAGE}:${version}" ] \
+            || { echo "server.json does not point at ${IMAGE}:${version}"; exit 1; }
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.version.outputs.version }}
+            ${{ env.IMAGE }}:latest
+
+  registry:
+    name: Entry in the MCP Registry
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # the registry reads the workflow's OIDC identity
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.23
+    steps:
+      - name: Checkout the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+
+      - name: Authenticate to the MCP Registry
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish server.json
+        run: ./mcp-publisher publish

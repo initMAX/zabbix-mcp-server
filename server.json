@@ -1,0 +1,48 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.initMAX/zabbix-mcp-server",
+  "title": "Zabbix MCP Server by initMAX",
+  "description": "The complete Zabbix API as MCP tools: 250+ tools, Zabbix 5.0 to 8.0, self-hosted, OAuth 2.1",
+  "version": "1.47.1",
+  "websiteUrl": "https://github.com/initMAX/zabbix-mcp-server/blob/main/INSTALL.md",
+  "repository": {
+    "url": "https://github.com/initMAX/zabbix-mcp-server",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/initmax/zabbix-mcp-server:1.47.1",
+      "transport": {
+        "type": "stdio"
+      },
+      "runtimeArguments": [
+        {
+          "type": "named",
+          "name": "-v",
+          "value": "{config_file}:/etc/zabbix-mcp/config.toml:ro",
+          "description": "Your config.toml (Zabbix URL and API token; start from config.example.toml in the repository), mounted read-only",
+          "variables": {
+            "config_file": {
+              "description": "Absolute path of your config.toml on this machine",
+              "format": "filepath",
+              "isRequired": true
+            }
+          }
+        }
+      ],
+      "packageArguments": [
+        {
+          "type": "named",
+          "name": "--config",
+          "value": "/etc/zabbix-mcp/config.toml"
+        },
+        {
+          "type": "named",
+          "name": "--transport",
+          "value": "stdio"
+        }
+      ]
+    }
+  ]
+}

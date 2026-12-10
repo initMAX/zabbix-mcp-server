@@ -8,6 +8,9 @@ A small follow-up of v1.47: one more client in the wizard, and three findings of
 
 - **Kilo in the client wizard** (20 clients now): the `kilo.jsonc` entry of the current Kilo (VS Code extension and CLI), with a token or with OAuth sign-in.
 
+- **A prebuilt Docker image**: `ghcr.io/initmax/zabbix-mcp-server:<version>` and `:latest`, amd64 and arm64, built and pushed by a workflow when a release is published. Building from the repository works as before.
+- **An entry in the official MCP Registry** (`io.github.initMAX/zabbix-mcp-server`, `server.json` in the repository), published by the same workflow. It describes the image as a stdio server with your `config.toml` mounted read-only, and points at the installation guide for everything else.
+
 ### Security
 
 - **The password of the first administrator is no longer written to the log file.** When the server starts with the portal on and no user (a container without the installer), it creates `admin` with a generated password and shows it once. It was handed to the logger as well, so with `log_file` set it stayed in a file that is rotated and possibly shipped elsewhere. It is printed on standard error only now (the terminal, `docker logs`, `journalctl`), and the log says where to look. If you started a server this way and still use that generated password, change it.

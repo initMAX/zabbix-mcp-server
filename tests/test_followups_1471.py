@@ -121,5 +121,37 @@ class TestWhichHostIsOpenAI(unittest.TestCase):
             self.assertEqual(self.key(url), "max_tokens", url)
 
 
+
+class TestTheRegistryEntryFollowsTheRelease(unittest.TestCase):
+    """server.json is what the official MCP Registry publishes: the workflow
+    refuses a release whose files disagree, this says so before the tag."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def setUp(self):
+        self.entry = json.loads((self.ROOT / "server.json").read_text())
+
+    def test_it_names_the_version_of_the_package(self):
+        from zabbix_mcp import __version__
+        self.assertEqual(self.entry["version"], __version__)
+        self.assertEqual(self.entry["packages"][0]["identifier"],
+                         f"ghcr.io/initmax/zabbix-mcp-server:{__version__}")
+        self.assertIn(f'version = "{__version__}"', (self.ROOT / "pyproject.toml").read_text())
+
+    def test_the_image_carries_the_name_the_registry_checks(self):
+        dockerfile = (self.ROOT / "Dockerfile").read_text()
+        self.assertIn(f'LABEL io.modelcontextprotocol.server.name="{self.entry["name"]}"', dockerfile)
+
+    def test_the_description_fits_the_registry(self):
+        self.assertLessEqual(len(self.entry["description"]), 100)
+
+    def test_the_arguments_are_the_ones_the_server_takes(self):
+        package = self.entry["packages"][0]
+        self.assertEqual(package["transport"], {"type": "stdio"})
+        self.assertEqual([(a["name"], a["value"]) for a in package["packageArguments"]],
+                         [("--config", "/etc/zabbix-mcp/config.toml"), ("--transport", "stdio")])
+        self.assertIn(":/etc/zabbix-mcp/config.toml:ro", package["runtimeArguments"][0]["value"])
+
+
 if __name__ == "__main__":
     unittest.main()

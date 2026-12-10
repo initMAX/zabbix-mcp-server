@@ -616,6 +616,15 @@ docker compose up -d
 
 The config file is mounted read-write into the container (admin portal writes changes back). Logs are stored in a Docker volume.
 
+**Prebuilt image** (since v1.47.1): every release is published as `ghcr.io/initmax/zabbix-mcp-server:<version>` (and `:latest`) for amd64 and arm64, so nothing has to be built locally. To use it with the compose file, replace `build: .` by `image: ghcr.io/initmax/zabbix-mcp-server:latest`. A client that starts its MCP servers itself (stdio) can run the image directly, with your `config.toml` mounted read-only:
+
+```bash
+docker run -i --rm -v /path/to/config.toml:/etc/zabbix-mcp/config.toml:ro \
+  ghcr.io/initmax/zabbix-mcp-server:latest --config /etc/zabbix-mcp/config.toml --transport stdio
+```
+
+The same entry is in the official [MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.initMAX/zabbix-mcp-server`.
+
 **Customizing the port and host interface** — create a `.env` file (copy from `.env.example`) and set:
 
 ```bash
