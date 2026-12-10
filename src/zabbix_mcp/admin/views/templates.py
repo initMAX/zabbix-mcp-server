@@ -358,7 +358,8 @@ async def template_edit(request: Request) -> Response:
     custom = _get_custom_templates(admin_app.config_path)
     tmpl = next((t for t in custom if t["id"] == template_id), None)
     if not tmpl:
-        return RedirectResponse("/templates", status_code=303)
+        return admin_app.flash_redirect(
+            "/templates", "That report template does not exist (any more). These are the templates there are.", "warning")
 
     tmpl_file = tmpl["template_file"]
     file_path = Path(tmpl_file) if tmpl_file.startswith("/") else TEMPLATE_DIR / tmpl_file

@@ -43,11 +43,12 @@ RESTART_REQUIRED = {key.split(".", 1)[1] for key, (mode, _l, _w) in _SETTINGS.it
                     if mode == _RESTART and key.startswith("server.")}
 
 # List fields — split comma-separated into TOML arrays
-LIST_KEYS = {"cors_origins", "allowed_hosts", "allowed_origins", "additional_hosts", "allowed_import_dirs", "tools", "disabled_tools", "allowed_recipients"}
+LIST_KEYS = {"cors_origins", "allowed_hosts", "allowed_origins", "additional_hosts", "allowed_import_dirs", "tools", "disabled_tools", "allowed_recipients",
+             "trusted_proxies", "default_scopes"}
 
 # Boolean fields — checkbox present = True, absent = False
 BOOL_KEYS = {"compact_output", "enabled", "update_check_enabled", "use_starttls", "usage_stats", "allow_user_token",
-             "use_ssl", "download_urls", "register_write_tools", "strip_write_params",
+             "use_ssl", "download_urls", "links", "dynamic_registration_enabled", "register_write_tools", "strip_write_params",
              "validate_get_params", "schema_constraints", "reject_unknown_arguments", "verify_tls", "require_auth"}
 
 # Map UI section names to actual config.toml section + allowed keys
@@ -56,18 +57,19 @@ SECTION_CONFIG = {
         "toml_section": "server",
         "allowed_keys": {"host", "port", "transport", "log_level", "log_file", "compact_output", "response_max_chars", "public_url", "timezone",
                          "health_check_interval", "health_check_timeout",
-                         "usage_stats", "usage_retention_days", "audit_tool_calls"},
+                         "usage_stats", "usage_retention_days", "audit_tool_calls", "problem_min_severity"},
         "min_role": "admin",
     },
     "tls_access": {
         "toml_section": "server",
-        "allowed_keys": {"tls_cert_file", "tls_key_file", "cors_origins", "allowed_hosts", "allowed_origins", "additional_hosts", "allowed_import_dirs", "rate_limit", "require_auth", "allow_user_token"},
+        "allowed_keys": {"tls_cert_file", "tls_key_file", "cors_origins", "allowed_hosts", "allowed_origins", "additional_hosts", "allowed_import_dirs", "rate_limit", "require_auth", "allow_user_token",
+                         "trusted_proxies"},
         "min_role": "admin",
     },
     "tools": {
         "toml_section": "server",
         "allowed_keys": {"tools", "disabled_tools", "register_write_tools", "strip_write_params", "validate_get_params",
-                         "schema_constraints", "reject_unknown_arguments"},
+                         "schema_constraints", "reject_unknown_arguments", "tools_list_cache_ttl"},
         "min_role": "admin",
     },
     "reporting": {
@@ -84,6 +86,22 @@ SECTION_CONFIG = {
     "report_delivery": {
         "toml_section": "reporting",
         "allowed_keys": {"output_dir", "link_ttl", "link_max_reports", "download_urls"},
+        "min_role": "admin",
+    },
+    # [charts] - rendered charts behind a link (issue #121). Admin-only: it
+    # makes the server write files and serve them to whoever has the link.
+    "charts": {
+        "toml_section": "charts",
+        "allowed_keys": {"links", "link_ttl", "max_charts", "default_output"},
+        "min_role": "admin",
+    },
+    # [oauth] - what the embedded authorization server hands out. Switching it
+    # on or off stays on the OAuth Clients page (it needs the Public URL and a
+    # restart); the login path stays in the file.
+    "oauth": {
+        "toml_section": "oauth",
+        "allowed_keys": {"dynamic_registration_enabled", "default_scopes", "auth_code_ttl_seconds",
+                         "access_token_ttl_seconds", "refresh_token_ttl_seconds"},
         "min_role": "admin",
     },
     "report_email": {
@@ -191,6 +209,21 @@ def _validate_list_entry(key: str, entry: str) -> str | None:
         if parts.query or parts.fragment:
             return f"CORS origin '{entry}' must not include query / fragment - just scheme://host[:port]."
         return None
+    if key == "trusted_proxies":
+        # An address or a network (or "localhost"): the loader keeps anything
+        # else as a literal that matches nothing a peer address can be.
+        if entry.lower() == "localhost":
+            return None
+        try:
+            _normalize_ip_entry(entry)
+        except (ValueError, TypeError):
+            return f"Trusted proxy '{entry}' is not an IPv4 / IPv6 address or CIDR range."
+        return None
+    if key == "default_scopes":
+        from zabbix_mcp.config import TOOL_GROUPS
+        if entry != "*" and entry not in TOOL_GROUPS:
+            return (f"'{entry}' is not a scope. Use * or one of: " + ", ".join(TOOL_GROUPS) + ".")
+        return None
     if key == "additional_hosts":
         from zabbix_mcp.config import validate_additional_host
         return validate_additional_host(entry)
@@ -248,6 +281,10 @@ INT_BOUNDS = {
     "health_check_interval": (0, 86400),       # 0 = off; the loader refuses 1 to 9
     "health_check_timeout": (1, 120),
     "usage_retention_days": (1, 3650),
+    "tools_list_cache_ttl": (0, 86400),         # 0 = clients do not cache the tool list
+    "auth_code_ttl_seconds": (60, 3600),
+    "access_token_ttl_seconds": (60, 2592000),
+    "refresh_token_ttl_seconds": (300, 31536000),
     "timeout":          (5, 600),
     "max_tokens":       (256, 200_000),
     "smtp_port":        (1, 65535),
@@ -257,6 +294,7 @@ INT_BOUNDS = {
 # was turned into a number, and `host = 0` or `log_file = 2026` ended the
 # next start with a TypeError.
 TEXT_KEYS = {"host", "log_file", "log_level", "transport", "public_url", "timezone", "audit_tool_calls",
+             "problem_min_severity", "default_output",
              "tls_cert_file", "tls_key_file", "report_company", "report_subtitle", "output_dir",
              "smtp_host", "smtp_user", "smtp_password", "from_address",
              "provider", "api_key", "model", "api_base"}
@@ -286,6 +324,11 @@ _TEMPLATE_KEYS = {
     "report_email": {key: f"mail_{key}" for key in (
         "enabled", "smtp_host", "smtp_port", "smtp_user", "from_address", "use_starttls",
         "use_ssl", "verify_tls", "timeout", "allowed_recipients")},
+    "charts": {"links": "chart_links", "link_ttl": "chart_link_ttl", "max_charts": "chart_max",
+               "default_output": "chart_default_output"},
+    "oauth": {"dynamic_registration_enabled": "oauth_dcr", "default_scopes": "oauth_default_scopes",
+              "auth_code_ttl_seconds": "oauth_code_ttl", "access_token_ttl_seconds": "oauth_access_ttl",
+              "refresh_token_ttl_seconds": "oauth_refresh_ttl"},
     "admin": {"port": "admin_port"},
     "admin_ai": {key: f"ai_{key}" for key in ("enabled", "provider", "model", "api_base", "timeout", "max_tokens")},
 }
@@ -348,6 +391,10 @@ async def settings_view(request: Request, _resubmit: dict | None = None) -> Resp
 
             # Merge server fields directly
             settings.update(server_cfg)
+            # 3 or "Not classified" in the file is the same setting: show it as the option it is
+            from zabbix_mcp.config import shown_min_severity
+            settings["problem_min_severity"] = shown_min_severity(
+                server_cfg.get("problem_min_severity", ""), allow_off=False)
 
             # Admin fields — prefix to avoid collision (both have "port")
             settings["admin_enabled"] = _parse_bool(admin_cfg.get("enabled"), False) is True
@@ -380,6 +427,25 @@ async def settings_view(request: Request, _resubmit: dict | None = None) -> Resp
             settings["report_link_ttl"] = int(rep_cfg.get("link_ttl") or 3600)
             settings["report_link_max"] = int(rep_cfg.get("link_max_reports") or 20)
             settings["report_download_urls"] = bool(rep_cfg.get("download_urls", True))
+            # [oauth] - lifetimes and client registration
+            oauth_cfg = dict(doc.get("oauth", {})) if isinstance(doc.get("oauth"), dict) else {}
+            settings["oauth_enabled"] = _parse_bool(oauth_cfg.get("enabled"), False) is True
+            settings["oauth_dcr"] = _parse_bool(oauth_cfg.get("dynamic_registration_enabled"), True) is not False
+            _scopes = oauth_cfg.get("default_scopes", ["*"])
+            settings["oauth_default_scopes"] = ", ".join(str(x) for x in _scopes) if isinstance(_scopes, list) else str(_scopes)
+
+            def _seconds(value, default):
+                return int(value) if isinstance(value, int) and not isinstance(value, bool) and value > 0 else default
+            settings["oauth_code_ttl"] = _seconds(oauth_cfg.get("auth_code_ttl_seconds"), 600)
+            settings["oauth_access_ttl"] = _seconds(oauth_cfg.get("access_token_ttl_seconds"), 3600)
+            settings["oauth_refresh_ttl"] = _seconds(oauth_cfg.get("refresh_token_ttl_seconds"), 30 * 24 * 3600)
+            # [charts] - chart links (#121)
+            charts_cfg = dict(doc.get("charts", {})) if isinstance(doc.get("charts"), dict) else {}
+            settings["chart_links"] = _parse_bool(charts_cfg.get("links"), False) is True
+            _ttl = charts_cfg.get("link_ttl", 86400)
+            settings["chart_link_ttl"] = int(_ttl) if isinstance(_ttl, int) and not isinstance(_ttl, bool) else 86400
+            settings["chart_max"] = int(charts_cfg.get("max_charts") or 200)
+            settings["chart_default_output"] = str(charts_cfg.get("default_output") or "image").lower()
             settings["mail_enabled"] = _parse_bool(mail_cfg.get("enabled"), False) is True
             settings["mail_smtp_host"] = mail_cfg.get("smtp_host", "")
             settings["mail_smtp_port"] = int(mail_cfg.get("smtp_port") or 587)
@@ -527,6 +593,33 @@ async def settings_update(request: Request) -> Response:
                     return await _invalid(f"{label} must be a whole number.")
                 if not (lo <= val <= hi):
                     return await _invalid(f"{label} must be between {lo} and {hi}.")
+
+    if section == "charts":
+        ttl_raw = str(form.get("link_ttl", "") or "").strip()
+        if ttl_raw:
+            try:
+                ttl_val = int(ttl_raw)
+            except ValueError:
+                return await _invalid("Chart link lifetime must be a whole number of seconds.")
+            if not (ttl_val == 0 or 60 <= ttl_val <= 31536000):
+                return await _invalid("Chart link lifetime must be 0 (kept until deleted) or between 60 "
+                                      "and 31536000 seconds.")
+        max_raw = str(form.get("max_charts", "") or "").strip()
+        if max_raw:
+            try:
+                max_val = int(max_raw)
+            except ValueError:
+                return await _invalid("Stored charts limit must be a whole number.")
+            if not (1 <= max_val <= 5000):
+                return await _invalid("Stored charts limit must be between 1 and 5000.")
+        if str(form.get("default_output", "image") or "image").strip().lower() not in ("image", "url"):
+            return await _invalid("Default chart output must be image or url.")
+
+    if "problem_min_severity" in allowed_keys and "problem_min_severity" in form:
+        from zabbix_mcp.config import SEVERITY_NAMES
+        floor = str(form.get("problem_min_severity", "") or "").strip().lower()
+        if floor and floor not in SEVERITY_NAMES:
+            return await _invalid("Default problem severity is not a Zabbix severity.")
 
     if section == "report_email" and str(form.get("enabled", "")).lower() in ("on", "true", "1", "yes"):
         missing = [label for key, label in (

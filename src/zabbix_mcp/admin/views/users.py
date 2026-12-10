@@ -212,7 +212,7 @@ async def user_detail(request: Request) -> Response:
     users = _get_admin_users(admin_app.config_path)
     user = users.get(username)
     if not user:
-        return RedirectResponse("/users", status_code=303)
+        return admin_app.flash_redirect("/users", "That user does not exist (any more). These are the users there are.", "warning")
 
     is_self = (username == session.user)
 

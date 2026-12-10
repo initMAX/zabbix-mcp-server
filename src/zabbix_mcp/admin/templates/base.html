@@ -72,6 +72,10 @@
                 <span class="nav-icon" aria-hidden="true">&#x1F465;</span> Admin Users</a></li>
             <li><a href="/templates" class="nav-item {% if active == 'templates' %}active{% endif %}"{% if active == 'templates' %} aria-current="page"{% endif %}>
                 <span class="nav-icon" aria-hidden="true">&#x1F4C4;</span> Report Templates</a></li>
+            {% if current_user_role == 'admin' %}
+            <li><a href="/charts" class="nav-item {% if active == 'charts' %}active{% endif %}"{% if active == 'charts' %} aria-current="page"{% endif %}>
+                <span class="nav-icon" aria-hidden="true">&#x1F5BC;&#xFE0F;</span> Charts</a></li>
+            {% endif %}
             <li><a href="/settings" class="nav-item {% if active == 'settings' %}active{% endif %}"{% if active == 'settings' %} aria-current="page"{% endif %}>
                 <span class="nav-icon" aria-hidden="true">&#x2699;&#xFE0F;</span> Settings</a></li>
             <li><a href="/usage" class="nav-item {% if active == 'usage' %}active{% endif %}"{% if active == 'usage' %} aria-current="page"{% endif %}>
@@ -91,7 +95,7 @@
         <div class="header-center">
             <span class="mcp-status-dot checking tooltip-right" id="mcp-status-dot" role="img" tabindex="0" aria-label="MCP status: checking" data-tooltip="Checking MCP…"></span>
             <span class="text-sm text-muted">MCP available at</span>
-            <code class="monospace" style="font-size: 0.85rem; margin-left: 6px;">{{ server_name }}</code>
+            <code class="monospace" style="font-size: 0.85rem; margin-left: 6px;" title="{{ server_name | replace('MCP: ', '') }}">{{ server_name | replace('MCP: ', '') }}</code>
             {% if restart_needed %}
             {% if current_user_role == 'admin' %}
             <button type="button" class="restart-badge" onclick="triggerRestart()" title="Waiting for a restart: {% for c in config_state.pending %}{{ c.label }}{% if not loop.last %}, {% endif %}{% endfor %}. Click to restart the MCP server."><span aria-hidden="true">&#x26A0;&#xFE0F;</span> Restart needed</button>
@@ -364,12 +368,41 @@
         var o = _zmcpOpenOverlay();
         return o ? o.querySelector('.modal-card, .modal') : null;
     }
+    // What had the focus last outside every modal: where it returns to.
+    var _zmcpLastOutside = null;
+    document.addEventListener('focusin', function(e) {
+        var t = e.target;
+        if (!t || !t.closest) return;
+        if (!t.closest('.modal-overlay')) {
+            var open = _zmcpOpenOverlay();
+            if (open && open.id !== 'confirm-modal') {
+                // Tab walked out of the dialog (out of a preview frame, which
+                // keeps its own key presses): back to its close button.
+                var back = open.querySelector('.modal-close, .modal-header button, button');
+                if (back) { try { back.focus(); } catch (_) {} }
+                return;
+            }
+            _zmcpLastOutside = t;
+        }
+    }, true);
+    // A click on the dimmed page around a page's own modal closes it, as it
+    // does for the confirm modal.
+    document.addEventListener('click', function(e) {
+        var o = e.target;
+        if (!o || !o.classList || !o.classList.contains('modal-overlay') || o.id === 'confirm-modal') return;
+        var closer = o.querySelector('.modal-close, .modal-header button');
+        if (closer) closer.click();
+    });
+
     function _zmcpOverlayChanged(o) {
         if (o.id === 'confirm-modal') return;
         var visible = _zmcpOverlayVisible(o);
         if (visible && !o._zmcpOpen) {
             o._zmcpOpen = true;
-            o._zmcpReturn = document.activeElement;
+            // This runs after the page's own open function, which may already
+            // have moved the focus into the modal: go back to what had it before.
+            var had = document.activeElement;
+            o._zmcpReturn = (had && !o.contains(had) && had !== document.body) ? had : _zmcpLastOutside;
             var card = o.querySelector('.modal-card, .modal');
             if (!card) return;
             card.setAttribute('role', 'dialog');
@@ -1214,6 +1247,19 @@
         if ((localStorage.getItem('theme') || 'auto') === 'auto') applyTheme();
     });
 
+    // While the drawer covers the page on a phone, the page under it takes
+    // no focus: Tab stays in the menu instead of landing on a control that
+    // is hidden behind it.
+    function _zmcpDrawerInert(on) {
+        var main = document.getElementById('main-content');
+        if (!main) return;
+        if (on) main.setAttribute('inert', ''); else main.removeAttribute('inert');
+    }
+    window.addEventListener('resize', function() {
+        var sb = document.getElementById('sidebar');
+        _zmcpDrawerInert(!!sb && sb.classList.contains('open') && window.innerWidth <= 768);
+    });
+
     // Sidebar toggle (mobile)
     function toggleSidebar() {
         var sb = document.getElementById('sidebar');
@@ -1225,6 +1271,7 @@
         }
         var hb = document.querySelector('.hamburger');
         if (hb) hb.setAttribute('aria-expanded', open ? 'true' : 'false');
+        _zmcpDrawerInert(open && window.innerWidth <= 768);
         // On a phone the drawer covers the page: put the focus into it.
         if (open && window.innerWidth <= 768) {
             var firstLink = sb.querySelector('.nav-item.active') || sb.querySelector('.nav-item');
@@ -1239,6 +1286,7 @@
         if (!sb || !sb.classList.contains('open')) return;
         if (document.querySelector('.modal-overlay[style*="display: flex"], .modal-overlay[style*="display:flex"]')) return;
         sb.classList.remove('open');
+        _zmcpDrawerInert(false);
         var hb = document.querySelector('.hamburger');
         if (hb) { hb.setAttribute('aria-expanded', 'false'); hb.focus(); }
     });
@@ -1249,6 +1297,7 @@
             var sb = document.getElementById('sidebar');
             if (sb.classList.contains('open') && !sb.contains(e.target) && !e.target.classList.contains('hamburger')) {
                 sb.classList.remove('open');
+                _zmcpDrawerInert(false);
                 var hb = document.querySelector('.hamburger');
                 if (hb) hb.setAttribute('aria-expanded', 'false');
             }
@@ -1485,6 +1534,19 @@
     // positioning: the markup and the tooltip text are untouched.
     (function () {
         var MAX = 380, PAD = 12;
+        // The nearest ancestor that cuts off what leaves its box, if any.
+        function clipper(el) {
+            for (var node = el.parentElement; node && node !== document.body; node = node.parentElement) {
+                var style = window.getComputedStyle(node);
+                if (style.overflowY !== 'visible' || style.overflowX !== 'visible') {
+                    // the page's own scroll area is the viewport for this purpose
+                    if (node.id === 'main-content' || node.classList.contains('main') || node.classList.contains('sidebar')) return null;
+                    if (node.classList.contains('modal-overlay') || node.classList.contains('modal-card')) continue;
+                    return node;
+                }
+            }
+            return null;
+        }
         function place(el) {
             // At or below 480px the stylesheet pins every tooltip to the
             // viewport edges; nothing to flip.
@@ -1501,10 +1563,38 @@
             // An explicit side placement (tooltip-right) was chosen by hand;
             // leave it alone (above 480px only: on a phone the stylesheet
             // pins it like every other tooltip).
-            if (el.classList.contains('tooltip-right')) { return; }
             var r = el.getBoundingClientRect();
             var mid = r.left + r.width / 2;
             var w = Math.min(MAX, Math.max(160, (el.getAttribute('data-tooltip') || '').length * 7));
+            // Inside a box that clips (a table that scrolls sideways, the
+            // header on a narrow screen) a popover positioned against its
+            // element is cut off at the box. There it is placed against the
+            // viewport instead.
+            var clip = clipper(el);
+            if (clip) {
+                var chars = (el.getAttribute('data-tooltip') || '').length;
+                var high = Math.ceil((chars * 7.2) / (w - 28)) * 21 + 30;
+                var below = r.top < high + 16 && (window.innerHeight - r.bottom) > r.top;
+                el.classList.remove('tooltip-end', 'tooltip-start', 'tooltip-below');
+                el.classList.add('tooltip-fixed');
+                var box = Math.min(MAX, window.innerWidth - 32) + 30;      // the widest the popover gets, padding and border included
+                el.style.setProperty('--tt-left', Math.round(Math.max(PAD, Math.min(mid - box / 2, window.innerWidth - box - PAD))) + 'px');
+                el.style.setProperty('--tt-top', below ? Math.round(r.bottom + 8) + 'px' : 'auto');
+                el.style.setProperty('--tt-bottom', below ? 'auto' : Math.round(window.innerHeight - r.top + 8) + 'px');
+                if (clip.classList.contains('table-container')) {
+                    // the fade at the edge of a wide table is a mask, and a mask cuts too
+                    clip.classList.add('tooltip-open');
+                    var done = function() {
+                        clip.classList.remove('tooltip-open');
+                        el.removeEventListener('mouseleave', done); el.removeEventListener('blur', done);
+                    };
+                    el.addEventListener('mouseleave', done); el.addEventListener('blur', done);
+                }
+                return;
+            }
+            el.classList.remove('tooltip-fixed');
+            // An explicit side placement (tooltip-right) was chosen by hand; leave it alone.
+            if (el.classList.contains('tooltip-right')) { return; }
             el.classList.toggle('tooltip-end', mid + w / 2 > window.innerWidth - PAD);
             el.classList.toggle('tooltip-start', mid - w / 2 < PAD);
             // Height from the text: about 7.2px a character, 21px a line.

@@ -193,7 +193,7 @@
 
         <div class="form-group">
             <div class="form-label"><label for="expires_at">Expiry Date</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Token stops accepting calls after this date even if not revoked. Empty / 'Never expires' = no expiry. Use ISO format (YYYY-MM-DD or YYYY-MM-DD HH:MM:SS).">&#x1F6C8;</span></div>
-            <div style="display:flex; align-items:center; gap:12px;">
+            <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
                 <input type="text" id="expires_at" name="expires_at" class="form-input flatpickr-date" value="{{ form_expires_at | default('', true) }}" data-initial="{{ form_expires_at | default('', true) }}" autocomplete="off" spellcheck="false" style="width:auto; flex:1;">
                 <label class="toggle-label" style="white-space:nowrap;">
                     <span class="toggle">

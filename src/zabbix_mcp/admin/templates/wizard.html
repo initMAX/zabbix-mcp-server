@@ -102,9 +102,9 @@
     font-family: var(--font-mono); font-size: 0.82rem; color: var(--text-muted);
     word-break: break-all;
   }
-  .wiz-card-meta code { font-size: 0.82rem; background: var(--bg-code); padding: 1px 6px; border-radius: 4px; color: var(--text-secondary); }
+  .wiz-card-meta code { font-size: 0.82rem; background: var(--bg-code); padding: 1px 6px; border-radius: 4px; color: var(--text-muted); }
   .wiz-card-info {
-    font-family: var(--font-sans); font-size: 0.85rem; color: var(--text-secondary);
+    font-family: var(--font-sans); font-size: 0.85rem; color: var(--text-muted);
   }
 
   .wiz-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
@@ -146,7 +146,7 @@
     display: flex; align-items: center; justify-content: space-between;
     margin-bottom: 6px; gap: 8px;
   }
-  .wiz-code-header-title { font-size: 0.85rem; color: var(--text-secondary); font-weight: 500; }
+  .wiz-code-header-title { font-size: 0.85rem; color: var(--text-muted); font-weight: 500; }
   .wiz-code-header-title code { font-size: 0.82rem; background: var(--bg-code); padding: 1px 6px; border-radius: 4px; }
   .wiz-code-caption {
     font-size: 0.8rem; color: var(--text-muted); margin-top: 6px;
@@ -208,7 +208,7 @@
   }
   .wiz-instructions li code {
     font-size: 0.85rem; background: var(--bg-code); padding: 1px 6px; border-radius: 4px;
-    color: var(--text-secondary);
+    color: var(--text-muted);
   }
 
   /* Emphasized box for the token paste field - sits at the top of the
@@ -223,7 +223,7 @@
   .wiz-token-box label { font-weight: 600; color: var(--text-primary); }
   .wiz-token-box input { font-family: var(--font-mono); }
   .wiz-token-box .wiz-token-help {
-    font-size: 0.8rem; color: var(--text-secondary); margin-top: 8px; line-height: 1.4;
+    font-size: 0.8rem; color: var(--text-muted); margin-top: 8px; line-height: 1.4;
   }
 
   .wiz-os-tabs {
@@ -248,7 +248,7 @@
   }
   .wiz-host-override code { font-size: 0.85rem; background: var(--bg-code); padding: 1px 6px; border-radius: 4px; }
   .wiz-host-override .wiz-host-help {
-    margin: 6px 0 10px 0; color: var(--text-secondary);
+    margin: 6px 0 10px 0; color: var(--text-muted);
   }
   .wiz-host-override .wiz-host-row {
     display: flex; gap: 6px; align-items: stretch;
@@ -276,7 +276,7 @@
     background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: var(--radius-md);
   }
   .wiz-tools-summary-text {
-    font-size: 0.85rem; margin-bottom: 6px; color: var(--text-secondary);
+    font-size: 0.85rem; margin-bottom: 6px; color: var(--text-muted);
   }
   .wiz-note {
     margin-top: 14px; padding: 10px 12px;
@@ -293,7 +293,7 @@
     font-size: 0.85rem; line-height: 1.45; color: var(--text-primary);
   }
   .wiz-caller-token.required { background: var(--color-warning-light); border-color: var(--color-warning); }
-  .wiz-caller-token p { margin: 6px 0 10px 0; color: var(--text-secondary); }
+  .wiz-caller-token p { margin: 6px 0 10px 0; color: var(--text-muted); }
   .wiz-caller-token p:last-child { margin-bottom: 0; }
   .wiz-caller-token p code { font-size: 0.82rem; background: var(--bg-code); padding: 1px 6px; border-radius: 4px; overflow-wrap: anywhere; }
   .wiz-caller-token a { color: inherit; text-decoration: underline; }
@@ -387,8 +387,7 @@
           <span class="badge badge-success">OAuth</span>
         </div>
         <div class="wiz-card-info">
-          Skip the bearer token. Each operator signs in to <code>/oauth/login</code> with their own admin-portal user; the client receives an access token automatically. Available because <code>[oauth].enabled = true</code> in <code>config.toml</code>. Pick this if your client is Claude Desktop or ChatGPT.
-        </div>
+          Skip the bearer token. Each operator signs in to <code>/oauth/login</code> with their own admin-portal user; the client receives an access token automatically. Available because <code>[oauth].enabled = true</code> in <code>config.toml</code>. Clients that can sign in this way carry an OAuth mark in step 3.</div>
       </a>
     {% endif %}
 
@@ -470,6 +469,7 @@
         <div class="wiz-card-info">
           <div class="wiz-chips">
             {% for tr in c.transports %}<span class="wiz-chip">{{ tr }}</span>{% endfor %}
+            {% if 'oauth' in (c.auth_modes | default(['bearer'])) %}<span class="wiz-chip" title="This client can sign in through OAuth instead of a pasted token">OAuth</span>{% endif %}
           </div>
         </div>
       </a>
@@ -507,7 +507,7 @@
     {% endfor %}
     <span class="text-sm text-muted">
       {% if effective_auth_mode == "oauth" %}
-        - the client opens <code>{{ url_ctx.url }}/oauth/login</code> in a browser, no token to paste.
+        - the client opens <code>{{ url_ctx.origin }}{{ oauth_login_path }}</code> in a browser, no token to paste.
       {% else %}
         - paste a static <code>zmcp_…</code> token below; client sends it as <code>Authorization: Bearer</code>.
       {% endif %}
@@ -536,9 +536,17 @@
   </div>
   {% if transport != server_transport %}
   <div class="wiz-note" style="margin-top: 0; margin-bottom: 14px;">
+    {% if transport == "stdio" %}
+    <strong>stdio is a separate, local server.</strong> With stdio the client does not connect to this server: it starts its own
+    <code>zabbix-mcp-server</code> process on the machine the client runs on, with a <code>config.toml</code> of its own (the paths in the
+    command are those of a standard install; adjust them). No MCP token and no HTTP headers are involved, and nothing has to change
+    on this server, which keeps serving <code>{{ server_transport }}</code> to everybody else.
+    {% else %}
     <strong>&#x26A0;&#xFE0F; Example only:</strong> the running MCP server is configured for <code>{{ server_transport }}</code> transport.
     Clients connecting to <code>{{ url_ctx.url }}</code> right now will need <code>{{ server_transport }}</code>.
-    To use <code>{{ transport }}</code>, change <code>transport = "{{ transport }}"</code> in <code>[server]</code> of your <code>config.toml</code> and restart the MCP server.
+    Serving <code>{{ transport }}</code> instead means changing <code>transport</code> in <code>[server]</code> of <code>config.toml</code> and restarting,
+    and it changes the transport for every client of this server.
+    {% endif %}
   </div>
   {% endif %}
   {% endif %}
@@ -595,7 +603,7 @@
   <div class="wiz-token-box" style="background: var(--color-primary-light); border-color: var(--color-primary);">
     <strong>OAuth flow - no token to paste</strong>
     <div class="wiz-token-help" style="margin-top: 6px;">
-      The client redirects the operator's browser to <code>{{ url_ctx.url }}/oauth/login</code>. The operator signs in with their Zabbix MCP <a href="/users" style="color: inherit; text-decoration: underline;">admin-portal account</a> and clicks <em>Sign in &amp; allow</em> - the client receives an access token automatically. Each operator gets their own login; there is no shared bearer to rotate.
+      The client redirects the operator's browser to <code>{{ url_ctx.origin }}{{ oauth_login_path }}</code>. The operator signs in with their Zabbix MCP <a href="/users" style="color: inherit; text-decoration: underline;">admin-portal account</a> and clicks <em>Sign in &amp; allow</em> - the client receives an access token automatically. Each operator gets their own login; there is no shared bearer to rotate.
     </div>
   </div>
   {% elif selected_token or auth_enabled %}
@@ -645,9 +653,18 @@
 
       {% if notes %}
       <div class="wiz-note">
-        <strong>Note:</strong> {{ notes }}
+        <strong>Note:</strong> {% for part in notes.split('`') %}{% if loop.index0 % 2 %}<code>{{ part }}</code>{% else %}{{ part }}{% endif %}{% endfor %}
       </div>
       {% endif %}
+      {% if scheme_note %}
+      <div class="wiz-note">
+        <strong>{{ scheme_note.title }}</strong> {{ scheme_note.text }}
+      </div>
+      {% endif %}
+      <p class="text-sm text-muted" style="margin-top:10px;">
+        {% if client_checked %}Compared with this client's own documentation in {{ client_checked }}.{% else %}Not compared with this client's documentation recently.{% endif %}
+        Clients change their configuration format; if the snippet is refused, check the client's current MCP documentation.
+      </p>
     </div>
 
     <!-- Right column: snippet + curl test (token substitutes into both from the full-width box above) -->
@@ -682,6 +699,7 @@
       {% set _cts = caller_token_servers | default([]) %}
       {% if _cts and transport != 'stdio' %}
       {% set _cts_required = _cts | selectattr('mode', 'equalto', 'required') | map(attribute='name') | list %}
+      {% set _zt_base = '?server=' ~ (zabbix_server_name | urlencode) ~ '&token=' ~ (token_id | urlencode) ~ '&client=' ~ (client_id | urlencode) ~ '&transport=' ~ transport ~ ('&os=' ~ (os_choice | urlencode) if os_choice else '') ~ ('&auth_mode=' ~ effective_auth_mode if effective_auth_mode else '') %}
       <div class="wiz-caller-token{% if _cts_required %} required{% endif %}" id="wiz-caller-token">
         <strong>{% if _cts_required %}<span aria-hidden="true">&#x26A0;&#xFE0F;</span> Your own Zabbix API token (required){% else %}Your own Zabbix API token (optional){% endif %}</strong>
         <p>
@@ -689,6 +707,20 @@
           a caller send its own Zabbix API token, so the calls run in Zabbix as that user.
           {% if _cts_required %}Calls to {% for n in _cts_required %}<code>{{ n }}</code>{% if not loop.last %}, {% endif %}{% endfor %} without it are refused.{% endif %}
         </p>
+        {% if not client_sends_headers %}
+        <p role="note"><strong>{{ selected_client.name }} cannot send this header{% if effective_auth_mode == 'oauth' and 'bearer' in (selected_client.header_modes | default([])) %} with OAuth{% endif %}.</strong>
+          {% if _cts_required %}Calls to {% for n in _cts_required %}<code>{{ n }}</code>{% if not loop.last %}, {% endif %}{% endfor %} from this client will be refused. Use a client that sends custom headers, or set that Zabbix server to <em>Allowed</em>.
+          {% else %}Its calls run under the shared API token of the Zabbix server.{% endif %}
+        </p>
+        {% else %}
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+          <span class="text-sm">In the snippet:</span>
+          <a href="{{ _zt_base }}&zt=1#wiz-caller-token" class="badge wiz-choice {% if include_zabbix_token %}badge-success{% else %}badge-muted{% endif %}"{% if include_zabbix_token %} aria-current="true"{% endif %} style="text-decoration:none; padding:4px 10px;">with X-Zabbix-Token</a>
+          <a href="{{ _zt_base }}&zt=0#wiz-caller-token" class="badge wiz-choice {% if not include_zabbix_token %}badge-success{% else %}badge-muted{% endif %}"{% if not include_zabbix_token %} aria-current="true"{% endif %} style="text-decoration:none; padding:4px 10px;">without</a>
+        </div>
+        {% if include_zabbix_token %}
+        <p>The snippet above and the curl test below carry the header. Replace <code>{{ zabbix_token_placeholder }}</code> with your Zabbix API token (Zabbix: User settings, API tokens){% if _cts | length > 1 %}, once per Zabbix server: a token is only ever sent to the Zabbix that issued it{% endif %}.</p>
+        {% else %}
         <div class="wiz-code-wrap">
           <div class="wiz-code-box" id="wiz-caller-token-box" tabindex="0" translate="no" role="region" aria-label="X-Zabbix-Token header">X-Zabbix-Token: {{ (caller_token_header | default('')) or '<your Zabbix API token>' }}</div>
           <button type="button" class="wiz-code-copy"
@@ -700,8 +732,10 @@
             </svg>
           </button>
         </div>
+        <p style="margin-top: 10px;">The header is not in the snippet. Pick <em>with X-Zabbix-Token</em> to have it put where this client takes custom headers.</p>
+        {% endif %}
+        {% endif %}
         <p style="margin-top: 10px;">
-          Add it where this client takes custom headers, next to Authorization.
           <a href="https://github.com/initMAX/zabbix-mcp-server#calls-under-the-callers-own-zabbix-user-optional" target="_blank" rel="noopener">How calls under your own Zabbix user work</a>.
         </p>
       </div>
@@ -715,7 +749,7 @@
           <span class="wiz-code-header-title">Quick test (<code>curl</code>)</span>
         </div>
         <div class="wiz-code-wrap">
-          <div class="wiz-code-box" id="wiz-curl-box" tabindex="0" translate="no" role="region" aria-label="curl quick test">{% if skip_auth %}curl -i {{ url_ctx.url }}{% else %}curl -i -H "Authorization: Bearer YOUR_TOKEN_HERE" {{ url_ctx.url }}{% endif %}</div>
+          <div class="wiz-code-box" id="wiz-curl-box" tabindex="0" translate="no" role="region" aria-label="curl quick test">{% if skip_auth %}curl -i{% if include_zabbix_token %} -H "X-Zabbix-Token: {{ zabbix_token_value }}"{% endif %} {{ url_ctx.url }}{% else %}curl -i -H "Authorization: Bearer YOUR_TOKEN_HERE"{% if include_zabbix_token %} -H "X-Zabbix-Token: {{ zabbix_token_value }}"{% endif %} {{ url_ctx.url }}{% endif %}</div>
           <button type="button" class="wiz-code-copy"
                   onclick="copyToClipboard(document.getElementById('wiz-curl-box').textContent.trim(), this)"
                   title="Copy to clipboard" aria-label="Copy curl command">

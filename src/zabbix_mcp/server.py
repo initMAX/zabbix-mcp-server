@@ -2265,6 +2265,56 @@ def _report_download_base(config, transport: str) -> tuple[str | None, str | Non
     )
 
 
+def _chart_ttl_text(seconds: int) -> str:
+    """A link lifetime for a sentence: "24 hours", "90 minutes", "7 days"."""
+    if seconds % 86400 == 0 and seconds >= 2 * 86400:
+        return f"{seconds // 86400} days"
+    if seconds % 3600 == 0:
+        hours = seconds // 3600
+        return f"{hours} hour" + ("" if hours == 1 else "s")
+    minutes = max(1, seconds // 60)
+    return f"{minutes} minute" + ("" if minutes == 1 else "s")
+
+
+def _chart_store(config):
+    """The store behind chart links (see :func:`zabbix_mcp.charts.store_for`)."""
+    from zabbix_mcp.charts import store_for
+    return store_for(config)
+
+
+def _chart_output(config, asked: str | None, transport: str) -> tuple[str, str | None]:
+    """("image" | "url", base URL) for one graph_render call.
+
+    What the call asks for is either done or refused with the reason and
+    where it is switched on: a caller that asked for a link must not get
+    300 kB of base64 instead. A default from the configuration that cannot
+    be served falls back to the picture, which always works.
+    """
+    charts = getattr(config, "charts", None) if config is not None else None
+    explicit = (asked or "").strip().lower()
+    if explicit and explicit not in ("image", "url"):
+        raise ToolError('output must be "image" or "url".')
+    wanted = explicit or (getattr(charts, "default_output", "image") if charts else "image")
+    if wanted != "url":
+        return "image", None
+    if charts is None or not charts.links:
+        if not explicit:
+            return "image", None
+        raise ToolError(
+            "Chart links are switched off on this server ([charts].links = false in config.toml; "
+            "an administrator switches them on in the admin portal under Settings, Charts). "
+            "Call graph_render with output=\"image\" for the picture itself.")
+    base, reason = _report_download_base(config, transport)
+    if not base:
+        if not explicit:
+            return "image", None
+        raise ToolError(
+            (reason or "No chart URL can be built.").replace("report_uri resource link still works",
+                                                              "picture itself (output=\"image\") still works")
+            .replace("No download URL", "No chart URL"))
+    return "url", base
+
+
 def _default_server_for_caller(client_manager) -> str | None:
     """Which Zabbix server a tool call means when it does not say.
 
@@ -3090,7 +3140,8 @@ def _server_instructions(
     if has("problem_active_get"):
         lines.append(
             "- \"What is wrong now\": problem_active_get. problem_get has the raw problems, "
-            "event_get the history including resolved ones."
+            + ("problem_history_get past and resolved ones."
+               if has("problem_history_get") else "event_get the history including resolved ones.")
         )
     lines += [
         "- history_get needs 'history' equal to the item's value_type; trend_get is for long periods.",
@@ -3665,7 +3716,7 @@ def _register_tools(
     from zabbix_mcp.api.extensions import (
         ITEM_THRESHOLD_UNSUPPORTED, item_threshold_unsupported,
         graph_render, anomaly_detect, capacity_forecast, item_threshold_search,
-        problem_active_get, host_status_get, hostgroup_overview_get,
+        problem_active_get, problem_history_get, host_status_get, hostgroup_overview_get,
         infrastructure_summary_get, item_history_summary_get,
     )
 
@@ -3675,12 +3726,19 @@ def _register_tools(
         period: Annotated[Optional[str], _period_field("Time period (default: '1h')", schema_constraints)] = "1h",
         width: Annotated[Optional[int], Field(description="Image width in pixels, 100-4096 (default: 800)")] = 800,
         height: Annotated[Optional[int], Field(description="Image height in pixels, 50-2048 (default: 200)")] = 200,
+        output: Annotated[Optional[str], _constrained_field(
+            "'image' (default): the PNG as a base64 data URI in the answer. 'url': the PNG is stored on "
+            "the MCP server and the answer is a link to it, to show the user or embed as an image; "
+            "only when the server has chart links switched on. Omit to use the server's default.",
+            {"type": "string", "enum": ["image", "url"]} if schema_constraints else None)] = None,
         server: Annotated[Optional[str], Field(description=server_desc)] = None,
         raw_json: Annotated[bool, Field(description=_RAW_JSON_PARAM_DESC)] = False,
     ) -> str:
-        """Render a Zabbix graph as a PNG image. Returns a base64-encoded data URI
-        that multimodal AI models can display and interpret directly. Use graph_get
-        to find graph IDs first."""
+        """Render a Zabbix graph as a PNG image. By default returns a base64-encoded
+        data URI that multimodal AI models can display and interpret directly; with
+        output='url' (when the server allows it) returns a link to the stored PNG
+        instead, which keeps the picture out of the conversation. Use graph_get to
+        find graph IDs first."""
         _raw_err = _check_raw_json_allowed(bool(raw_json))
         if _raw_err:
             raise ToolError(_raw_err)
@@ -3688,9 +3746,52 @@ def _register_tools(
         _auth_err = check_token_authorization(srv, tool_prefix="graph")
         if _auth_err:
             raise ToolError(_auth_err)
+        _mode, _base = _chart_output(config, output, transport)
+        _store = None
+        if _mode == "url":
+            from zabbix_mcp.token_store import current_token_info
+            from zabbix_mcp.usage import caller_of
+            _cid, _label, _kind = caller_of(current_token_info.get())
+
+            def _store(png: bytes, meta: dict) -> dict:
+                charts = config.charts
+                entry = _chart_store(config).put(
+                    png, ttl_s=(charts.link_ttl or None), max_charts=charts.max_charts,
+                    created_by=_label, created_kind=_kind, owner=_cid, **meta)
+                # who put which graph behind a link, and until when; never the
+                # id, which is the credential of the link
+                try:
+                    from zabbix_mcp.admin.audit_writer import write_audit
+                    from zabbix_mcp.token_store import current_client_ip
+                    write_audit(action="chart.stored", user=_label, target_type="chart",
+                                target_id=entry.id[:8] + "...", ip=current_client_ip.get() or "",
+                                details={"server": meta.get("server", ""), "graphid": meta.get("graphid", ""),
+                                         "period": meta.get("period", ""), "size_bytes": entry.size,
+                                         "expires": "never" if entry.expires is None
+                                         else int(entry.expires - entry.created)})
+                except Exception:  # noqa: BLE001 - the audit row must not fail the call
+                    logger.debug("chart.stored could not be written to the audit log", exc_info=True)
+                answer = {
+                    "url": f"{_base}/charts/{entry.id}.png",
+                    "mime_type": "image/png",
+                    "size_bytes": entry.size,
+                }
+                if entry.expires is None:
+                    answer["expires"] = "never"
+                    answer["note"] = (
+                        "The chart is stored on the MCP server and the link works until an "
+                        "administrator deletes it. Show the user the url or embed it as an image.")
+                else:
+                    answer["expires_in_s"] = int(entry.expires - entry.created)
+                    answer["note"] = (
+                        f"The chart is stored on the MCP server; the link works for "
+                        f"{_chart_ttl_text(int(entry.expires - entry.created))}. "
+                        "Show the user the url or embed it as an image.")
+                return answer
+
         return _raise_if_extension_error(await asyncio.to_thread(
             graph_render, client_manager, srv,
-            graphid=graphid, period=period, width=width, height=height,
+            graphid=graphid, period=period, width=width, height=height, store=_store,
         ), raw_json=bool(raw_json), tz=await asyncio.to_thread(resolve_zone, client_manager, srv))
 
     if _ext_allowed("graph_render"):
@@ -3899,7 +4000,7 @@ def _register_tools(
 
     async def _problem_active_get(
         *,
-        severities: Annotated[Optional[list[int]], Field(description="Severity floor as a list of numeric codes. Default [2,3,4,5] (Warning and above). Pass [0,1,2,3,4,5] to include Information / Not classified.")] = None,
+        severities: Annotated[Optional[list[int]], Field(description="Severity floor as a list of numeric codes. Default [2,3,4,5] (Warning and above) unless the server is configured with another floor; the answer names the severities used. Pass [0,1,2,3,4,5] to include Information / Not classified.")] = None,
         hostids: Annotated[Optional[list[str]], Field(description="Restrict to problems on these hosts.")] = None,
         groupids: Annotated[Optional[list[str]], Field(description="Restrict to problems on hosts in these host groups.")] = None,
         limit: Annotated[Optional[int], Field(description="Max problems to return after filtering disabled triggers/hosts (default 50).")] = 50,
@@ -3948,6 +4049,61 @@ def _register_tools(
     if _ext_allowed("problem_active_get"):
         _add_text_tool(
             mcp, _problem_active_get, name="problem_active_get",
+            annotations=ToolAnnotations(**READ_ONLY),
+        )
+        count += 1
+
+    async def _problem_history_get(
+        *,
+        period: Annotated[Optional[str], _period_field("How far back from now (default: '24h'). Ignored when time_from is given.", schema_constraints)] = "24h",
+        time_from: Annotated[Optional[int], Field(description="Start of the range as a Unix timestamp (seconds). Overrides period.")] = None,
+        time_till: Annotated[Optional[int], Field(description="End of the range as a Unix timestamp (seconds). Default: now.")] = None,
+        status: Annotated[Optional[str], _constrained_field(
+            "'all' (default), 'resolved' (only problems that were resolved or closed) or 'unresolved' (started in the range and still open).",
+            {"type": "string", "enum": ["all", "resolved", "unresolved"]} if schema_constraints else None)] = "all",
+        severities: Annotated[Optional[list[int]], Field(description="Severities to return, as numeric codes (0 not classified, 1 information, 2 warning, 3 average, 4 high, 5 disaster). Default: the server's configured floor, else [2,3,4,5]. Pass [0,1,2,3,4,5] for everything.")] = None,
+        hostids: Annotated[Optional[list[str]], Field(description="Restrict to problems on these hosts.")] = None,
+        groupids: Annotated[Optional[list[str]], Field(description="Restrict to problems on hosts in these host groups.")] = None,
+        limit: Annotated[Optional[int], Field(description="Max problems to return, 1-1000 (default 100).")] = 100,
+        sortorder: Annotated[Optional[str], _constrained_field(
+            "'DESC' (newest first, default) or 'ASC'.", _sc.SORTORDER_ONE if schema_constraints else None)] = "DESC",
+        server: Annotated[Optional[str], Field(description=server_desc)] = None,
+        raw_json: Annotated[bool, Field(description=_RAW_JSON_PARAM_DESC)] = False,
+    ) -> str:
+        """Problems of a PAST time range, resolved ones included -- the tool for
+        "what happened last night / last week", "how long was X down", "which
+        alarms were closed".
+
+        problem_active_get and problem_get only know what is wrong NOW: a problem
+        that was resolved is gone from them. This tool returns every problem that
+        STARTED in the range, each with status "resolved" or "unresolved"; a
+        resolved one carries resolved_time, duration and closed_manually.
+
+        Returns {"problems": [...], "count": N, "resolved": R, "unresolved": U,
+        "range": "...", "severities": [...], "severities_from": "...",
+        "truncated": bool}. truncated = the range holds more than was returned;
+        narrow the range or the filters. For what is wrong right now use
+        problem_active_get instead.
+        """
+        _raw_err = _check_raw_json_allowed(bool(raw_json))
+        if _raw_err:
+            raise ToolError(_raw_err)
+        srv = _resolve_server_for_caller(client_manager, server or _default_server_for_caller(client_manager))
+        _auth_err = check_token_authorization(srv, tool_prefix="problem")
+        if _auth_err:
+            raise ToolError(_auth_err)
+        return _raise_if_extension_error(await asyncio.to_thread(
+            problem_history_get, client_manager, srv,
+            period=period, time_from=time_from, time_till=time_till, status=status,
+            severities=severities, hostids=hostids, groupids=groupids,
+            limit=limit, sortorder=sortorder,
+            max_chars=(getattr(config.server, "response_max_chars", response_max_chars)
+                       if config is not None else response_max_chars),
+        ), raw_json=bool(raw_json), tz=await asyncio.to_thread(resolve_zone, client_manager, srv))
+
+    if _ext_allowed("problem_history_get"):
+        _add_text_tool(
+            mcp, _problem_history_get, name="problem_history_get",
             annotations=ToolAnnotations(**READ_ONLY),
         )
         count += 1
@@ -6369,6 +6525,43 @@ def run_server(
                         "Cache-Control": "no-store, private",
                         "Referrer-Policy": "no-referrer",
                         "X-Content-Type-Options": "nosniff",
+                    },
+                )
+
+        # A stored chart behind its link (issue #121). As with a report
+        # download, the random id is the credential: a picture embedded in
+        # a chat is fetched by a browser that has no bearer token to send.
+        # The route answers 404 while [charts].links is off, also for a
+        # chart stored before it was switched off.
+        if config is not None:
+            from starlette.responses import Response as _ChartResponse
+
+            if config.charts.links and _plain:
+                logger.warning(
+                    "Chart links will be served over plaintext HTTP (%s). The id in a link "
+                    "acts as a password and the chart is unencrypted in transit. Terminate TLS "
+                    "in front of the server and set [server].public_url to the https address, "
+                    "or switch [charts].links off.", _pub or f"http://{host}:{port}")
+
+            @mcp.custom_route("/charts/{chart_id}.png", methods=["GET"])
+            async def http_chart(request: Request):
+                if not config.charts.links:
+                    return _ChartResponse("Chart links are not available.", status_code=404)
+                found = await asyncio.to_thread(
+                    _chart_store(config).get, request.path_params["chart_id"])
+                if found is None:
+                    return _ChartResponse(
+                        "This chart link has expired or does not exist.", status_code=404)
+                png, _entry = found
+                return _ChartResponse(
+                    png,
+                    media_type="image/png",
+                    headers={
+                        "Content-Disposition": 'inline; filename="chart.png"',
+                        "Cache-Control": "no-store, private",
+                        "Referrer-Policy": "no-referrer",
+                        "X-Content-Type-Options": "nosniff",
+                        "Content-Security-Policy": "default-src 'none'",
                     },
                 )
 

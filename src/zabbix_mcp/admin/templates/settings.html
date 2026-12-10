@@ -186,6 +186,19 @@
                 <div class="form-hint">Each audited call is one row on the <a href="/audit">Audit Log</a> page (action <code>tool_call</code>): who, which tool, which Zabbix server, under whose Zabbix identity, the outcome and the duration. The arguments and the answer are never written. <strong>All</strong> grows the log fast on a busy server; request counts per token and tool are on the <a href="/usage">Usage</a> page either way.</div>
             </div>
         </div>
+        <div class="settings-row" id="problem-min-severity">
+            <div class="settings-label"><label for="set-server-problem-min-severity">Default Problem Severity</label> <span class="tooltip-icon" tabindex="0" data-tooltip="The lowest severity problem_active_get and problem_history_get return when the call names none. Off keeps the built-in default (warning and above). A Zabbix server can set its own value. A call that passes severities itself is never changed, and the raw problem_get and event_get are not filtered.">&#x1F6C8;</span>{{ restart_mark('server', ['problem_min_severity']) }}</div>
+            <div>
+                {% set min_sev = (settings.problem_min_severity | default('')) | string | lower %}
+                <select id="set-server-problem-min-severity" name="problem_min_severity" class="form-select" style="max-width:320px;">
+                    <option value="" {% if not min_sev %}selected{% endif %}>Off (built-in: warning and above)</option>
+                    {% for value, label in [('not_classified', 'Not classified and above (everything)'), ('information', 'Information and above'), ('warning', 'Warning and above'), ('average', 'Average and above'), ('high', 'High and above'), ('disaster', 'Disaster only')] %}
+                    <option value="{{ value }}" {% if min_sev == value %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+                <div class="form-hint">Which problems <code>problem_active_get</code> and <code>problem_history_get</code> return when the AI client does not name severities itself. Each <a href="/servers">Zabbix server</a> can have its own value. A call that passes <code>severities</code> is served as asked; the answer always says which severities were used and where the default came from.</div>
+            </div>
+        </div>
         <div class="settings-row">
             <div class="settings-label"><label for="set-server-timezone">Time Zone</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Default zone for Zabbix entries without one. Used for *_local timestamps and for dates sent without a zone. IANA name such as Europe/London, or UTC, or system. Empty = the Zabbix user's zone, then the frontend default, then this host.">&#x1F6C8;</span>{{ restart_mark('server', ['timezone']) }}</div>
             <div>
@@ -296,6 +309,13 @@
                 <div class="form-hint">Addresses besides the Public URL that clients connect to (host or host:port). Empty = only the Public URL and localhost.</div>
             </div>
         </div>
+        <div class="settings-row" id="trusted-proxies">
+            <div class="settings-label"><label for="set-tls-access-trusted-proxies">Trusted proxies</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Reverse proxies in front of this server, by address or network. Only from these are the X-Forwarded-For, X-Forwarded-Host and X-Forwarded-Proto headers believed: the client address in the audit log, the IP allowlist and rate limit, and the address in report and chart links. From anyone else the headers are ignored.">&#x1F6C8;</span>{{ restart_mark('tls_access', ['trusted_proxies']) }}</div>
+            <div>
+                <textarea id="set-tls-access-trusted-proxies" autocomplete="off" spellcheck="false" name="trusted_proxies" class="form-input" rows="2" placeholder="127.0.0.1, 10.0.0.0/24…">{{ settings.trusted_proxies | join(', ') if settings.trusted_proxies else '' }}</textarea>
+                <div class="form-hint">Addresses or networks of the reverse proxies whose <code>X-Forwarded-*</code> headers are believed (comma separated). Empty = the headers are ignored and every request counts as coming from the address that connected. List only proxies you run: whoever is listed can state any client address.</div>
+            </div>
+        </div>
         <div class="settings-row">
             <div class="settings-label"><label for="set-tls-access-allowed-import-dirs">Import Directories</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Filesystem paths AI tools can read for `source_file` parameter on configuration_import. Empty = file imports disabled. Anything inside is fair game; pick narrow paths.">&#x1F6C8;</span>{{ restart_mark('tls_access', ['allowed_import_dirs']) }}</div>
             <div>
@@ -366,10 +386,10 @@
         <input type="hidden" name="disabled_tools" id="disabled-tools-input" value="{{ settings.disabled_tools | join(',') if settings.disabled_tools else '' }}">
 
         <div class="settings-row">
-            <div class="settings-label"><label for="set-tools-tools">Tool Allowlist</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Comma-separated tool group names. Empty registers all ~255 tools (default). Pick a subset (e.g. 'monitoring, alerts') to slim the AI's tool list and the Zabbix attack surface.">&#x1F6C8;</span>{{ restart_mark('tools', ['tools']) }}</div>
+            <div class="settings-label"><label for="set-tools-tools">Tool Allowlist</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Comma-separated tool group names. Empty registers all ~256 tools (default). Pick a subset (e.g. 'monitoring, alerts') to slim the AI's tool list and the Zabbix attack surface.">&#x1F6C8;</span>{{ restart_mark('tools', ['tools']) }}</div>
             <div>
                 <input id="set-tools-tools" autocomplete="off" spellcheck="false" type="text" name="tools" class="form-input" value="{{ settings.tools | join(', ') if settings.tools else '' }}" placeholder="Leave empty = all tools registered…">
-                <div class="form-hint">Comma-separated list of tool groups or prefixes to register. Empty = all ~255 tools. Groups: <code>monitoring, data_collection, alerts, users, administration, extensions</code>. The <code>extensions</code> group covers graph_render, report_generate, anomaly_detect, capacity_forecast, action_prepare / action_confirm, health_check, zabbix_raw_api_call.</div>
+                <div class="form-hint">Comma-separated list of tool groups or prefixes to register. Empty = all ~256 tools. Groups: <code>monitoring, data_collection, alerts, users, administration, extensions</code>. The <code>extensions</code> group covers graph_render, report_generate, anomaly_detect, capacity_forecast, action_prepare / action_confirm, health_check, zabbix_raw_api_call.</div>
             </div>
         </div>
 
@@ -431,6 +451,20 @@
                     </span>
                     <span id="set-tools-reject-unknown-arguments-text">A call with an argument the tool does not have is refused, not run without it</span>
                 </label>
+            </div>
+        </div>
+        <div class="settings-row" id="tools-list-cache-ttl">
+            <div class="settings-label"><label for="set-tools-tools-list-cache-ttl">Tool List Cache</label> <span class="tooltip-icon" tabindex="0" data-tooltip="How long, in seconds, an MCP client may reuse the tool list it fetched before asking again. A change of a token's scopes reaches a client at the latest after this time. 0 = clients are told not to cache.">&#x1F6C8;</span>{{ restart_mark('tools', ['tools_list_cache_ttl']) }}</div>
+            <div>
+                <div style="display:flex; align-items:center; gap:8px;">
+                    <div class="number-input-group">
+                        <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
+                        <input id="set-tools-tools-list-cache-ttl" type="number" name="tools_list_cache_ttl" value="{{ settings.tools_list_cache_ttl | default(300) }}" min="0" max="86400" step="30">
+                        <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
+                    </div>
+                    <span class="text-muted">seconds</span>
+                </div>
+                <div class="form-hint">How long a client may reuse the tool list (default 300, at most 86400). 0 = no caching by clients.</div>
             </div>
         </div>
 
@@ -731,6 +765,85 @@
     </form>
 </div>
 
+<!-- Section 4c: Charts behind a link (issue #121) -->
+<div class="settings-section" id="charts">
+    <h2 class="settings-section-title"><span aria-hidden="true">&#x1F5BC;&#xFE0F;</span> Charts</h2>
+    <div class="form-hint apply-hint" style="margin-bottom:12px;"></div>
+    <div class="form-hint" style="margin-bottom:16px;">
+        <code>graph_render</code> returns the picture inline as base64, a few hundred kB of text in the AI
+        client's context, and some clients cannot show it. With chart links on, the tool can store the PNG
+        on this server and answer with a link instead. <strong>Off by default: the server then writes files
+        and serves them to anyone who has the link.</strong>
+        {% if current_user_role == 'admin' %}Stored charts are listed on the <a href="/charts">Charts</a> page.{% endif %}
+    </div>
+
+    <form method="post" action="/settings/charts">
+        {% if not (current_user_role == 'admin') %}<div class="form-hint" role="note" style="margin-bottom:8px;">Read only: only an administrator can change these settings.</div>{% endif %}
+        <fieldset class="plain-fieldset"{% if not (current_user_role == 'admin') %} disabled{% endif %}>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="_cfg_mtime" value="{{ config_mtime | default('') }}">
+        <div class="settings-row">
+            <div class="settings-label"><span id="set-charts-links-label">Chart links</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Lets graph_render store the PNG on this server and answer with a link (output = url). The link needs no token: a picture embedded in a chat is fetched by a browser that has none. The random id in the link is the only credential.">&#x1F6C8;</span>{{ restart_mark('charts', ['links']) }}</div>
+            <div>
+                <label class="toggle-label">
+                    <span class="toggle">
+                        <input id="set-charts-links" aria-labelledby="set-charts-links-label set-charts-links-text" type="checkbox" name="links" {% if settings.chart_links %}checked{% endif %} {% if current_user_role != 'admin' %}disabled{% endif %}>
+                        <span class="toggle-slider"></span>
+                    </span>
+                    <span id="set-charts-links-text">Serve stored charts at <code>/charts/&lt;id&gt;.png</code></span>
+                </label>
+                <div class="form-hint">
+                    Requires <strong>Public URL</strong> (MCP Server section) to be set, unless a reverse proxy
+                    in <code>trusted_proxies</code> sends <code>X-Forwarded-Host</code> and
+                    <code>X-Forwarded-Proto</code>. Behind a proxy that forwards individual paths, forward
+                    <code>/charts/</code> too. Switching this off makes every existing link answer 404; the
+                    files stay until they expire or are deleted.
+                </div>
+            </div>
+        </div>
+        <div class="settings-row">
+            <div class="settings-label"><label for="set-charts-link-ttl">Link lifetime</label> <span class="tooltip-icon" tabindex="0" data-tooltip="How long a stored chart and its link exist. Applies to charts rendered from now on; an administrator can keep or delete a single chart on the Charts page.">&#x1F6C8;</span>{{ restart_mark('charts', ['link_ttl']) }}</div>
+            <div>
+                {% set chart_ttl = settings.chart_link_ttl | default(86400) | int(86400) %}
+                {% set chart_ttl_choices = [(3600, '1 hour'), (86400, '24 hours (default)'), (604800, '7 days'), (2592000, '30 days'), (7776000, '90 days'), (31536000, '1 year'), (0, 'Kept until an administrator deletes them')] %}
+                <select id="set-charts-link-ttl" name="link_ttl" class="form-select" style="max-width:320px;">
+                    {% set ns = namespace(known=false) %}
+                    {% for value, label in chart_ttl_choices %}
+                    {% if chart_ttl == value %}{% set ns.known = true %}{% endif %}
+                    <option value="{{ value }}" {% if chart_ttl == value %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                    {% if not ns.known %}<option value="{{ chart_ttl }}" selected>{{ chart_ttl }} seconds (from config.toml)</option>{% endif %}
+                </select>
+                <div class="form-hint">After this time the file is deleted and the link answers 404. Charts that are kept never expire and are never dropped to make room.</div>
+            </div>
+        </div>
+        <div class="settings-row">
+            <div class="settings-label"><label for="set-charts-max-charts">Stored charts limit</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Ceiling on charts held at any one time. When full, the oldest chart that expires is dropped for a new one. If every stored chart is kept, graph_render refuses a new link until an administrator deletes some. A chart is typically 20 to 100 kB.">&#x1F6C8;</span>{{ restart_mark('charts', ['max_charts']) }}</div>
+            <div>
+                <input id="set-charts-max-charts" type="number" name="max_charts" class="form-input" value="{{ settings.chart_max | default(200) }}" min="1" max="5000" style="max-width:160px;">
+                <div class="form-hint">1 to 5000 (default 200). A chart is typically 20 to 100 kB.</div>
+            </div>
+        </div>
+        <div class="settings-row">
+            <div class="settings-label"><label for="set-charts-default-output">Default output</label> <span class="tooltip-icon" tabindex="0" data-tooltip="What graph_render answers with when the AI client does not say. Image: base64 in the answer, as always. Link: only while chart links are on and a public address is known; otherwise the picture is returned.">&#x1F6C8;</span>{{ restart_mark('charts', ['default_output']) }}</div>
+            <div>
+                {% set chart_out = (settings.chart_default_output | default('image')) | string | lower %}
+                <select id="set-charts-default-output" name="default_output" class="form-select" style="max-width:320px;">
+                    <option value="image" {% if chart_out != 'url' %}selected{% endif %}>Image in the answer (default)</option>
+                    <option value="url" {% if chart_out == 'url' %}selected{% endif %}>Link to the stored chart</option>
+                </select>
+                <div class="form-hint">The AI client can always ask for the other form with the <code>output</code> parameter.</div>
+            </div>
+        </div>
+        {% if current_user_role == 'admin' %}
+        <div style="margin-top:16px;">
+            <button type="submit" class="btn btn-primary btn-sm">Save Chart Settings</button>
+        </div>
+        {% endif %}
+        </fieldset>
+    </form>
+</div>
+
 <!-- Section 5: Admin Portal -->
 <div class="settings-section">
     <h2 class="settings-section-title"><span aria-hidden="true">&#x2699;&#xFE0F;</span> Admin Portal</h2>
@@ -796,6 +909,66 @@
         {% if current_user_role == 'admin' %}
         <div style="margin-top:16px;">
             <button type="submit" class="btn btn-primary btn-sm">Save Admin Settings</button>
+        </div>
+        {% endif %}
+        </fieldset>
+    </form>
+</div>
+
+<!-- Section 5b: OAuth -->
+<div class="settings-section" id="oauth">
+    <h2 class="settings-section-title"><span aria-hidden="true">&#x1F510;</span> OAuth</h2>
+    <div class="form-hint apply-hint" style="margin-bottom:12px;"></div>
+    <div class="form-hint" style="margin-bottom:16px;">
+        What the built-in OAuth 2.1 authorization server hands out to clients that sign in through a browser.
+        OAuth itself is {% if _stored.oauth_enabled %}<strong>on</strong>{% else %}<strong>off</strong>; these settings take effect once it is switched on{% endif %}:
+        switching it on or off, and the clients themselves, are on the <a href="/oauth-clients">OAuth Clients</a> page.
+    </div>
+
+    <form method="post" action="/settings/oauth">
+        {% if not (current_user_role == 'admin') %}<div class="form-hint" role="note" style="margin-bottom:8px;">Read only: only an administrator can change these settings.</div>{% endif %}
+        <fieldset class="plain-fieldset"{% if not (current_user_role == 'admin') %} disabled{% endif %}>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="_cfg_mtime" value="{{ config_mtime | default('') }}">
+        <div class="settings-row">
+            <div class="settings-label"><span id="set-oauth-dcr-label">Client self-registration</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Dynamic client registration (RFC 7591): an MCP client registers itself at /register the first time somebody connects it. That is how Claude, ChatGPT and most clients set themselves up. Off = only clients an administrator has added exist; a new client is refused until then.">&#x1F6C8;</span>{{ restart_mark('oauth', ['dynamic_registration_enabled']) }}</div>
+            <div>
+                <label class="toggle-label">
+                    <span class="toggle">
+                        <input id="set-oauth-dcr" aria-labelledby="set-oauth-dcr-label set-oauth-dcr-text" type="checkbox" name="dynamic_registration_enabled" {% if settings.oauth_dcr is not defined or settings.oauth_dcr %}checked{% endif %} {% if current_user_role != 'admin' %}disabled{% endif %}>
+                        <span class="toggle-slider"></span>
+                    </span>
+                    <span id="set-oauth-dcr-text">Let MCP clients register themselves (<code>/register</code>)</span>
+                </label>
+                <div class="form-hint">Registering gives a client no access: a person still has to sign in and allow it. Off, a client that is not on the OAuth Clients page cannot start a sign-in at all.</div>
+            </div>
+        </div>
+        <div class="settings-row">
+            <div class="settings-label"><label for="set-oauth-default-scopes">Scopes of a new client</label> <span class="tooltip-icon" tabindex="0" data-tooltip="The most a client that registered itself may ask for. * = everything; or scope names such as monitoring, extensions. What a person grants at sign-in is further limited by their portal role and by what they tick.">&#x1F6C8;</span>{{ restart_mark('oauth', ['default_scopes']) }}</div>
+            <div>
+                <input id="set-oauth-default-scopes" autocomplete="off" spellcheck="false" type="text" name="default_scopes" class="form-input" value="{{ settings.oauth_default_scopes | default('*') }}" placeholder="monitoring, extensions…" style="max-width:420px;">
+                <div class="form-hint"><code>*</code> or a comma separated list of <code>monitoring</code>, <code>data_collection</code>, <code>alerts</code>, <code>users</code>, <code>administration</code>, <code>extensions</code>. Empty = <code>*</code>. Each client can be narrowed on its own page.</div>
+            </div>
+        </div>
+        {% for key, name, label, value, default, lo, hi, tip, hint in [
+            ('access_token_ttl_seconds', 'access', 'Access token lifetime', settings.oauth_access_ttl, 3600, 60, 2592000, 'How long an access token works before the client has to renew it with its refresh token. Shorter = a revoked client loses access sooner.', '3600 = 1 hour (default). 60 to 2592000.'),
+            ('refresh_token_ttl_seconds', 'refresh', 'Refresh token lifetime', settings.oauth_refresh_ttl, 2592000, 300, 31536000, 'How long a client can keep renewing without the person signing in again.', '2592000 = 30 days (default). 300 to 31536000.'),
+            ('auth_code_ttl_seconds', 'code', 'Sign-in code lifetime', settings.oauth_code_ttl, 600, 60, 3600, 'How long the single-use code issued at sign-in may take to be exchanged by the client.', '600 = 10 minutes (default). 60 to 3600.'),
+        ] %}
+        <div class="settings-row">
+            <div class="settings-label"><label for="set-oauth-{{ name }}-ttl">{{ label }}</label> <span class="tooltip-icon" tabindex="0" data-tooltip="{{ tip }}">&#x1F6C8;</span>{{ restart_mark('oauth', [key]) }}</div>
+            <div>
+                <div style="display:flex; align-items:center; gap:8px;">
+                    <input id="set-oauth-{{ name }}-ttl" type="number" name="{{ key }}" class="form-input" value="{{ value | default(default) }}" min="{{ lo }}" max="{{ hi }}" style="max-width:160px;">
+                    <span class="text-muted">seconds</span>
+                </div>
+                <div class="form-hint">{{ hint }} A client can have its own lifetimes on its page.</div>
+            </div>
+        </div>
+        {% endfor %}
+        {% if current_user_role == 'admin' %}
+        <div style="margin-top:16px;">
+            <button type="submit" class="btn btn-primary btn-sm">Save OAuth Settings</button>
         </div>
         {% endif %}
         </fieldset>

@@ -225,6 +225,16 @@ compact_output = true
 # Applied without a restart.
 # audit_tool_calls = "writes"
 
+# The lowest severity problem_active_get and problem_history_get return when
+# the call names none (since v1.47): "not_classified", "information",
+# "warning", "average", "high" or "disaster". Not set (default) = no
+# configured floor, the tools keep their built-in one (warning and above).
+# A Zabbix server can set its own with [zabbix.<name>].problem_min_severity.
+# A call that passes `severities` is served as asked, the answer always says
+# which severities were used and why, and the raw problem_get and event_get
+# are not filtered. Applied without a restart.
+# problem_min_severity = "average"
+
 # The switch above every [zabbix.<name>].user_token (since v1.46, see that
 # option further down). false (default): no Zabbix server here takes a
 # caller's own Zabbix token and the admin portal does not let anyone switch
@@ -416,14 +426,14 @@ compact_output = true
 # and is refused. Set this to false to leave them out of the catalog
 # entirely. It skips every write API tool plus action_prepare,
 # action_confirm and zabbix_raw_api_call, the same set a read-only token
-# never sees, and cuts a full catalog by about two thirds (255 tools to
+# never sees, and cuts a full catalog by about two thirds (256 tools to
 # 75 today), under client limits such as OpenAI's 128. Call-time checks
 # are unchanged. Default: true.
 # Needs a restart: part of the tool catalog, which is built at start.
 # register_write_tools = false
 
 # Filter which tool groups are exposed via MCP.
-# When not set or commented out, all ~255 tools are registered (default).
+# When not set or commented out, all ~256 tools are registered (default).
 # This is useful when your LLM has a tool limit (e.g. OpenAI max 128 tools).
 #
 # Use category names to include entire groups at once, individual tool prefixes,
@@ -604,6 +614,39 @@ compact_output = true
 # # Lifetime overrides for this client only.
 # access_token_ttl_seconds = 1800
 # refresh_token_ttl_seconds = 604800
+
+# =============================================================================
+# Charts behind a link (since v1.47, issue #121)
+# =============================================================================
+# graph_render returns the picture as base64: a few hundred kB of text in the
+# model's context, and some clients cannot show it. With links on, the tool
+# can store the PNG on this server and answer with a URL instead
+# (output = "url"); the picture then never enters the conversation.
+#
+# OFF by default: with links on, the server writes files to its data
+# directory (state/charts/) and serves them on the MCP port at
+# /charts/<id>.png to anyone who has the link. The link needs no token - a
+# picture embedded in a chat is fetched by a browser that has none - so the
+# 192 random bits in it are the only credential.
+#
+# A link is only built from an address something vouched for:
+# [server].public_url, or X-Forwarded-Host + X-Forwarded-Proto from a peer in
+# trusted_proxies. Behind a reverse proxy that forwards a LIST of paths,
+# forward /charts/ too:
+#   ProxyPass        /charts/ http://127.0.0.1:8080/charts/
+#
+# Stored charts are listed on the Charts page of the admin portal
+# (administrators only): preview, who rendered it, expiry, keep, delete.
+# All four are applied without a restart.
+
+# [charts]
+# links = false             # true: graph_render may answer with a link
+# link_ttl = 86400          # seconds a chart and its link exist (60 - 31536000);
+#                           # 0 = kept until an administrator deletes it
+# max_charts = 200          # stored at once (1 - 5000); the oldest chart that
+#                           # expires makes room, kept charts are never dropped
+# default_output = "image"  # "image" (base64, as always) or "url": what
+#                           # graph_render does when the call does not say
 
 # ---------------------------------------------------------------------------
 # Report delivery (optional)
@@ -857,6 +900,12 @@ verify_ssl = true
 # Needs [server].allow_user_token = true: that switch is off by default and
 # stands above this option.
 # user_token = "off"
+
+# The severity floor of problem_active_get and problem_history_get for this
+# Zabbix server only (since v1.47). A severity name overrides
+# [server].problem_min_severity, "off" switches the default off for this
+# server, not set (default) inherits. Applied without a restart.
+# problem_min_severity = "high"
 
 # Time zone for this server's timestamps. Overrides [server].timezone;
 # a token's timezone overrides this. IANA name, "UTC" or "system".

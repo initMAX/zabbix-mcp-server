@@ -74,6 +74,7 @@ class TestEverySettingIsClassified(unittest.TestCase):
         "server": config_mod.ServerConfig,
         "reporting": config_mod.ReportingConfig,
         "reporting.email": config_mod.ReportEmailConfig,
+        "charts": config_mod.ChartsConfig,
         "admin.ai": config_mod.AdminAIConfig,
         "oauth": config_mod.OAuthConfig,
     }

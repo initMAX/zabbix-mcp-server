@@ -462,7 +462,7 @@ OAuth scopes map 1:1 to the existing `[tokens.X].scopes` system:
 | `alerts` | `action_*`, `alert_*`, `mediatype_*`, `script_*` |
 | `users` | `user_*`, `usergroup_*`, `role_*`, `mfa_*` |
 | `administration` | `settings_*`, `housekeeping_*`, `proxy_*`, `auditlog_*`, ... |
-| `extensions` | `graph_render`, `report_generate`, `problem_active_get`, `health_check`, ... |
+| `extensions` | `graph_render`, `report_generate`, `problem_active_get`, `problem_history_get`, `health_check`, ... |
 
 Individual tool prefixes also work as scopes; e.g. a client granted
 `scopes = ["host", "graph_render"]` sees only `host_*` and

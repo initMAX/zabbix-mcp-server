@@ -25,62 +25,110 @@ Each entry shape::
 
     {
       "name":         human-readable display name,
-      "format":       "json" | "toml" | "cli" | "text",
+      "format":       "json" | "toml" | "yaml" | "cli" | "text",
       "transports":   list of supported MCP transports (subset of
                       ["http", "sse", "stdio"]),
       "auth_modes":   list of supported authentication modes:
                           "bearer" -> static Authorization: Bearer header
-                                      (the legacy [tokens.X] flow),
-                          "oauth"  -> RFC 6749 / OAuth 2.1 with auto-discovery
-                                      from the server's /.well-known/ docs.
-                      Most clients support only ["bearer"]; ChatGPT and the
-                      Claude Desktop Custom Connector UI also accept OAuth
-                      (auto-discovery), so they list both.
+                                      (the [tokens.X] flow),
+                          "oauth"  -> OAuth 2.1 with discovery from the
+                                      server's /.well-known/ documents.
+                      Default ["bearer"].
+      "header_modes": the auth modes in which the client can send a custom
+                      request header (X-Zabbix-Token, the caller's own
+                      Zabbix API token). Default: every mode the client has.
+                      [] = the client cannot send one at all; the wizard
+                      then says so instead of printing a header nobody can
+                      enter.
       "config_paths": dict of OS -> file path where the snippet goes
                       (or {"cli": "<command>"} for CLI-only clients),
       "template":     Jinja2 template string for the *bearer* auth mode,
                       rendered with context:
-                          server_key, transport, url, token, host, port
-                      (token may be empty - template should handle that),
-      "oauth_template":     OPTIONAL Jinja2 template rendered when the user
-                      picks oauth mode in the wizard.  Receives the same
-                      context as ``template`` minus ``token``.  Falls back
-                      to ``template`` when not present.
+                          server_key, transport, url, origin, token,
+                          zabbix_token (the value of X-Zabbix-Token to put
+                              in, or "" for none),
+                          plain_http (the URL is http:// to a host that is
+                              not this machine)
+                      (token may be empty - the template handles that),
+      "oauth_template":     OPTIONAL template for the oauth mode. Falls back
+                      to ``template`` (rendered with an empty token).
       "instructions": list of ordered steps for the bearer auth mode,
       "oauth_instructions": OPTIONAL list of steps for the oauth auth mode.
                       Falls back to ``instructions`` when not present.
-      "notes":        optional caveats (HTTPS requirement, OS-specific
-                      gotchas, etc.),
+      "notes":        optional caveats,
+      "checked":      when the snippet was last compared with the client's
+                      own documentation (YYYY-MM), shown on the page.
     }
 
-Adding a new client = append one dict entry. README "Connecting AI
-Clients" section is the upstream source of truth for the snippet
-shapes; keep them in sync.
+Adding a new client = append one dict entry. Formats change: when a client
+is touched, read its current documentation and update ``checked``.
 """
 
 from __future__ import annotations
+
+# The header pair most JSON clients take: Authorization and, when asked for,
+# the caller's own Zabbix API token.
+_JSON_HEADERS = """{% if token or zabbix_token %},
+      "headers": {
+{%- if token %}
+        "Authorization": "Bearer {{ token }}"{% if zabbix_token %},{% endif %}
+{%- endif %}
+{%- if zabbix_token %}
+        "X-Zabbix-Token": "{{ zabbix_token }}"
+{%- endif %}
+      }{% endif %}"""
 
 CLIENTS: dict[str, dict] = {
     # =====================================================================
     # Anthropic
     # =====================================================================
-    "claude-desktop": {
-        "name": "Claude Desktop",
+    "claude-code": {
+        "name": "Claude Code",
         "vendor": "Anthropic",
-        # JSON config via mcp-remote wrapper for the Bearer auth mode.
-        # The in-app Custom Connectors UI also exists and supports OAuth
-        # 2.0 with auto-discovery -- that is the OAuth mode below. The
-        # Bearer mode survives because it works without [oauth].enabled
-        # and runs entirely client-side via mcp-remote's local stdio
-        # wrapper (no public HTTPS required).
+        "format": "cli",
+        # SSE is deprecated in Claude Code's own docs; kept because the
+        # server still serves /sse.
+        "transports": ["http", "sse", "stdio"],
+        "auth_modes": ["bearer", "oauth"],
+        "config_paths": {
+            "cli": "Run the command in any terminal where Claude Code is installed.",
+        },
+        "template": """{% if transport == "stdio" %}claude mcp add --transport stdio {{ server_key }} -- /opt/zabbix-mcp/venv/bin/zabbix-mcp-server --config /etc/zabbix-mcp/config.toml{% else %}claude mcp add --transport {{ transport }} {{ server_key }} {{ url }}{% if token %} \\
+  --header "Authorization: Bearer {{ token }}"{% endif %}{% if zabbix_token %} \\
+  --header "X-Zabbix-Token: {{ zabbix_token }}"{% endif %}{% endif %}""",
+        "instructions": [
+            "Open a terminal where Claude Code is installed.",
+            "Run the command shown here. Add `--scope user` to have the server in every project, not only the current one.",
+            "Verify with `claude mcp list` - `{server_key}` should appear in the list.",
+            "Open a Claude Code session and ask a Zabbix question - the tools are loaded automatically.",
+        ],
+        "oauth_instructions": [
+            "Open a terminal where Claude Code is installed.",
+            "Run the command shown here (no token in it).",
+            "Sign in: run `claude mcp login {server_key}` in the shell, or `/mcp` inside a Claude Code session and pick `{server_key}`. A browser opens at the sign-in page of this server.",
+            "Sign in with your Zabbix MCP admin-portal user and allow the access. Back in Claude Code the server shows as connected.",
+        ],
+        "notes": "Claude Code talks to an HTTP MCP server natively: plain HTTP on a LAN works, no bridge needed. For stdio the client starts its own server process, so the paths in the command must exist on the machine Claude Code runs on.",
+        "checked": "2026-12",
+    },
+    "claude-desktop": {
+        "name": "Claude Desktop / claude.ai",
+        "vendor": "Anthropic",
+        # Two paths. Bearer: the mcp-remote bridge in claude_desktop_config.json,
+        # which runs on the user's machine and so reaches a LAN address.
+        # OAuth: a custom connector, which connects from Anthropic's cloud.
         "format": "json",
         "transports": ["http", "sse"],
         "auth_modes": ["bearer", "oauth"],
+        # a connector sends only header names Anthropic has approved
+        "header_modes": ["bearer"],
         "config_paths": {
             "macos": "~/Library/Application Support/Claude/claude_desktop_config.json",
             "windows": "%APPDATA%\\Claude\\claude_desktop_config.json",
             "linux": "~/.config/Claude/claude_desktop_config.json",
         },
+        # The header values live in "env": Claude Desktop on Windows does not
+        # escape a space inside "args", and "Authorization: Bearer x" has two.
         "template": """{
   "mcpServers": {
     "{{ server_key }}": {
@@ -88,61 +136,54 @@ CLIENTS: dict[str, dict] = {
       "args": [
         "-y",
         "mcp-remote",
-        "{{ url }}"{% if token %},
+        "{{ url }}"{% if plain_http %},
+        "--allow-http"{% endif %}{% if token %},
         "--header",
-        "Authorization: Bearer {{ token }}"{% endif %}
-      ]
+        "Authorization:${AUTH_HEADER}"{% endif %}{% if zabbix_token %},
+        "--header",
+        "X-Zabbix-Token:${ZABBIX_TOKEN}"{% endif %}
+      ]{% if token or zabbix_token %},
+      "env": {
+{%- if token %}
+        "AUTH_HEADER": "Bearer {{ token }}"{% if zabbix_token %},{% endif %}
+{%- endif %}
+{%- if zabbix_token %}
+        "ZABBIX_TOKEN": "{{ zabbix_token }}"
+{%- endif %}
+      }{% endif %}
     }
   }
 }""",
         "instructions": [
-            "Install Node.js 18+ if you do not have it yet (mcp-remote is an `npx` wrapper).",
+            "Install Node.js 18 or newer if you do not have it (`mcp-remote` runs through `npx`).",
             "Quit Claude Desktop completely.",
             "Open `{config_path}` in a text editor (create it if it does not exist).",
             "Paste the snippet shown here; if the file already has `mcpServers`, merge the `{server_key}` entry into the existing object.",
             "Save and start Claude Desktop again. The Zabbix tools appear in the tools menu of a new chat.",
+            "A certificate from your own CA: add `\"NODE_EXTRA_CA_CERTS\": \"/path/to/ca.pem\"` to the `env` block.",
         ],
         "oauth_template": """URL: {{ url }}
 
-(no JSON file edit needed for OAuth - everything happens in the Claude Desktop UI)""",
+(nothing to put into a file: the connector is added in Claude's own settings)""",
         "oauth_instructions": [
-            "Open Claude Desktop → Settings → Customize → Connectors.",
-            "Click + Add custom connector.",
-            "Paste the URL shown here into the Server URL field.",
-            "Authentication: pick OAuth (Claude Desktop discovers everything else from the server's /.well-known/oauth-authorization-server).",
-            "Click Connect. A browser window opens at /oauth/login. Sign in with your Zabbix MCP admin user and click Sign in & allow.",
-            "When the browser shows the success page, return to Claude Desktop. The connector flips to Connected and Zabbix tools appear in a new chat.",
+            "In Claude (desktop app or claude.ai) open Customize → Connectors, click + Add and pick Add custom connector. On a Team or Enterprise plan an owner adds it under Organization settings → Connectors.",
+            "Paste the URL shown here and continue.",
+            "For the sign-in, pick OAuth. Claude registers itself with this server automatically.",
+            "Click Add, then Connect. A browser opens at the sign-in page of this server: sign in with your Zabbix MCP admin-portal user and allow the access.",
+            "Back in Claude the connector shows as connected and the Zabbix tools appear in a new chat.",
         ],
-        "notes": "Two integration paths: (1) Bearer + mcp-remote wrapper - works on a LAN-only deployment, no public HTTPS required, but every operator pastes the same shared token. (2) OAuth via Custom Connectors UI - per-operator login against the admin-portal users, but the server must be reachable over HTTPS at [server].public_url. Pick based on whether you want shared-secret simplicity or named-user accountability.",
-    },
-    "claude-code": {
-        "name": "Claude Code (CLI)",
-        "vendor": "Anthropic",
-        "format": "cli",
-        # SSE is deprecated in the MCP spec and flagged as legacy in Claude
-        # Code docs - kept here because the Zabbix MCP server still serves
-        # /sse, but HTTP Streamable is preferred.
-        "transports": ["http", "sse", "stdio"],
-        "config_paths": {
-            "cli": "Run the command in any terminal where Claude Code is installed.",
-        },
-        "template": """{% if transport == "stdio" %}claude mcp add --transport stdio {{ server_key }} -- /opt/zabbix-mcp/venv/bin/zabbix-mcp-server --config /etc/zabbix-mcp/config.toml{% else %}claude mcp add --transport {{ transport }} {{ server_key }} {{ url }}{% if token %} --header "Authorization: Bearer {{ token }}"{% endif %}{% endif %}""",
-        "instructions": [
-            "Open a terminal where Claude Code is installed.",
-            "Run the command shown here.",
-            "Verify with `claude mcp list` - `{server_key}` should appear in the list.",
-            "Open a Claude Code session and ask a Zabbix question - the tools are auto-loaded.",
-        ],
-        "notes": "Claude Code is the recommended client for this server: native HTTP MCP support, no HTTPS gymnastics, handles all 255 tools without issues. Requires Claude Pro / Max or Anthropic API credits.",
+        "notes": "Two paths. (1) Bearer token through the `mcp-remote` bridge: it runs on your machine, so a LAN address and plain HTTP work, and custom headers can be sent. (2) A custom connector with OAuth: every person signs in as themselves, but the connection comes from Anthropic's cloud, so this server must be reachable from the public internet over HTTPS on port 443 with a publicly trusted certificate. A connector can also carry a static token (sign-in: API key, sent as Authorization: Bearer). It cannot send X-Zabbix-Token: Anthropic approves each custom header name.",
+        "checked": "2026-12",
     },
     # =====================================================================
     # OpenAI
     # =====================================================================
     "codex": {
-        "name": "OpenAI Codex (CLI)",
+        "name": "OpenAI Codex",
         "vendor": "OpenAI",
         "format": "toml",
-        "transports": ["http", "sse"],
+        "transports": ["http"],
+        "auth_modes": ["bearer", "oauth"],
         "config_paths": {
             "macos": "~/.codex/config.toml",
             "linux": "~/.codex/config.toml",
@@ -150,95 +191,108 @@ CLIENTS: dict[str, dict] = {
         },
         "template": """[mcp_servers.{{ server_key }}]
 url = "{{ url }}"
-{%- if token %}
-http_headers = { Authorization = "Bearer {{ token }}" }
+{%- if token or zabbix_token %}
+http_headers = { {% if token %}Authorization = "Bearer {{ token }}"{% if zabbix_token %}, {% endif %}{% endif %}{% if zabbix_token %}"X-Zabbix-Token" = "{{ zabbix_token }}"{% endif %} }
 {%- endif %}""",
         "instructions": [
             "Open `{config_path}` in a text editor (create it if it does not exist).",
-            "Append the snippet shown here (or merge into existing `[mcp_servers.*]` table).",
+            "Append the snippet shown here (or merge it into an existing `[mcp_servers.*]` table).",
             "Save the file.",
-            "Verify with `codex mcp list` or run `codex` and ask a Zabbix question.",
-            "Tip: you can also store the token in an environment variable: set `http_headers = { Authorization = \"Bearer ${ZABBIX_MCP_TOKEN}\" }` and `export ZABBIX_MCP_TOKEN=...`",
+            "Verify with `codex mcp list`, or start `codex` and ask a Zabbix question.",
+            "To keep the token out of the file, replace the `http_headers` line with `bearer_token_env_var = \"ZABBIX_MCP_TOKEN\"` and export that variable. Any other header from the environment: `env_http_headers = { \"X-Zabbix-Token\" = \"ZABBIX_API_TOKEN\" }`.",
         ],
-        "notes": "Codex CLI ships from OpenAI - MCP examples are in our README. Pay-per-use API (cheap for typical usage).",
+        "oauth_instructions": [
+            "Open `{config_path}` in a text editor and append the snippet shown here (the address only, no token).",
+            "Run `codex mcp login {server_key}`. A browser opens at the sign-in page of this server; on a machine without a browser add `--no-browser`.",
+            "Sign in with your Zabbix MCP admin-portal user and allow the access.",
+            "Verify with `codex mcp list`.",
+        ],
+        "notes": "One file for the Codex CLI and the Codex IDE extension. Codex speaks Streamable HTTP and stdio; it has no SSE transport.",
+        "checked": "2026-12",
     },
     "chatgpt": {
-        "name": "ChatGPT (Developer mode MCP)",
+        "name": "ChatGPT (custom MCP server)",
         "vendor": "OpenAI",
         "format": "text",
         "transports": ["http", "sse"],
         "auth_modes": ["bearer", "oauth"],
+        # ChatGPT's dialog has no field for a custom header
+        "header_modes": [],
         "config_paths": {
-            "web": "ChatGPT Settings → Apps & Connectors → Advanced settings → Developer mode",
+            "web": "ChatGPT → Plugins → + → Add custom MCP server",
         },
-        "template": """Name:          {{ server_key }}
-URL:           {{ url }}
-Transport:     {{ transport }}{% if token %}
-Auth header:   Authorization: Bearer {{ token }}{% endif %}""",
+        "template": """Name:            {{ server_key }}
+MCP server URL:  {{ url }}{% if token %}
+Authentication:  the token below, if the dialog offers an API key / bearer option
+Token:           {{ token }}{% endif %}""",
         "instructions": [
-            "Open ChatGPT Settings (you need a Plus / Pro / Business / Enterprise / Edu plan).",
-            "Go to Apps & Connectors → Advanced settings.",
-            "Toggle Developer mode on.",
-            "Click + Create (or + New connector) and fill in:",
+            "ChatGPT documents OAuth and no authentication for a custom MCP server. If the dialog you get has no API key or bearer option, switch OAuth on for this server (OAuth Clients page) and use the OAuth tab of this wizard.",
+            "In ChatGPT on the web open Plugins, select the plus button and pick Add custom MCP server. In an older workspace the same form is under Settings → Apps → Create.",
+            "Fill in:",
             "  - Name: `{server_key}`",
-            "  - MCP server URL: the URL shown here",
-            "  - Authentication: Bearer token - paste the token value",
-            "Save. The Zabbix tools appear in the chat tool menu.",
+            "  - Connection: the URL shown here",
+            "  - Authentication: the token shown here",
+            "Tick the risk acknowledgement, select Create as a plugin and review the tools ChatGPT discovered.",
         ],
-        "oauth_template": """Name:          {{ server_key }}
-URL:           {{ url }}
-Authentication: OAuth
-(no token to paste - ChatGPT auto-discovers from {{ origin }}/.well-known/oauth-authorization-server)""",
+        "oauth_template": """Name:            {{ server_key }}
+MCP server URL:  {{ url }}
+Authentication:  OAuth
+(no token to paste - ChatGPT discovers the rest from {{ origin }}/.well-known/oauth-authorization-server)""",
         "oauth_instructions": [
-            "Open ChatGPT Settings (you need a Plus / Pro / Business / Enterprise / Edu plan).",
-            "Go to Apps & Connectors → Advanced settings.",
-            "Toggle Developer mode on.",
-            "Click + Create and fill in:",
+            "In ChatGPT on the web open Plugins, select the plus button and pick Add custom MCP server. In an older workspace the same form is under Settings → Apps → Create.",
+            "Fill in:",
             "  - Name: `{server_key}`",
-            "  - MCP server URL: the URL shown here",
-            "  - Authentication: pick OAuth.",
-            "ChatGPT shows Advanced OAuth settings - leave it on auto-discover (do not paste any client_id manually).",
-            "Click Save / Connect. ChatGPT opens a browser tab at /oauth/login on your MCP server.",
-            "Sign in with your Zabbix MCP admin user and click Sign in & allow.",
-            "Return to ChatGPT - the connector is now linked. Zabbix tools appear in the chat tool menu.",
+            "  - Connection: the URL shown here",
+            "  - Authentication: OAuth. Leave the client settings on automatic: ChatGPT registers itself with this server.",
+            "Tick the risk acknowledgement and select Create as a plugin. ChatGPT opens the sign-in page of this server.",
+            "Sign in with your Zabbix MCP admin-portal user and allow the access.",
+            "Back in ChatGPT, review the discovered tools. They are then available in a chat.",
         ],
-        "notes": "ChatGPT MCP requires a publicly-trusted HTTPS endpoint - OpenAI's cloud brokers the connection, plain HTTP and self-signed certs are rejected. OAuth mode is the cleaner path on production: per-operator login against the admin-portal users, no shared bearer token to rotate. Bearer mode still works when [oauth].enabled is off or when you do not want browser-based login.",
+        "notes": "ChatGPT connects from OpenAI's cloud: this server needs a public HTTPS address with a publicly trusted certificate (for a server on a private network OpenAI offers its Secure MCP Tunnel). Custom MCP servers are a feature of the Business, Enterprise and Edu plans, on the web; who may add one is decided by the workspace's admins. ChatGPT cannot send X-Zabbix-Token.",
+        "checked": "2026-12",
     },
     # =====================================================================
     # IDEs
     # =====================================================================
     "vscode-copilot": {
-        "name": "VS Code + GitHub Copilot",
+        "name": "VS Code / GitHub Copilot",
         "vendor": "Microsoft",
         "format": "json",
         "transports": ["http", "sse"],
+        "auth_modes": ["bearer", "oauth"],
         "config_paths": {
-            "workspace": ".vscode/mcp.json (in your project root)",
+            "user": "~/.copilot/mcp-config.json",
+            "workspace (legacy)": ".vscode/mcp.json (top-level key `servers` instead of `mcpServers`)",
         },
         "template": """{
-  "servers": {
+  "mcpServers": {
     "{{ server_key }}": {
       "type": "{{ transport }}",
-      "url": "{{ url }}"{% if token %},
-      "headers": {
-        "Authorization": "Bearer {{ token }}"
-      }{% endif %}
+      "url": "{{ url }}\"""" + _JSON_HEADERS + """
     }
   }
 }""",
         "instructions": [
-            "In your VS Code workspace root, create the file `.vscode/mcp.json` (create the `.vscode` folder first if needed).",
-            "Paste the snippet shown here.",
-            "Save and reload the VS Code window (Ctrl+Shift+P → Developer: Reload Window).",
-            "Open the Copilot chat panel - the Zabbix tools are now available.",
+            "Open `{config_path}` in a text editor (create it if it does not exist).",
+            "Paste the snippet shown here; merge the `{server_key}` entry into an existing `mcpServers` object.",
+            "To keep the token out of the file, write `\"Bearer ${ZABBIX_MCP_TOKEN}\"` and set that environment variable.",
+            "Start a new Copilot agent session - the Zabbix tools are available in it.",
+            "The older per-workspace file `.vscode/mcp.json` takes the same entry under the key `servers`. VS Code documents that format as deprecated, to be removed in February 2027.",
         ],
-        "notes": "Workspace config (per-project). For user-wide config see VS Code MCP documentation.",
+        "oauth_instructions": [
+            "Open `{config_path}` in a text editor and paste the snippet shown here (the address only, no token).",
+            "Start a Copilot agent session. When the server asks for it, pick Authenticate in the server's actions: a browser opens at the sign-in page of this server.",
+            "Sign in with your Zabbix MCP admin-portal user and allow the access.",
+        ],
+        "notes": "The same file serves GitHub Copilot in VS Code and the Copilot CLI (`copilot mcp add --transport http --header \"Authorization: Bearer ...\" <name> <url>` writes it for you).",
+        "checked": "2026-12",
     },
     "cursor": {
         "name": "Cursor",
         "vendor": "Cursor",
         "format": "json",
         "transports": ["http", "sse"],
+        "auth_modes": ["bearer", "oauth"],
         "config_paths": {
             "macos": "~/.cursor/mcp.json",
             "linux": "~/.cursor/mcp.json",
@@ -247,49 +301,108 @@ Authentication: OAuth
         "template": """{
   "mcpServers": {
     "{{ server_key }}": {
-      "type": "{{ transport }}",
-      "url": "{{ url }}"{% if token %},
-      "headers": {
-        "Authorization": "Bearer {{ token }}"
-      }{% endif %}
+      "url": "{{ url }}\"""" + _JSON_HEADERS + """
     }
   }
 }""",
         "instructions": [
-            "Open `{config_path}` in a text editor (create it if it does not exist).",
-            "Paste the snippet shown here (merge with existing `mcpServers` if present).",
+            "Open `{config_path}` in a text editor (create it if it does not exist). A file `.cursor/mcp.json` in a project applies to that project only.",
+            "Paste the snippet shown here (merge with an existing `mcpServers`).",
             "Save the file and restart Cursor.",
-            "The Zabbix tools appear in the Composer chat tool menu.",
+            "The server and its tools are listed in Cursor's settings under MCP.",
         ],
-        "notes": "Cursor has a free tier with limits, plus a paid Pro plan. Mature MCP support, works with HTTP MCP servers out of the box.",
+        "oauth_instructions": [
+            "Open `{config_path}` in a text editor and paste the snippet shown here (the address only, no token).",
+            "Save and restart Cursor. In Cursor's MCP settings the server asks for a sign-in: a browser opens at the sign-in page of this server.",
+            "Sign in with your Zabbix MCP admin-portal user and allow the access.",
+        ],
+        "notes": "To keep the token out of the file, write `\"Bearer ${env:ZABBIX_MCP_TOKEN}\"` and set that environment variable.",
+        "checked": "2026-12",
     },
     "cline": {
-        "name": "Cline (VS Code extension)",
+        "name": "Cline",
         "vendor": "Cline",
         "format": "json",
         "transports": ["http", "sse"],
         "config_paths": {
-            "ui": "Cline panel → MCP Servers icon → Configure MCP Servers (cline_mcp_settings.json)",
+            "ui": "Cline panel → MCP Servers icon → Configure tab → Configure MCP Servers (cline_mcp_settings.json)",
+            "cli": "~/.cline/data/settings/cline_mcp_settings.json",
         },
+        # Cline's own name for Streamable HTTP; without "type" it assumes SSE
         "template": """{
   "mcpServers": {
     "{{ server_key }}": {
-      "type": "{{ transport }}",
-      "url": "{{ url }}"{% if token %},
-      "headers": {
-        "Authorization": "Bearer {{ token }}"
-      }{% endif %}
+      "type": "{% if transport == "http" %}streamableHttp{% else %}sse{% endif %}",
+      "url": "{{ url }}\"""" + _JSON_HEADERS + """,
+      "disabled": false
     }
   }
 }""",
         "instructions": [
-            "In VS Code, open the Cline panel (extension sidebar).",
-            "Click the MCP Servers icon (the plug icon at the top of the Cline panel).",
-            "Click `Configure MCP Servers` - opens the `cline_mcp_settings.json` file.",
-            "Paste the snippet shown here (merge with existing `mcpServers`).",
-            "Save the file. Cline reloads MCP servers automatically.",
+            "In your editor open the Cline panel and click the MCP Servers icon in its top toolbar.",
+            "Open the Configure tab and click `Configure MCP Servers` - it opens `cline_mcp_settings.json`.",
+            "Paste the snippet shown here (merge with an existing `mcpServers`).",
+            "Save the file. Cline reloads its MCP servers automatically.",
         ],
-        "notes": "Cline is a free VS Code extension. Bring your own LLM key (works great with free Google Gemini API). Native MCP HTTP support.",
+        "notes": "Cline calls Streamable HTTP `streamableHttp`. An entry without `type` is treated as the old SSE transport and does not connect to the /mcp address.",
+        "checked": "2026-12",
+    },
+    "roo-code": {
+        "name": "Roo Code",
+        "vendor": "Roo Code",
+        "format": "json",
+        "transports": ["http", "sse"],
+        "config_paths": {
+            "ui": "Roo Code panel → MCP Servers → Edit Global MCP (mcp_settings.json)",
+            "workspace": ".roo/mcp.json (in your project root)",
+        },
+        "template": """{
+  "mcpServers": {
+    "{{ server_key }}": {
+      "type": "{% if transport == "http" %}streamable-http{% else %}sse{% endif %}",
+      "url": "{{ url }}\"""" + _JSON_HEADERS + """
+    }
+  }
+}""",
+        "instructions": [
+            "In your editor open the Roo Code panel and its MCP Servers view.",
+            "Click `Edit Global MCP` (every project) or `Edit Project MCP` (this project, `.roo/mcp.json`).",
+            "Paste the snippet shown here (merge with an existing `mcpServers`).",
+            "Save the file. Roo Code reloads its MCP servers automatically.",
+        ],
+        "notes": "Roo Code calls Streamable HTTP `streamable-http` (with a hyphen; Cline, which it descends from, spells it `streamableHttp`).",
+        "checked": "2026-12",
+    },
+    "zed": {
+        "name": "Zed",
+        "vendor": "Zed Industries",
+        "format": "json",
+        "transports": ["http"],
+        "auth_modes": ["bearer", "oauth"],
+        "config_paths": {
+            "macos": "~/.config/zed/settings.json",
+            "linux": "~/.config/zed/settings.json",
+            "windows": "%APPDATA%\\Zed\\settings.json",
+        },
+        "template": """{
+  "context_servers": {
+    "{{ server_key }}": {
+      "url": "{{ url }}\"""" + _JSON_HEADERS + """
+    }
+  }
+}""",
+        "instructions": [
+            "In Zed open the settings file (command palette: `zed: open settings`), which is `{config_path}`.",
+            "Merge the `context_servers` entry shown here into it.",
+            "Save. The server appears in the Agent Panel's settings with a green dot when it is connected.",
+        ],
+        "oauth_instructions": [
+            "In Zed open the settings file (command palette: `zed: open settings`) and merge the entry shown here (the address only, no token).",
+            "Save. Zed asks to authenticate the server: a browser opens at the sign-in page of this server.",
+            "Sign in with your Zabbix MCP admin-portal user and allow the access.",
+        ],
+        "notes": "Zed calls MCP servers context servers.",
+        "checked": "2026-12",
     },
     "jetbrains": {
         "name": "JetBrains AI Assistant",
@@ -297,45 +410,118 @@ Authentication: OAuth
         "format": "json",
         "transports": ["http", "sse"],
         "config_paths": {
-            "ui": "Settings → Tools → AI Assistant → Model Context Protocol",
+            "ui": "Settings → Tools → AI Assistant → Model Context Protocol (MCP)",
         },
         "template": """{
   "mcpServers": {
     "{{ server_key }}": {
-      "type": "{{ transport }}",
-      "url": "{{ url }}"{% if token %},
-      "headers": {
-        "Authorization": "Bearer {{ token }}"
-      }{% endif %}
+      "url": "{{ url }}\"""" + _JSON_HEADERS + """
     }
   }
 }""",
         "instructions": [
             "Open your JetBrains IDE (IntelliJ IDEA, PyCharm, WebStorm, ...).",
-            "Go to Settings (Ctrl+Alt+S) → Tools → AI Assistant → Model Context Protocol.",
-            "Click `Add Server` and choose `Edit JSON`.",
+            "Go to Settings → Tools → AI Assistant → Model Context Protocol (MCP).",
+            "Add a server and switch the dialog to its JSON form.",
             "Paste the snippet shown here.",
-            "Click Apply. The server appears in the AI Assistant tool list.",
+            "Apply. The server appears in the list with its tools.",
         ],
-        "notes": "Requires a JetBrains AI Assistant subscription (separate from the IDE license).",
+        "notes": "Needs the AI Assistant plugin. Check the dialog of your IDE version: the labels have changed between releases.",
+        "checked": "2026-12",
     },
     # =====================================================================
-    # Standalone desktop apps
+    # CLIs
+    # =====================================================================
+    "gemini-cli": {
+        "name": "Gemini CLI",
+        "vendor": "Google",
+        # Gemini CLI tells Streamable HTTP from SSE by the NAME of the key:
+        # "httpUrl" = Streamable HTTP, "url" = SSE.
+        "format": "json",
+        "transports": ["http", "sse"],
+        "auth_modes": ["bearer", "oauth"],
+        "config_paths": {
+            "macos": "~/.gemini/settings.json",
+            "linux": "~/.gemini/settings.json",
+            "windows": "%USERPROFILE%\\.gemini\\settings.json",
+        },
+        "template": """{
+  "mcpServers": {
+    "{{ server_key }}": {
+      {% if transport == "http" %}"httpUrl": "{{ url }}"{% else %}"url": "{{ url }}"{% endif %}""" + _JSON_HEADERS + """
+    }
+  }
+}""",
+        "instructions": [
+            "Open `{config_path}` in a text editor (create it and the parent directory if needed).",
+            "Paste the snippet shown here (merge with an existing `mcpServers`).",
+            "Save and start a new `gemini` session. `/mcp` lists the server and its tools.",
+        ],
+        "oauth_instructions": [
+            "Open `{config_path}` in a text editor and paste the snippet shown here (the address only, no token).",
+            "Start `gemini` and run `/mcp auth {server_key}`. A browser opens at the sign-in page of this server.",
+            "Sign in with your Zabbix MCP admin-portal user and allow the access.",
+        ],
+        "notes": "Gemini CLI uses the key `httpUrl` for Streamable HTTP and `url` for SSE: two different keys, not a type field.",
+        "checked": "2026-12",
+    },
+    "opencode": {
+        "name": "opencode",
+        "vendor": "opencode",
+        "format": "json",
+        "transports": ["http"],
+        "auth_modes": ["bearer", "oauth"],
+        "config_paths": {
+            "user": "~/.config/opencode/opencode.json",
+            "project": "opencode.json (in your project root)",
+        },
+        "template": """{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "{{ server_key }}": {
+      "type": "remote",
+      "url": "{{ url }}",
+      "enabled": true{% if token or zabbix_token %},
+      "oauth": false,
+      "headers": {
+{%- if token %}
+        "Authorization": "Bearer {{ token }}"{% if zabbix_token %},{% endif %}
+{%- endif %}
+{%- if zabbix_token %}
+        "X-Zabbix-Token": "{{ zabbix_token }}"
+{%- endif %}
+      }{% endif %}
+    }
+  }
+}""",
+        "instructions": [
+            "Open `{config_path}` in a text editor (create it if it does not exist).",
+            "Merge the `mcp` entry shown here into it. `\"oauth\": false` tells opencode to use the header and not to start a sign-in.",
+            "Save and start `opencode`. `opencode mcp list` shows the server.",
+            "To keep the token out of the file, write `\"Bearer {env:ZABBIX_MCP_TOKEN}\"` and set that environment variable.",
+        ],
+        "oauth_instructions": [
+            "Open `{config_path}` in a text editor and merge the entry shown here (the address only, no token).",
+            "Run `opencode mcp auth {server_key}`. A browser opens at the sign-in page of this server.",
+            "Sign in with your Zabbix MCP admin-portal user and allow the access.",
+        ],
+        "notes": "",
+        "checked": "2026-12",
+    },
+    # =====================================================================
+    # Standalone desktop and server apps
     # =====================================================================
     "goose": {
-        "name": "Goose (Block)",
-        "vendor": "Block",
-        # YAML because Goose's config.yaml is the single source of truth -
-        # even the Desktop UI "Add Custom Extension" writes to the same
-        # file via the Config singleton. SSE transport is deprecated in
-        # Goose; canonical value is "streamable_http" (parsed as "sse" for
-        # legacy back-compat but not recommended for new installs).
+        "name": "goose",
+        "vendor": "Agentic AI Foundation",
+        # config.yaml is the single source of truth: the Desktop UI
+        # ("Add Custom Extension") writes the same file.
         "format": "yaml",
         "transports": ["http"],
         "config_paths": {
             "macos": "~/.config/goose/config.yaml",
             "linux": "~/.config/goose/config.yaml",
-            "windows": "%APPDATA%\\goose\\config.yaml",
+            "windows": "%APPDATA%\\Block\\goose\\config\\config.yaml",
         },
         "template": """extensions:
   {{ server_key }}:
@@ -344,28 +530,51 @@ Authentication: OAuth
     name: {{ server_key }}
     description: Zabbix MCP server
     uri: {{ url }}
-    timeout: 300{% if token %}
-    headers:
-      Authorization: Bearer {{ token }}{% endif %}""",
+    timeout: 300{% if token or zabbix_token %}
+    headers:{% if token %}
+      Authorization: Bearer {{ token }}{% endif %}{% if zabbix_token %}
+      X-Zabbix-Token: {{ zabbix_token }}{% endif %}{% endif %}""",
         "instructions": [
             "Open `{config_path}` in a text editor (create it and the parent directory if needed).",
             "Merge the snippet shown here under the top-level `extensions:` map.",
-            "Save. Restart Goose Desktop (or start a new `goose` session).",
-            "Alternative: in Goose Desktop, go to Settings → Extensions → Add Custom Extension → Streaming HTTP, and fill the form fields from the snippet. The Desktop UI writes to the same `config.yaml`.",
-            "Tip: for secrets you can store the token in the OS keyring via `goose configure → Add secret` and reference it with `Authorization: Bearer $ZABBIX_TOKEN`.",
+            "Save. Restart goose Desktop (or start a new `goose` session).",
+            "Or in goose Desktop: Extensions → Add custom extension → type Streamable HTTP, and fill the form from the snippet. The Desktop UI writes the same `config.yaml`.",
         ],
-        "notes": "Goose is open source from Block (Square/Cash). Free, supports any LLM (OpenAI, Anthropic, Gemini, Ollama). Native MCP Streamable HTTP support; SSE transport is deprecated.",
+        "notes": "goose is open source, started at Block and now a project of the Agentic AI Foundation. It works with any LLM provider. Its SSE transport is deprecated; use Streamable HTTP.",
+        "checked": "2026-12",
+    },
+    "lm-studio": {
+        "name": "LM Studio",
+        "vendor": "LM Studio",
+        "format": "json",
+        "transports": ["http"],
+        "config_paths": {
+            "ui": "LM Studio → Program tab (right sidebar) → Install → Edit mcp.json",
+        },
+        "template": """{
+  "mcpServers": {
+    "{{ server_key }}": {
+      "url": "{{ url }}\"""" + _JSON_HEADERS + """
+    }
+  }
+}""",
+        "instructions": [
+            "In LM Studio open the Program tab in the right sidebar.",
+            "Click Install → Edit mcp.json.",
+            "Paste the snippet shown here (merge with an existing `mcpServers`) and save.",
+            "Switch the server on in the Program tab. A local model needs tool-calling support to use it.",
+        ],
+        "notes": "MCP support is in LM Studio 0.3.17 and newer. With a small local model, limit the catalog: an MCP token scoped to `monitoring` exposes far fewer tools than the full set.",
+        "checked": "2026-12",
     },
     "open-webui": {
         "name": "Open WebUI",
         "vendor": "Open WebUI",
-        # Open WebUI v0.6.31+ has native MCP support - no mcpo bridge
-        # required for Streamable HTTP. SSE still needs mcpo. The UI is
-        # form-based (Admin -> External Tools -> +), so we emit a text
-        # snippet with the field names and values the operator should
-        # paste into each form field.
+        # The UI is form-based (Admin -> External Tools -> +), so the
+        # snippet lists the field values.
         "format": "text",
         "transports": ["http"],
+        "header_modes": [],
         "config_paths": {
             "ui": "Open WebUI → Admin Settings → External Tools → +",
         },
@@ -380,14 +589,46 @@ Auth:     None{% endif %}""",
             "Go to Admin Settings → External Tools.",
             "Click the + button to add a new server.",
             "Fill the form using the values shown here:",
-            "  - Type: `MCP (Streamable HTTP)` - do NOT pick `OpenAPI` (causes an infinite loading screen).",
+            "  - Type: `MCP (Streamable HTTP)` - not `OpenAPI`.",
             "  - URL: the MCP endpoint URL.",
             "  - Name: `{server_key}`.",
             "  - Auth: `Bearer` (or `None` if the server has no auth).",
-            "  - Key: paste the raw `zmcp_...` token ONLY - do not prepend `Bearer `, Open WebUI adds it automatically.",
-            "Save. Tools appear in the chat composer after a page refresh.",
+            "  - Key: the raw `zmcp_...` token only - Open WebUI adds `Bearer ` itself.",
+            "Save. The tools appear in the chat composer after a page refresh.",
         ],
-        "notes": "Requires Open WebUI v0.6.31 or newer (native MCP support landed then). SSE transport still needs the `mcpo` bridge (https://github.com/open-webui/mcpo) wrapping it as OpenAPI at /openapi.json. Set the `WEBUI_SECRET_KEY` env var on the Open WebUI container, otherwise MCP tool credentials break on restart.",
+        "notes": "Native MCP support needs Open WebUI v0.6.31 or newer. SSE needs the `mcpo` bridge (https://github.com/open-webui/mcpo). Set `WEBUI_SECRET_KEY` on the Open WebUI container, otherwise the stored tool credentials do not survive a restart. The form has one credential field, so X-Zabbix-Token cannot be added there.",
+        "checked": "2026-12",
+    },
+    "librechat": {
+        "name": "LibreChat",
+        "vendor": "LibreChat",
+        "format": "yaml",
+        "transports": ["http", "sse"],
+        "config_paths": {
+            "server": "librechat.yaml (on the LibreChat server)",
+        },
+        # customUserVars: every LibreChat user enters their own Zabbix API
+        # token once; LibreChat sends it for their requests only.
+        "template": """mcpServers:
+  {{ server_key }}:
+    type: {% if transport == "http" %}streamable-http{% else %}sse{% endif %}
+    url: {{ url }}
+    timeout: 300000{% if token or zabbix_token %}
+    headers:{% if token %}
+      Authorization: "Bearer {{ token }}"{% endif %}{% if zabbix_token %}
+      X-Zabbix-Token: "{% raw %}{{ZABBIX_API_TOKEN}}{% endraw %}"
+    customUserVars:
+      ZABBIX_API_TOKEN:
+        title: "Zabbix API token"
+        description: "Your own Zabbix API token (Zabbix: User settings, API tokens)"{% endif %}{% endif %}""",
+        "instructions": [
+            "On the LibreChat server open `librechat.yaml`.",
+            "Merge the snippet shown here under the top-level `mcpServers:` map.",
+            "Restart LibreChat. The server appears in the MCP menu of the chat.",
+            "To keep the token out of the file, write `\"Bearer ${ZABBIX_MCP_TOKEN}\"` and set that variable in LibreChat's environment.",
+        ],
+        "notes": "LibreChat is a shared chat server, which is where the caller's own Zabbix token fits best: with it in the snippet, every LibreChat user is asked once for their own Zabbix API token (`customUserVars`) and LibreChat sends it with that user's requests only.",
+        "checked": "2026-12",
     },
     "5ire": {
         "name": "5ire",
@@ -400,55 +641,25 @@ Auth:     None{% endif %}""",
         "template": """{
   "name": "{{ server_key }}",
   "type": "{{ transport }}",
-  "url": "{{ url }}"{% if token %},
+  "url": "{{ url }}"{% if token or zabbix_token %},
   "headers": {
-    "Authorization": "Bearer {{ token }}"
+{%- if token %}
+    "Authorization": "Bearer {{ token }}"{% if zabbix_token %},{% endif %}
+{%- endif %}
+{%- if zabbix_token %}
+    "X-Zabbix-Token": "{{ zabbix_token }}"
+{%- endif %}
   }{% endif %}
 }""",
         "instructions": [
-            "Open 5ire desktop app.",
+            "Open the 5ire desktop app.",
             "Go to Tools → MCP Servers.",
-            "Click `Add Server`, pick `Remote (HTTP/SSE)`.",
+            "Click `Add Server` and pick the remote (HTTP/SSE) kind.",
             "Fill in the values from the snippet shown here.",
-            "Save. The server appears in the available tools list.",
+            "Save. The server appears in the list of tools.",
         ],
-        "notes": "5ire is an open source ChatGPT-like desktop client with native MCP support.",
-    },
-    # =====================================================================
-    # CLIs
-    # =====================================================================
-    "gemini-cli": {
-        "name": "Gemini CLI (Google)",
-        "vendor": "Google",
-        # Gemini CLI distinguishes Streamable HTTP vs SSE by the FIELD NAME:
-        # "httpUrl" = Streamable HTTP (current spec, preferred)
-        # "url"     = SSE (legacy)
-        # The wizard therefore emits the right field name for the picked
-        # transport. Format is JSON (not TOML as the old entry said).
-        "format": "json",
-        "transports": ["http", "sse"],
-        "config_paths": {
-            "macos": "~/.gemini/settings.json",
-            "linux": "~/.gemini/settings.json",
-            "windows": "%USERPROFILE%\\.gemini\\settings.json",
-        },
-        "template": """{
-  "mcpServers": {
-    "{{ server_key }}": {
-      {% if transport == "http" %}"httpUrl": "{{ url }}"{% else %}"url": "{{ url }}"{% endif %}{% if token %},
-      "headers": {
-        "Authorization": "Bearer {{ token }}"
-      }{% endif %}
-    }
-  }
-}""",
-        "instructions": [
-            "Open `{config_path}` in a text editor (create it and the parent directory if needed).",
-            "Paste the snippet shown here (merge with existing `mcpServers`).",
-            "Save and start a new `gemini` session in your terminal.",
-            "Get a free API key from https://aistudio.google.com/ if you do not have one.",
-        ],
-        "notes": "Gemini CLI is Google's official terminal AI agent. Free tier on Google AI Studio is generous (1000 requests/day). Closest free equivalent to Codex CLI / Claude Code. Gemini uses `httpUrl` for Streamable HTTP and `url` for SSE (different JSON keys, not a type discriminator).",
+        "notes": "5ire is an open source desktop chat client with MCP support. Its documentation for remote servers is thin: take the snippet as the values to enter, not as a file format.",
+        "checked": "",
     },
     # =====================================================================
     # Workflow tools
@@ -457,27 +668,27 @@ Auth:     None{% endif %}""",
         "name": "n8n (workflow automation)",
         "vendor": "n8n",
         "format": "text",
-        # n8n 1.104.0 (July 2025, PR #15454) added HTTP Streamable support
-        # to the MCP Client Tool node - so both transports work now. SSE
-        # is still the safer default because of bug #24967 (transport
-        # dropdown sometimes ignored), so the wizard picks it when the
-        # server transport is SSE.
         "transports": ["http", "sse"],
         "config_paths": {
             "ui": "n8n → Add Node → AI → MCP Client Tool",
         },
-        "template": """URL:           {{ url }}
-Transport:     {{ transport }}{% if token %}
-Auth header:   Authorization: Bearer {{ token }}{% endif %}""",
+        "template": """Endpoint:        {{ url }}
+Transport:       {% if transport == "http" %}HTTP Streamable{% else %}SSE{% endif %}{% if token and not zabbix_token %}
+Authentication:  Bearer Auth
+Token:           {{ token }}{% elif token or zabbix_token %}
+Authentication:  Multiple Headers Auth{% if token %}
+  Authorization:   Bearer {{ token }}{% endif %}{% if zabbix_token %}
+  X-Zabbix-Token:  {{ zabbix_token }}{% endif %}{% else %}
+Authentication:  None{% endif %}""",
         "instructions": [
-            "In n8n, add a new node.",
-            "Search for `MCP Client Tool` (in the AI category).",
-            "Select the transport shown in the Transport line of the snippet (HTTP Streamable or SSE).",
-            "Set the URL to the value shown here.",
-            "If using auth: add a custom header `Authorization` with value `Bearer <token>`.",
-            "Test the node - it should list available Zabbix tools.",
+            "In n8n add an AI Agent node and, as one of its tools, the `MCP Client Tool` node.",
+            "Set the endpoint to the URL shown here and pick the transport from the snippet, where your n8n version offers the choice.",
+            "Authentication: create the credential named in the snippet (Bearer Auth for the token alone; Multiple Headers Auth when X-Zabbix-Token is sent too).",
+            "Under Tools to Include pick All, or select the Zabbix tools the workflow needs.",
+            "Run the node - it lists the available tools.",
         ],
-        "notes": "n8n 1.104+ supports both HTTP Streamable and SSE transports for the MCP Client Tool node. Known bug #24967 means the transport dropdown is occasionally ignored - if HTTP fails, try SSE as a workaround.",
+        "notes": "n8n 1.104 and newer speak Streamable HTTP. If the node of your version has only an SSE endpoint field, switch the transport above to SSE.",
+        "checked": "2026-12",
     },
     # =====================================================================
     # Generic / catch-all
@@ -491,29 +702,39 @@ Auth header:   Authorization: Bearer {{ token }}{% endif %}""",
         "config_paths": {
             "any": "Refer to your client's MCP documentation.",
         },
-        "template": """URL:           {{ url }}
-Transport:     {{ transport }}{% if token %}
-Auth header:   Authorization: Bearer {{ token }}{% endif %}""",
+        "template": """{% if transport == "stdio" %}Command:       /opt/zabbix-mcp/venv/bin/zabbix-mcp-server
+Arguments:     --config /etc/zabbix-mcp/config.toml
+Transport:     stdio (the client starts this process itself){% else %}URL:           {{ url }}
+Transport:     {% if transport == "http" %}Streamable HTTP{% else %}SSE{% endif %}{% if token %}
+Header:        Authorization: Bearer {{ token }}{% endif %}{% if zabbix_token %}
+Header:        X-Zabbix-Token: {{ zabbix_token }}{% endif %}{% endif %}""",
         "instructions": [
             "Consult your MCP client's documentation for how to add a remote MCP server.",
-            "Use the URL and authentication header from the snippet shown here.",
-            "Most MCP clients accept a server URL and optional `Authorization` header.",
+            "Use the URL and the header(s) from the snippet shown here.",
+            "Most MCP clients accept a server URL and custom headers.",
         ],
         "oauth_template": """URL:                {{ url }}
-Authentication:     OAuth 2.1 (RFC 8414 / RFC 9728 auto-discovery)
+Authentication:     OAuth 2.1 (RFC 8414 / RFC 9728 discovery)
 Authorization srv:  {{ origin }}/.well-known/oauth-authorization-server
 Resource metadata:  {{ origin }}/.well-known/oauth-protected-resource
 Authorize:          {{ origin }}/authorize
 Token:              {{ origin }}/token
 Register:           {{ origin }}/register   (RFC 7591 dynamic registration)""",
         "oauth_instructions": [
-            "If your client supports MCP 2025-11-25 OAuth auto-discovery (Claude Desktop, ChatGPT, MCP Inspector), just paste the URL shown here. The client reads the .well-known endpoints and runs the flow on its own.",
-            "If your client wants endpoints by hand, copy the values from the snippet shown here into its OAuth settings.",
-            "Login is browser-based: the client opens /oauth/login, you sign in with the admin-portal credentials, the browser is redirected back to the client with an access token.",
+            "A client that implements the MCP authorization specification needs only the URL shown here: it reads the .well-known documents and runs the flow on its own.",
+            "A client that wants the endpoints by hand takes them from the snippet shown here.",
+            "The sign-in is in a browser: the client opens the sign-in page of this server, you sign in with your admin-portal user, and the browser returns to the client.",
         ],
-        "notes": "If your specific client is not listed, this generic config has the essentials. The Model Context Protocol specification (https://modelcontextprotocol.io) defines the standard - any compliant client follows it.",
+        "notes": "If your client is not listed, these are the essentials. The Model Context Protocol specification is at https://modelcontextprotocol.io.",
+        "checked": "",
     },
 }
+
+
+def header_modes(meta: dict) -> list[str]:
+    """The auth modes in which a client can send a custom request header."""
+    modes = meta.get("header_modes")
+    return list(meta.get("auth_modes") or ["bearer"]) if modes is None else list(modes)
 
 
 # Tool-id catalog of clients that the wizard can route through the

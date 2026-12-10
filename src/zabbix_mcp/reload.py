@@ -105,12 +105,18 @@ SETTINGS: dict[str, tuple[str, str, str]] = {
     "server.usage_stats": (LIVE, "Usage statistics", ""),
     "server.allow_user_token": (LIVE, "Caller's Zabbix token", ""),
     "server.audit_tool_calls": (LIVE, "Tool calls in the audit log", ""),
+    "server.problem_min_severity": (LIVE, "Default problem severity", ""),
     "server.usage_retention_days": (LIVE, "Usage statistics retention", ""),
     # [reporting]
     "reporting.output_dir": (LIVE, "Report output directory", ""),
     "reporting.link_ttl": (LIVE, "Report link lifetime", ""),
     "reporting.link_max_reports": (LIVE, "Reports kept for download", ""),
     "reporting.download_urls": (LIVE, "Report download links", ""),
+    # [charts]
+    "charts.links": (LIVE, "Chart links", ""),
+    "charts.link_ttl": (LIVE, "Chart link lifetime", ""),
+    "charts.max_charts": (LIVE, "Charts kept", ""),
+    "charts.default_output": (LIVE, "Default chart output", ""),
     # [reporting.email]
     "reporting.email.enabled": (LIVE, "Report e-mail", ""),
     "reporting.email.smtp_host": (LIVE, "SMTP host", ""),
@@ -298,6 +304,7 @@ class ConfigReloader:
             "server": copy.deepcopy(config.server),
             "reporting": copy.deepcopy(config.reporting),
             "reporting.email": copy.deepcopy(config.reporting.email),
+            "charts": copy.deepcopy(config.charts),
             "admin.ai": copy.deepcopy(config.admin_ai),
             "oauth": copy.deepcopy(config.oauth),
         }
@@ -471,6 +478,7 @@ class ConfigReloader:
             ("server", self.config.server, new.server),
             ("reporting", self.config.reporting, new.reporting),
             ("reporting.email", self.config.reporting.email, new.reporting.email),
+            ("charts", self.config.charts, new.charts),
             ("admin.ai", self.config.admin_ai, new.admin_ai),
             ("oauth", self.config.oauth, new.oauth),
         ]

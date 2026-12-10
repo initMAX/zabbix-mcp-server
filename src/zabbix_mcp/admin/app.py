@@ -704,6 +704,9 @@ class AdminApp:
         from zabbix_mcp.admin.views.audit import audit_view, audit_export
         from zabbix_mcp.admin.views.wizard import wizard_view
         from zabbix_mcp.admin.views.usage import usage_api, usage_export, usage_view
+        from zabbix_mcp.admin.views.charts import (
+            chart_delete, chart_expire, chart_image, chart_keep, charts_delete_many, charts_view,
+        )
         from zabbix_mcp.admin.views.oauth_clients import (
             oauth_clients_list, oauth_client_detail, oauth_client_revoke,
             oauth_client_scope_update, oauth_client_settings_update, oauth_enable,
@@ -755,6 +758,12 @@ class AdminApp:
             Route("/settings/upload/tls_cert", upload_tls_cert, methods=["POST"]),
             Route("/settings/upload/tls_key", upload_tls_key, methods=["POST"]),
             Route("/settings/{section}", settings_update, methods=["POST"]),
+            Route("/charts", charts_view, methods=["GET"]),
+            Route("/charts/delete-many", charts_delete_many, methods=["POST"]),
+            Route("/charts/{chart_id}/image", chart_image, methods=["GET"]),
+            Route("/charts/{chart_id}/delete", chart_delete, methods=["POST"]),
+            Route("/charts/{chart_id}/keep", chart_keep, methods=["POST"]),
+            Route("/charts/{chart_id}/expire", chart_expire, methods=["POST"]),
             Route("/audit", audit_view),
             Route("/audit/export", audit_export),
             Route("/oauth-clients", oauth_clients_list, methods=["GET"]),

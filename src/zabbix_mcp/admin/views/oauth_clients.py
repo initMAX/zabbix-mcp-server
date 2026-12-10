@@ -144,7 +144,7 @@ _SCOPE_DESCRIPTIONS: dict[str, str] = {
     "alerts":          "Read action definitions, alerts, media types, scripts.",
     "users":           "Read or modify Zabbix users, groups, roles, MFA. High privilege.",
     "administration":  "Read or modify housekeeping, proxies, audit log, server settings. High privilege.",
-    "extensions":      "Server-side analytics: graph_render, anomaly_detect, capacity_forecast, problem_active_get, report_generate, health_check.",
+    "extensions":      "Server-side analytics: graph_render, anomaly_detect, capacity_forecast, problem_active_get, problem_history_get, report_generate, health_check.",
 }
 
 

@@ -508,7 +508,7 @@ async def token_detail(request: Request) -> Response:
     token_id = request.path_params["token_id"]
     token = admin_app.token_store.get_token(token_id)
     if not token:
-        return RedirectResponse("/tokens", status_code=303)
+        return admin_app.flash_redirect("/tokens", "That token does not exist (any more). These are the tokens there are.", "warning")
 
     if request.method == "POST" and session.role == "viewer":
         # it fell through to the page as if the save had simply done nothing

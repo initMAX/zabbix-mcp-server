@@ -1,5 +1,41 @@
 # Changelog
 
+## v1.47 - 2026-12-10
+
+Three of the four requests of [#121](https://github.com/initMAX/zabbix-mcp-server/issues/121) by @metehan25, all additions and all off until switched on: `graph_render` can answer with a link instead of base64, `problem_history_get` returns the problems of a past time range with resolved ones included, and the default severity of the problem tools can be set for the installation and per Zabbix server.
+
+### Upgrading
+
+- **Nothing to change.** A config of v1.46.1 loads as it is, and nothing behaves differently until `[charts].links` or `problem_min_severity` is set.
+- **`problem_active_get` has two more fields in its answer** (`severities`, `severities_from`); the existing ones are unchanged.
+- **One more tool in the catalog** (`problem_history_get`, 256 tools in all). An installation that counts against a client's tool limit sees one more.
+- **Behind a reverse proxy that forwards a list of paths**, forward `/charts/` when you switch chart links on.
+
+### Added
+
+- **Charts behind a link** (`[charts]`, off by default). `graph_render` takes `output = "url"`: the PNG is stored on the MCP server and the answer is a link, so the picture stays out of the model's context and a client that cannot show base64 can still display it. The link works for `link_ttl` (24 hours by default) or, with `0`, until an administrator deletes the chart; `max_charts` bounds how many are held; `default_output` chooses what the tool does when the call does not say. `output = "image"` is unchanged and remains the default. A link is a capability URL as for report downloads: no token, 192 random bits, PNG only. See [Charts behind a link](README.md#charts-behind-a-link).
+- **A Charts page in the admin portal** (administrators only): every stored chart with a preview, who rendered it, from which Zabbix server, when it expires and its link; keep a chart, let it expire, delete it, delete all. The chart settings are in Settings - Charts. Storing a chart and every action on the page is in the audit log, without the link.
+- **`problem_history_get`**: the problems that started in a time range (`period`, or `time_from` / `time_till`), each `resolved` or `unresolved`; a resolved one with the time it was resolved, how long it lasted and whether it was closed by hand. Filters by status, severities, hosts and host groups, up to 1000 rows, and says when the range holds more than it returned. `problem_active_get` and `problem_get` only know what is wrong now.
+- **A default severity for the problem tools** (`problem_min_severity`, off by default): in `[server]` for the installation and in `[zabbix.<name>]` for one Zabbix server (a severity name, or `"off"` to keep the built-in default there). It applies to `problem_active_get` and `problem_history_get` when the call passes no `severities`; a call that passes them is served as asked, and the answer says which severities were used and where the default came from. The raw `problem_get` and `event_get` are not filtered. In the portal: Settings - MCP Server, and the edit page of a Zabbix server.
+
+- **The client wizard: 19 clients, checked against their current documentation.** New: Roo Code, Zed, opencode, LM Studio, LibreChat. Signing in through OAuth is offered for every client that can (Claude Code, Codex, VS Code, Cursor, Zed, Gemini CLI, opencode, next to Claude and ChatGPT), with the client's own sign-in command. Each client's page says when it was last compared with that client's documentation.
+- **The caller's own Zabbix token in the wizard's snippet.** Where a Zabbix server takes `X-Zabbix-Token`, the snippet can carry the header in the place that client takes custom headers; it does by default when the picked server refuses calls without it. A client that cannot send a custom header (ChatGPT, a Claude connector, Open WebUI) is told so, with what that means for a server set to "required". LibreChat's snippet asks every LibreChat user for their own Zabbix token.
+- **Settings that were in config.toml only now have a place in the portal**: trusted proxies (Settings - TLS & Network Security), the tool list cache (Tool Exposure), an OAuth section (client self-registration, the scopes of a new client, the lifetimes of access tokens, refresh tokens and sign-in codes), and "Skip version check" on a Zabbix server. A test now fails when an option is added without a field or a stated reason.
+
+### Changed
+
+- **Wizard snippets that had gone stale.** Claude Desktop's `mcp-remote` entry keeps the header value in `env` (Claude Desktop on Windows does not escape a space in `args`) and adds `--allow-http` for plain HTTP to another machine. VS Code gets `~/.copilot/mcp-config.json` with `mcpServers` (the `.vscode/mcp.json` format is deprecated by VS Code). Cline gets `"type": "streamableHttp"` (`"http"` is not a value Cline knows; without a type it assumes SSE). Codex has no SSE and reads a token from the environment through `bearer_token_env_var`, not through `${VAR}` in `http_headers`. ChatGPT is added as a custom MCP server from the Plugins menu, a Claude connector under Customize - Connectors. goose's Windows path and n8n's authentication choices are corrected. The README examples follow.
+- **Screenshots of the portal in the README** are retaken (they dated from v1.20), now at double pixel density.
+
+### Fixed
+
+- **The wizard printed the OAuth sign-in address under the MCP path** (`https://host/mcp/oauth/login`, which is a 404). The sign-in page is at the root; a `login_path` from the configuration is used.
+- **The wizard told the reader to switch the server to stdio** to use a stdio snippet, which would have taken the HTTP service away from every other client. With stdio the client starts its own server process; the page says so.
+
+### Not in this release
+
+- The fourth request of #121, custom tools and editable tool descriptions, belongs to the plugin host planned for 2.0 ([#47](https://github.com/initMAX/zabbix-mcp-server/issues/47)).
+
 ## v1.46.1 - 2026-12-05
 
 Follow-ups of the v1.46 review that were found and left open there: a refused save no longer throws away what was typed, the portal's data directories are no longer fixed to `/etc/zabbix-mcp`, an error of `/authorize` is a page in a browser, times state their time zone, and the audit row of a tool call says more ([#49](https://github.com/initMAX/zabbix-mcp-server/issues/49)). Verified the same way as v1.46: 2053 tests on Python 3.14 and 3.10 (as root and as an ordinary user), with MCP SDK 2.0.0 and 2.3.0 and inside the Docker image, all tools against Zabbix 5.0 to 8.0, the caller's token against real Zabbix 5.4 to 8.0.

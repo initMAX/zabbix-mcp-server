@@ -283,7 +283,7 @@
         <div class="server-card-url">{{ server.url }}</div>
 
         <div class="server-card-meta">
-            <span class="status-inline" id="server-status-{{ server.name }}"
+            <span class="status-inline" id="server-status-{{ server.name }}" role="status" aria-live="polite"
                   {% if server.is_live and not server.config_changed %}
                   hx-post="/servers/{{ server.name }}/test"
                   hx-trigger="load"

@@ -18,7 +18,7 @@
 
 <div class="card" style="max-width:480px;">
     {% if error %}
-    <div class="alert alert-danger" role="alert" style="padding:12px; margin-bottom:16px; border-radius:var(--radius-md); background:rgba(239,68,68,0.1); border:1px solid var(--color-danger); color:var(--color-danger-text, var(--color-danger));">
+    <div class="alert alert-danger" role="alert" id="user-form-error" style="padding:12px; margin-bottom:16px; border-radius:var(--radius-md); background:rgba(239,68,68,0.1); border:1px solid var(--color-danger); color:var(--color-danger-text, var(--color-danger));">
         {{ error }}
     </div>
     {% endif %}
@@ -48,7 +48,7 @@
             <label class="form-label" for="password">{% if edit_mode %}New Password{% else %}Password{% endif %} <span class="tooltip-icon" tabindex="0" data-tooltip="Min 10 characters, must include at least one uppercase letter and one digit. Stored as scrypt hash, never as plaintext.">&#x1F6C8;</span></label>
             <input type="password" id="password" name="password" class="form-input"
                    placeholder="{% if edit_mode %}Leave empty to keep current…{% else %}At least 10 characters…{% endif %}"
-                   {% if not edit_mode %}required{% endif %} autocomplete="new-password" aria-describedby="password-checklist password-hint" oninput="checkPasswordStrength(this.value)">
+                   {% if not edit_mode %}required{% endif %} minlength="10" autocomplete="new-password" aria-describedby="password-checklist password-hint{% if error %} user-form-error{% endif %}"{% if error and 'assword' in error %} aria-invalid="true" autofocus{% endif %} oninput="checkPasswordStrength(this.value)">
             <div class="password-strength">
                 <div class="password-strength-bar" id="password-bar"></div>
             </div>

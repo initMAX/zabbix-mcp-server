@@ -25,6 +25,12 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
+#: a valid 1x1 PNG
+TINY_PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+    "0000000d49444154789c6360000002000001e221bc330000000049454e44ae426082")
+
+
 class FakeZabbix:
     def __init__(self, tokens: dict[str, dict] | None = None, version: str = "7.0.5") -> None:
         #: token value -> {"tokenid", "name", "userid", "expires_at", "status"}
@@ -48,6 +54,14 @@ class FakeZabbix:
         #: token value -> what host.get answers for it (default: nothing)
         self.hosts: dict[str, list] = {}
         self.lastaccess: dict[str, int] = {}
+        #: method -> rows, or a callable(params) returning them, for any other method
+        self.answers: dict[str, object] = {}
+        #: (method, params) of every scripted method that was called
+        self.asked: list[tuple[str, dict]] = []
+        #: what chart2.php answers with: the bytes and their Content-Type
+        self.chart: tuple[bytes, str] = (TINY_PNG, "image/png")
+        #: query strings chart2.php was asked with
+        self.chart_requests: list[str] = []
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -60,6 +74,14 @@ class FakeZabbix:
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+
+            def do_GET(self):  # noqa: N802 - the frontend's chart2.php
+                path, _sep, query = self.path.partition("?")
+                if path.endswith("/chart2.php"):
+                    outer.chart_requests.append(query)
+                    body, ctype = outer.chart
+                    return self._send(200, body, ctype)
+                return self._send(404, b"not found", "text/plain")
 
             def do_POST(self):  # noqa: N802
                 length = int(self.headers.get("Content-Length") or 0)
@@ -121,6 +143,10 @@ class FakeZabbix:
                             "lastaccess": str(outer.lastaccess.get(value["tokenid"], 0)),
                         })
                     return answer(rows)
+                if method in outer.answers:
+                    outer.asked.append((method, params))
+                    scripted = outer.answers[method]
+                    return answer(scripted(params) if callable(scripted) else scripted)
                 if method in ("user.get", "settings.get"):
                     return answer([] if method == "user.get" else {})
                 return answer([])

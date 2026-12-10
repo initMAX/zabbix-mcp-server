@@ -43,6 +43,8 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from zabbix_mcp.client import ClientManager
 
+from zabbix_mcp.charts import ChartStoreError
+
 logger = logging.getLogger("zabbix_mcp.extensions")
 
 # ---------------------------------------------------------------------------
@@ -111,11 +113,14 @@ def graph_render(
         server_name: Name of the target Zabbix server.
         **kwargs: Must include ``graphid`` (str).  Optional: ``period`` (str,
             default ``"1h"``), ``width`` (int, default 800), ``height`` (int,
-            default 200).
+            default 200), ``store`` (callable, see below).
 
     Returns:
         JSON string with ``image`` (data-URI), ``graphid``, and ``period``
-        keys, or an ``error`` key on failure.
+        keys, or an ``error`` key on failure. With ``store`` given, the PNG
+        is handed to ``store(png_bytes, meta)`` instead of being encoded, and
+        what that returns (the link and its expiry) takes the place of
+        ``image``; the picture then never enters the answer.
     """
     try:
         # --- Parameter extraction & validation ---
@@ -277,6 +282,26 @@ def graph_render(
                 f"Check that the graphid exists and frontend auth is valid."
             )
 
+        store = kwargs.get("store")
+        if store is not None:
+            meta: dict[str, Any] = {
+                "server": server_name, "graphid": graphid, "period": period,
+                "width": width, "height": height,
+            }
+            try:        # what the portal shows next to the picture; the link works without it
+                found = client_manager.call(server_name, "graph.get", {
+                    "graphids": [graphid], "output": ["graphid", "name"],
+                    "selectHosts": ["name"],
+                })
+                if found:
+                    meta["name"] = found[0].get("name", "")
+                    hosts = found[0].get("hosts") or []
+                    meta["host"] = ", ".join(str(h.get("name", "")) for h in hosts[:3])
+            except Exception:  # noqa: BLE001
+                logger.debug("graph_render: the name of graph %s could not be read", graphid, exc_info=True)
+            stored = store(data, meta)
+            return json.dumps({"graphid": graphid, "period": period, **stored}, ensure_ascii=False)
+
         encoded = base64.b64encode(data).decode("ascii")
         return json.dumps({
             "image": f"data:image/png;base64,{encoded}",
@@ -298,6 +323,8 @@ def graph_render(
     except urllib.error.URLError as exc:
         logger.error("URL error fetching graph: %s", exc.reason)
         return _error_json(f"Cannot connect to Zabbix frontend: {exc.reason}")
+    except ChartStoreError as exc:
+        return _error_json(str(exc))
     except Exception as exc:
         logger.exception("Unexpected error in graph_render")
         return _error_json(f"Unexpected error: {exc}")
@@ -890,6 +917,44 @@ def _filter_active_problems(
     return kept, host_by_trigger
 
 
+_BUILTIN_SEVERITIES = [2, 3, 4, 5]
+
+
+def _resolve_severities(client_manager: Any, server_name: str, asked: Any) -> tuple[list[int], str]:
+    """Which severities a problem tool asks Zabbix for, and why.
+
+    What the call names is used as it is. Otherwise the floor configured for
+    the server ([zabbix.<name>].problem_min_severity, then
+    [server].problem_min_severity), otherwise warning and above. The second
+    value says which of the three it was, for the answer: a model that got a
+    filtered list has to be able to tell.
+    """
+    if asked:
+        return [int(v) for v in asked], "the call"
+    try:
+        from zabbix_mcp.config import problem_min_severity_for, severities_from
+        floor, where = problem_min_severity_for(getattr(client_manager, "config", None), server_name)
+        if floor:
+            return severities_from(floor), f"{where} = \"{floor}\""
+    except Exception:  # noqa: BLE001 - a default that cannot be read must not fail the call
+        logger.debug("problem_min_severity could not be read", exc_info=True)
+    return list(_BUILTIN_SEVERITIES), "built-in default (warning and above)"
+
+
+def _duration_human(seconds: int) -> str:
+    seconds = max(0, int(seconds))
+    days, rest = divmod(seconds, 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes, secs = divmod(rest, 60)
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m {secs}s"
+    return f"{secs}s"
+
+
 def _ts_to_human(ts: Any, tz: Any = None) -> str:
     """Render a Zabbix Unix timestamp for a reader: in *tz* as
     ``YYYY-MM-DDTHH:MM:SS+HH:MM`` when a zone is given (issue #75), else
@@ -913,7 +978,8 @@ def problem_active_get(
 
     1. Drop problems whose trigger is disabled.
     2. Drop problems whose host is disabled.
-    3. Default ``severities = [2, 3, 4, 5]`` - Warning and above only.
+    3. Default ``severities = [2, 3, 4, 5]`` - Warning and above only, or
+       the floor set by ``problem_min_severity`` in config.toml.
 
     Returns each problem augmented with ``host``, ``hostid``, ``time`` (human
     readable, in the zone resolved for the call - see ``timezones``), and
@@ -938,7 +1004,8 @@ def problem_active_get(
         to disabled trigger/host. On error, ``{"error": "..."}``.
     """
     try:
-        severities = kwargs.get("severities") or [2, 3, 4, 5]
+        severities, severities_from_ = _resolve_severities(
+            client_manager, server_name, kwargs.get("severities"))
         limit = int(kwargs.get("limit", 50))
         sortfield = kwargs.get("sortfield", "eventid")
         sortorder = kwargs.get("sortorder", "DESC")
@@ -985,10 +1052,211 @@ def problem_active_get(
             "problems": enriched,
             "count": len(enriched),
             "filtered_out": total - len(kept),
+            "severities": severities,
+            "severities_from": severities_from_,
         }, ensure_ascii=False)
 
     except Exception as exc:
         logger.exception("Unexpected error in problem_active_get")
+        return _error_json(f"Unexpected error: {exc}")
+
+
+HISTORY_STATUSES = ("all", "resolved", "unresolved")
+HISTORY_MAX_LIMIT = 1000
+
+
+def problem_history_get(
+    client_manager: ClientManager,
+    server_name: str,
+    **kwargs: Any,
+) -> str:
+    """Problems of a past time range, resolved ones included (issue #121).
+
+    ``problem_active_get`` and ``problem.get`` answer "what is wrong now": a
+    problem that was resolved is gone from them. This reads the problem
+    events (``event.get``, trigger events with value 1) that STARTED in the
+    range and says for each whether and when it was resolved.
+
+    Args:
+        client_manager: ClientManager instance.
+        server_name: Target Zabbix server name.
+        **kwargs:
+            - ``period`` (str): how far back from now, e.g. "24h" (default),
+              "7d", "1m". Ignored when ``time_from`` is given.
+            - ``time_from`` / ``time_till`` (int): Unix timestamps of the range.
+            - ``status`` (str): "all" (default), "resolved" or "unresolved".
+            - ``severities`` (list[int]): as in problem_active_get.
+            - ``hostids`` / ``groupids`` (list[str]): restrict to hosts / groups.
+            - ``limit`` (int): rows returned, default 100, at most 1000.
+            - ``sortorder`` (str): "DESC" (newest first, default) or "ASC".
+            - ``max_chars`` (int): the size the answer may have (the server's
+              response_max_chars); rows that do not fit are left out and
+              ``truncated`` says so.
+
+    Returns:
+        JSON ``{"problems": [...], "count": N, "time_from": ..., "time_till": ...,
+        "resolved": R, "unresolved": U, "truncated": bool}``. On error,
+        ``{"error": "..."}``.
+    """
+    try:
+        status = str(kwargs.get("status") or "all").strip().lower()
+        if status not in HISTORY_STATUSES:
+            return _error_json('status must be "all", "resolved" or "unresolved".')
+        limit = kwargs.get("limit")
+        limit = 100 if limit is None else int(limit)
+        if not 1 <= limit <= HISTORY_MAX_LIMIT:
+            return _error_json(f"limit must be between 1 and {HISTORY_MAX_LIMIT}, got {limit}.")
+        sortorder = str(kwargs.get("sortorder") or "DESC").upper()
+        if sortorder not in ("ASC", "DESC"):
+            return _error_json('sortorder must be "ASC" or "DESC".')
+
+        now = int(time.time())
+        time_till = kwargs.get("time_till")
+        time_till = now if time_till in (None, "") else int(time_till)
+        time_from = kwargs.get("time_from")
+        if time_from in (None, ""):
+            time_from = time_till - _parse_period(str(kwargs.get("period") or "24h"))
+        else:
+            time_from = int(time_from)
+        if time_from < 0 or time_till < 0:
+            return _error_json("time_from and time_till must be Unix timestamps (seconds).")
+        if time_from > 100_000_000_000 or time_till > 100_000_000_000:
+            return _error_json("time_from and time_till must be Unix timestamps in seconds, not milliseconds.")
+        if time_from >= time_till:
+            return _error_json("time_from must be before time_till.")
+
+        severities, severities_from_ = _resolve_severities(
+            client_manager, server_name, kwargs.get("severities"))
+
+        # status is decided after the read (Zabbix has no filter for it), so
+        # more rows than `limit` are asked for; `truncated` says when even
+        # that was not the whole range.
+        fetch = limit if status == "all" else min(limit * 4 + 50, HISTORY_MAX_LIMIT * 5)
+        params: dict[str, Any] = {
+            "output": ["eventid", "objectid", "clock", "name", "severity", "acknowledged", "r_eventid"],
+            "source": 0,
+            "object": 0,
+            "value": 1,
+            "time_from": time_from,
+            "time_till": time_till,
+            "severities": severities,
+            "selectHosts": ["hostid", "name"],
+            "sortfield": ["clock", "eventid"],
+            "sortorder": sortorder,
+            "limit": fetch + 1,
+        }
+        for k in ("hostids", "groupids"):
+            if kwargs.get(k):
+                params[k] = kwargs[k]
+
+        events: list[dict[str, Any]] = client_manager.call(server_name, "event.get", params)
+        more = len(events) > fetch
+        events = events[:fetch]
+
+        def _resolved(event: dict[str, Any]) -> bool:
+            return str(event.get("r_eventid") or "0") not in ("", "0")
+
+        if status == "resolved":
+            events = [e for e in events if _resolved(e)]
+        elif status == "unresolved":
+            events = [e for e in events if not _resolved(e)]
+        if len(events) > limit:
+            more = True
+            events = events[:limit]
+
+        recovery_ids = sorted({str(e["r_eventid"]) for e in events if _resolved(e)})
+        recovery_clock: dict[str, int] = {}
+        # the user who closed a problem by hand is on its recovery event
+        closed_by_user: set[str] = set()
+        for start in range(0, len(recovery_ids), 500):
+            for r in client_manager.call(server_name, "event.get", {
+                "output": ["eventid", "clock", "userid"],
+                "eventids": recovery_ids[start:start + 500],
+            }):
+                try:
+                    recovery_clock[str(r["eventid"])] = int(r["clock"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if str(r.get("userid") or "0") not in ("", "0"):
+                    closed_by_user.add(str(r["eventid"]))
+
+        zone = resolve_zone(client_manager, server_name)
+        rows = []
+        resolved_count = 0
+        for e in events:
+            sev = str(e.get("severity", "0"))
+            hosts = e.get("hosts") or []
+            host = hosts[0] if hosts else {}
+            row: dict[str, Any] = {
+                "eventid": e.get("eventid", ""),
+                "triggerid": str(e.get("objectid", "")),
+                "host": host.get("name", ""),
+                "hostid": str(host.get("hostid", "")),
+                "name": e.get("name", ""),
+                "severity": sev,
+                "severity_label": _SEVERITY_LABELS.get(sev, sev),
+                "clock": e.get("clock", ""),
+                "time": _ts_to_human(e.get("clock"), zone),
+                "acknowledged": int(e.get("acknowledged", 0) or 0),
+            }
+            if _resolved(e):
+                resolved_count += 1
+                row["status"] = "resolved"
+                r_clock = recovery_clock.get(str(e["r_eventid"]))
+                if r_clock is not None:
+                    row["resolved_clock"] = str(r_clock)
+                    row["resolved_time"] = _ts_to_human(r_clock, zone)
+                    try:
+                        seconds = max(0, r_clock - int(e.get("clock") or 0))
+                        row["duration_s"] = seconds
+                        row["duration"] = _duration_human(seconds)
+                    except (TypeError, ValueError):
+                        pass
+                if r_clock is not None:
+                    row["closed_manually"] = str(e["r_eventid"]) in closed_by_user
+            else:
+                row["status"] = "unresolved"
+            rows.append(row)
+
+        # The answer has to fit the response limit whole: a list cut in the
+        # middle by the size limit is not JSON any more. What is counted is
+        # the row as it leaves the server (indented, with the local time
+        # fields added on the way out), so the estimate errs on the large side.
+        cut_by_size = False
+        max_chars = kwargs.get("max_chars")
+        if max_chars:
+            budget = int(max_chars) - 2000
+            used = 0
+            for index, row in enumerate(rows):
+                used += len(json.dumps(row, ensure_ascii=False, indent=2)) + 160
+                if used > budget:
+                    rows = rows[:max(index, 1)]
+                    cut_by_size = more = True
+                    break
+            resolved_count = sum(1 for r in rows if r["status"] == "resolved")
+
+        answer: dict[str, Any] = {
+            "problems": rows,
+            "count": len(rows),
+            "resolved": resolved_count,
+            "unresolved": len(rows) - resolved_count,
+            "time_from": str(time_from),
+            "time_till": str(time_till),
+            "range": f"{_ts_to_human(time_from, zone)} - {_ts_to_human(time_till, zone)}",
+            "severities": severities,
+            "severities_from": severities_from_,
+            "truncated": more,
+        }
+        if cut_by_size:
+            answer["truncated_reason"] = (
+                f"{len(rows)} rows fit the server's response size limit; narrow the time range "
+                "or the filters, or page with time_till.")
+        return json.dumps(answer, ensure_ascii=False)
+
+    except (ValueError, TypeError) as exc:
+        return _error_json(f"Invalid argument: {exc}")
+    except Exception as exc:
+        logger.exception("Unexpected error in problem_history_get")
         return _error_json(f"Unexpected error: {exc}")
 
 

@@ -290,8 +290,12 @@ def _render_snippet(
     url: str,
     token: str,
     auth_mode: str = "bearer",
+    zabbix_token: str = "",
 ) -> str:
     """Render the per-client config snippet for the chosen auth mode.
+
+    ``zabbix_token``: the value of the X-Zabbix-Token header to put into the
+    snippet (a placeholder the operator replaces), or "" for none.
 
     For ``auth_mode == "oauth"`` we look up ``oauth_template`` first
     and fall back to the bearer template if the client did not declare
@@ -309,10 +313,47 @@ def _render_snippet(
             url=url,
             origin=origin,
             token=token,
+            zabbix_token=zabbix_token,
+            plain_http=_plain_http_elsewhere(url),
         )
     except Exception as exc:
         logger.warning("wizard: snippet render failed: %s", exc)
         return f"# Error rendering snippet: {exc}"
+
+
+def _plain_http_elsewhere(url: str) -> bool:
+    """*url* is http:// to a host that is not this machine: what a bridge such
+    as mcp-remote refuses unless told that it is meant."""
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "http" and host not in ("localhost", "127.0.0.1", "::1")
+
+
+ZABBIX_TOKEN_PLACEHOLDER = "YOUR_ZABBIX_API_TOKEN"
+
+
+def _scheme_note(url: str, admin_app, transport: str) -> dict | None:
+    """What the address in the snippet asks of a client, when it is not a
+    plain public HTTPS one: a certificate of this server's own, or no TLS."""
+    if transport == "stdio" or not url:
+        return None
+    if url.startswith("https://") and getattr(admin_app.config.server, "tls_cert_file", None) \
+            and not (getattr(admin_app.config.server, "public_url", "") or "").strip():
+        return {"title": "The certificate is this server's own.",
+                "text": ("A client only connects when it trusts it. A certificate from a public CA needs nothing. "
+                         "For one from your own CA, give the client that CA (Node-based clients and bridges: the "
+                         "environment variable NODE_EXTRA_CA_CERTS=/path/to/ca.pem; the curl test: --cacert /path/to/ca.pem). "
+                         "Clients that connect from a vendor's cloud (ChatGPT, Claude connectors) accept a public CA only.")}
+    if _plain_http_elsewhere(url):
+        return {"title": "Plain HTTP.",
+                "text": ("The token travels unencrypted: fine on a trusted network, not across the internet. Clients that "
+                         "connect from a vendor's cloud (ChatGPT, Claude connectors) need a public HTTPS address; put a "
+                         "reverse proxy with TLS in front and set Public URL in Settings.")}
+    return None
 
 
 def _render_instructions(
@@ -447,6 +488,34 @@ async def wizard_view(request: Request) -> Response:
         else:
             effective_auth_mode = "bearer"
 
+    # Zabbix servers that take the caller's own Zabbix API token (header
+    # X-Zabbix-Token, [zabbix.<name>].user_token), as the running server has
+    # them now; empty while [server].allow_user_token is off.
+    caller_token_servers: list[dict] = []
+    try:
+        live = admin_app.config
+        if getattr(live.server, "allow_user_token", False):
+            for zname, zcfg in live.zabbix_servers.items():
+                mode = getattr(zcfg, "user_token", "off")
+                if mode in ("allowed", "required"):
+                    caller_token_servers.append({"name": zname, "mode": mode})
+    except Exception:  # noqa: BLE001 - the wizard is shown without the hint
+        caller_token_servers = []
+    if len(caller_token_servers) == 1:
+        caller_token_header = "<your Zabbix API token>"
+        zabbix_token_value = ZABBIX_TOKEN_PLACEHOLDER
+    else:
+        caller_token_header = ", ".join(f"{c['name']}=<Zabbix API token for {c['name']}>" for c in caller_token_servers)
+        zabbix_token_value = ", ".join(f"{c['name']}={ZABBIX_TOKEN_PLACEHOLDER}" for c in caller_token_servers)
+    # Whether the header goes into the snippet: ?zt=1 / ?zt=0 when the operator
+    # chose, otherwise in when the picked Zabbix server refuses calls without it.
+    zt_choice = (qp.get("zt") or "").strip()
+    picked_mode = next((c["mode"] for c in caller_token_servers if c["name"] == server_name), "")
+    want_zabbix_token = bool(caller_token_servers) and (
+        zt_choice == "1" or (zt_choice != "0" and picked_mode == "required"))
+    client_sends_headers = True
+    include_zabbix_token = False
+
     # Step 4: URL composition + snippet (only when client is chosen)
     url_ctx: dict = {}
     snippet = ""
@@ -488,6 +557,10 @@ async def wizard_view(request: Request) -> Response:
             snippet_token = ""
         else:
             snippet_token = "YOUR_TOKEN_HERE"
+        from zabbix_mcp.admin.wizard_clients import header_modes
+        client_sends_headers = effective_auth_mode in header_modes(selected_client)
+        include_zabbix_token = (want_zabbix_token and client_sends_headers
+                                and effective_transport != "stdio")
         snippet = _render_snippet(
             selected_client,
             server_key=server_key,
@@ -495,6 +568,7 @@ async def wizard_view(request: Request) -> Response:
             url=url_ctx.get("url", ""),
             token=snippet_token,
             auth_mode=effective_auth_mode,
+            zabbix_token=zabbix_token_value if include_zabbix_token else "",
         )
         instructions = _render_instructions(
             selected_client,
@@ -511,27 +585,16 @@ async def wizard_view(request: Request) -> Response:
             return_to += f"&client={quote_plus(client_id)}"
 
 
-    # Zabbix servers that take the caller's own Zabbix API token (header
-    # X-Zabbix-Token, [zabbix.<name>].user_token), as the running server has
-    # them now; empty while [server].allow_user_token is off.
-    caller_token_servers: list[dict] = []
-    try:
-        live = admin_app.config
-        if getattr(live.server, "allow_user_token", False):
-            for zname, zcfg in live.zabbix_servers.items():
-                mode = getattr(zcfg, "user_token", "off")
-                if mode in ("allowed", "required"):
-                    caller_token_servers.append({"name": zname, "mode": mode})
-    except Exception:  # noqa: BLE001 - the wizard is shown without the hint
-        caller_token_servers = []
-    if len(caller_token_servers) == 1:
-        caller_token_header = "<your Zabbix API token>"
-    else:
-        caller_token_header = ", ".join(f"{c['name']}=<Zabbix API token for {c['name']}>" for c in caller_token_servers)
-
     return admin_app.render("wizard.html", request, {
         "caller_token_servers": caller_token_servers,
         "caller_token_header": caller_token_header,
+        "include_zabbix_token": include_zabbix_token,
+        "want_zabbix_token": want_zabbix_token,
+        "client_sends_headers": client_sends_headers,
+        "zabbix_token_placeholder": ZABBIX_TOKEN_PLACEHOLDER,
+        "zabbix_token_value": zabbix_token_value,
+        "scheme_note": _scheme_note(url_ctx.get("url", ""), admin_app, effective_transport) if selected_client else None,
+        "client_checked": (selected_client or {}).get("checked", ""),
         "active": "wizard",
         "page_title": "Client MCP Wizard",
         # Step 1 data
@@ -554,6 +617,9 @@ async def wizard_view(request: Request) -> Response:
         "client_id": client_id,
         # Step 4 data
         "url_ctx": url_ctx,
+        # the sign-in page is at the root of the MCP port, not under /mcp
+        "oauth_login_path": str(getattr(getattr(admin_app.config, "oauth", None), "login_path", "")
+                                or "/oauth/login"),
         "transport": effective_transport,
         "server_transport": server_transport,
         "snippet": snippet,

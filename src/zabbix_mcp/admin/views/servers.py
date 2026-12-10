@@ -359,8 +359,12 @@ def _edit_context(admin_app, server_name: str) -> dict | None:
     # read_only = false and verify_ssl = false: writes switched on and the
     # certificate check switched off by a save that touched neither.
     from zabbix_mcp.config import parse_bool
+    from zabbix_mcp.config import shown_min_severity
+    # 3 or "Not classified" in the file is the same setting: show it as the option it is
+    srv["problem_min_severity"] = shown_min_severity(srv.get("problem_min_severity", ""), allow_off=True)
     srv["read_only"] = parse_bool(srv.get("read_only"), True) is not False
     srv["verify_ssl"] = parse_bool(srv.get("verify_ssl"), True) is not False
+    srv["skip_version_check"] = parse_bool(srv.get("skip_version_check"), False) is True
 
     from zabbix_mcp.admin.config_writer import config_mtime
     # Existing server names for the on-blur duplicate-check on
@@ -376,6 +380,7 @@ def _edit_context(admin_app, server_name: str) -> dict | None:
         "server": srv,
         "config_mtime": config_mtime(admin_app.config_path),
         "allow_user_token": _allow_user_token(_server_doc(admin_app.config_path)),
+        "global_min_severity": _global_min_severity(_server_doc(admin_app.config_path)),
         "existing_server_names": all_servers,
     }
 
@@ -392,7 +397,8 @@ async def server_edit(request: Request) -> Response:
     if request.method == "GET":
         ctx = _edit_context(admin_app, server_name)
         if ctx is None:
-            return RedirectResponse("/servers", status_code=303)
+            return admin_app.flash_redirect(
+                "/servers", "That Zabbix server is not in config.toml (any more). These are the servers there are.", "warning")
         return admin_app.render("servers_edit.html", request, ctx)
 
     # POST — save changes
@@ -420,9 +426,12 @@ async def server_edit(request: Request) -> Response:
     legacy_auth = "legacy_auth" in form
     read_only = "read_only" in form
     verify_ssl = "verify_ssl" in form
+    skip_version_check = "skip_version_check" in form
     request_timeout = _parse_timeout(form.get("request_timeout"))
     # Whose Zabbix identity tool calls use (off / allowed / required).
     user_token = str(form.get("user_token", "off")).strip().lower() or "off"
+    # Severity floor of the problem tools: "" inherits [server], "off" or a severity name.
+    problem_min_severity = str(form.get("problem_min_severity", "")).strip().lower()
     # Frontend creds for graph_render (v1.27+). Username writes
     # through; password follows the same "leave empty to keep" rule
     # as api_token so the existing value is not wiped on every save.
@@ -446,7 +455,9 @@ async def server_edit(request: Request) -> Response:
             "username": str(form.get("username", "") or ""),
             "read_only": read_only,
             "verify_ssl": verify_ssl,
+            "skip_version_check": skip_version_check,
             "user_token": user_token,
+            "problem_min_severity": problem_min_severity,
             "timezone": str(form.get("timezone", "") or ""),
             "frontend_username": str(form.get("frontend_username", "") or ""),
         })
@@ -513,6 +524,9 @@ async def server_edit(request: Request) -> Response:
                 return admin_app.flash_redirect(_back, "Not saved: the caller's own Zabbix token is switched off for this MCP server as a whole. An administrator switches it on in Settings - TLS & Network Security - Caller's Zabbix token; after that it can be set for this Zabbix server.", "danger")
         if user_token != "off" and legacy_auth:
             return _invalid("The caller's own Zabbix token cannot be combined with Legacy auth: Zabbix 5.0-5.2 has no API tokens a caller could send.")
+        from zabbix_mcp.config import SEVERITY_NAMES
+        if problem_min_severity not in ("", "off", *SEVERITY_NAMES):
+            return _invalid("Default problem severity must be a Zabbix severity, Off or the MCP server's default.")
 
         # Apply field updates to the existing table first
         if url:
@@ -521,6 +535,11 @@ async def server_edit(request: Request) -> Response:
             zabbix[server_name]["api_token"] = api_token
         zabbix[server_name]["read_only"] = read_only
         zabbix[server_name]["verify_ssl"] = verify_ssl
+        # skip_version_check: false is the default and is not written
+        if skip_version_check:
+            zabbix[server_name]["skip_version_check"] = True
+        else:
+            zabbix[server_name].pop("skip_version_check", None)
         zabbix[server_name]["request_timeout"] = request_timeout
         # user_token: "off" is the default and is not written, so files
         # that never used it stay as they were.
@@ -528,6 +547,11 @@ async def server_edit(request: Request) -> Response:
             zabbix[server_name].pop("user_token", None)
         else:
             zabbix[server_name]["user_token"] = user_token
+        # problem_min_severity: empty = the default of [server] = key removed
+        if problem_min_severity:
+            zabbix[server_name]["problem_min_severity"] = problem_min_severity
+        else:
+            zabbix[server_name].pop("problem_min_severity", None)
         # timezone (issue #75): text field, blank = inherit = key removed
         # so the file never carries `timezone = ""`.
         if timezone_name:
@@ -640,6 +664,15 @@ def _server_doc(config_path) -> dict:
         return load_config_document(config_path)
     except Exception:  # noqa: BLE001
         return {}
+
+
+def _global_min_severity(doc) -> str:
+    """[server].problem_min_severity as it stands in the file ("" when none)."""
+    try:
+        from zabbix_mcp.config import shown_min_severity
+        return shown_min_severity((doc.get("server", {}) or {}).get("problem_min_severity", ""), allow_off=False)
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _allow_user_token(doc) -> bool:

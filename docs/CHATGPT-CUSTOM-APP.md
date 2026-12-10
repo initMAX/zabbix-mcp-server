@@ -5,6 +5,18 @@ running v1.28+ with `[oauth].enabled = true` into ChatGPT's "Custom
 Apps" feature. ChatGPT auto-discovers everything from the
 `/.well-known/...` endpoints; the operator only types the URL.
 
+> **ChatGPT's menus have moved since these screenshots were taken**
+> (checked December 2026). A custom MCP server is now added from
+> **Plugins -> the plus button -> Add custom MCP server**, and finished with
+> **Create as a plugin**; Developer mode does not have to be switched on
+> first. OpenAI's help centre names the Business, Enterprise and Edu plans
+> for it, on the web, with the workspace's admins deciding who may add one.
+> Older workspaces still have the path shown below (**Settings -> Apps ->
+> Create**). The fields are the same - name, URL, OAuth - and so is
+> everything on the Zabbix MCP server's side: the sign-in page, the
+> consent page and the result. OpenAI's own description:
+> https://help.openai.com/en/articles/12584461-developer-mode-and-mcp-connectors
+
 ## Prerequisites
 
 - ChatGPT plan that exposes Custom Apps: Plus / Pro / Business /

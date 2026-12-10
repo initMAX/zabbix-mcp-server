@@ -1,0 +1,114 @@
+{#
+  Zabbix MCP Server
+  Copyright (C) 2026 initMAX s.r.o.
+  Licensed under the GNU Affero General Public License v3.
+  See LICENSE for details.
+#}
+{% extends "base.html" %}
+{% block title %}Charts{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Charts</h1>
+        <p class="page-subtitle">Charts the <code>graph_render</code> tool stored on this server and handed out as a link</p>
+    </div>
+    {% if charts %}
+    <div class="actions">
+        <form method="post" action="/charts/delete-many" id="del-charts-expiring" style="display:inline;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="scope" value="expiring">
+            <button type="button" class="btn btn-ghost btn-sm" onclick="confirmDelete({{ ('every chart that expires (' ~ (charts | length - kept_count) ~ ')') | tojson | forceescape }}, 'del-charts-expiring')"{% if charts | length == kept_count %} disabled{% endif %}>Delete expiring</button>
+        </form>
+        <form method="post" action="/charts/delete-many" id="del-charts-all" style="display:inline;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="scope" value="all">
+            <button type="button" class="btn btn-danger btn-sm" onclick="confirmDelete({{ ('all ' ~ (charts | length) ~ ' stored charts, kept ones included') | tojson | forceescape }}, 'del-charts-all')">Delete all</button>
+        </form>
+    </div>
+    {% endif %}
+</div>
+
+{% if not links_enabled %}
+<div class="alert alert-warning" role="note" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); color:var(--text-primary);">
+    <strong>Chart links are switched off.</strong> <code>graph_render</code> answers with the picture itself and stores nothing{% if charts %}; the links of the charts below answer 404 until links are switched on again{% endif %}.
+    Switch them on in <a href="/settings#charts">Settings, Charts</a>.
+</div>
+{% elif not has_public_url %}
+<div class="alert alert-warning" role="note" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); color:var(--text-primary);">
+    <strong>No Public URL is set.</strong> A link can then only be built for a request that comes through a reverse proxy listed in <code>trusted_proxies</code>, and this page cannot show the links. Set it in <a href="/settings#public-url">Settings, Public URL</a>.
+</div>
+{% endif %}
+
+<div class="card" style="margin-bottom:20px;">
+    <div class="card-body" style="display:flex; flex-wrap:wrap; gap:24px;">
+        <div><div class="text-muted text-sm">Stored</div><div><strong>{{ charts | length }}</strong> of {{ max_charts }}</div></div>
+        <div><div class="text-muted text-sm">Kept</div><div><strong>{{ kept_count }}</strong></div></div>
+        <div><div class="text-muted text-sm">Size on disk</div><div><strong>{{ total_size }}</strong></div></div>
+        <div><div class="text-muted text-sm">Lifetime of a new link</div><div><strong>{% if link_ttl %}{{ link_ttl_text }}{% else %}kept until deleted{% endif %}</strong></div></div>
+        <div style="margin-left:auto; align-self:center;"><a href="/settings#charts" class="btn btn-ghost btn-sm">Chart settings</a></div>
+    </div>
+</div>
+
+{% if charts %}
+<p class="text-muted text-sm" style="margin-bottom:12px;">Times are {{ server_tz }}. Anyone who has a link can open the chart without signing in, until it expires or is deleted.</p>
+<div class="grid-3">
+    {% for chart in charts %}
+    <div class="card" id="chart-{{ chart.id[:8] }}">
+        <div class="card-header">
+            <h2 class="card-title" style="font-size:1rem;" title="{{ chart.name }}">{{ chart.name }}</h2>
+            {% if chart.permanent %}<span class="badge badge-primary">Kept</span>{% else %}<span class="badge badge-muted" title="Expires {{ chart.expires }}">{{ chart.expires_in }} left</span>{% endif %}
+        </div>
+        <div class="card-body">
+            <a href="/charts/{{ chart.id }}/image" target="_blank" rel="noopener" aria-label="Open {{ chart.name }} in a new tab">
+                <img src="/charts/{{ chart.id }}/image" alt="Chart: {{ chart.name }}{% if chart.host %} on {{ chart.host }}{% endif %}" loading="lazy" style="width:100%; height:auto; border:1px solid var(--border-color); border-radius:var(--radius-sm); background:#fff; display:block;"{% if chart.dimensions %} width="{{ chart.dimensions.split(' x ')[0] }}" height="{{ chart.dimensions.split(' x ')[1] }}"{% endif %}>
+            </a>
+            <dl class="text-sm" style="display:grid; grid-template-columns:auto 1fr; gap:2px 12px; margin:12px 0;">
+                {% if chart.host %}<dt class="text-muted">Host</dt><dd style="margin:0; overflow-wrap:anywhere;">{{ chart.host }}</dd>{% endif %}
+                <dt class="text-muted">Zabbix server</dt><dd style="margin:0; overflow-wrap:anywhere;">{{ chart.server }} (graph {{ chart.graphid }})</dd>
+                <dt class="text-muted">Period</dt><dd style="margin:0;">{{ chart.period }}{% if chart.dimensions %}, {{ chart.dimensions }} px{% endif %}, {{ chart.size }}</dd>
+                <dt class="text-muted">Rendered</dt><dd style="margin:0;">{{ chart.created }}</dd>
+                <dt class="text-muted">By</dt><dd style="margin:0; overflow-wrap:anywhere;">{{ chart.created_by or 'unknown' }}{% if chart.created_kind == 'oauth' %} (OAuth client){% elif chart.created_kind == 'token' %} (MCP token){% endif %}</dd>
+                <dt class="text-muted">Expires</dt><dd style="margin:0;">{% if chart.permanent %}never{% else %}{{ chart.expires }}{% endif %}</dd>
+            </dl>
+            {% if chart.link %}
+            <div style="display:flex; gap:8px; margin-bottom:12px;">
+                <label class="sr-only" for="chart-link-{{ loop.index }}">Link of {{ chart.name }}</label>
+                <input id="chart-link-{{ loop.index }}" type="text" class="form-input" readonly value="{{ chart.link }}" style="font-family:var(--font-mono, monospace); font-size:0.8rem;" onfocus="this.select()">
+                <button type="button" class="btn btn-ghost btn-sm" onclick="copyToClipboard(this.previousElementSibling.value, this)">Copy</button>
+            </div>
+            {% endif %}
+            <div class="actions">
+                {% if chart.permanent %}
+                <form method="post" action="/charts/{{ chart.id }}/expire" style="display:inline;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button type="submit" class="btn btn-ghost btn-sm" aria-label="Let {{ chart.name }} expire">Let it expire</button>
+                </form>
+                {% else %}
+                <form method="post" action="/charts/{{ chart.id }}/keep" style="display:inline;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button type="submit" class="btn btn-ghost btn-sm" aria-label="Keep {{ chart.name }}">Keep</button>
+                </form>
+                {% endif %}
+                <form method="post" action="/charts/{{ chart.id }}/delete" style="display:inline;" id="del-chart-{{ loop.index }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button type="button" class="btn btn-danger btn-sm" aria-label="Delete {{ chart.name }}" onclick="confirmDelete('chart ' + {{ chart.name | tojson | forceescape }}, 'del-chart-' + {{ loop.index | tojson | forceescape }})">Delete</button>
+                </form>
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% else %}
+<div class="card">
+    <div class="empty-state">
+        <div class="empty-state-icon" aria-hidden="true">&#x1F5BC;&#xFE0F;</div>
+        <div class="empty-state-text">No stored charts</div>
+        <p class="text-muted" style="margin-bottom:0;">
+            {% if links_enabled %}A chart appears here when an AI client calls <code>graph_render</code> with <code>output = "url"</code>.
+            {% else %}Chart links are switched off, so nothing is stored.{% endif %}
+        </p>
+    </div>
+</div>
+{% endif %}
+{% endblock %}

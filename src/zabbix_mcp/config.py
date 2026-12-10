@@ -286,9 +286,76 @@ class ZabbixServerConfig:
     # either way: the caller's token can only narrow what Zabbix allows,
     # never widen what this server allows.
     user_token: str = "off"
+    # The lowest severity problem_active_get and problem_history_get return
+    # on this server when the call names none: "" (default) takes
+    # [server].problem_min_severity, "off" switches the default off for this
+    # server whatever [server] says, a severity name sets it for this server.
+    problem_min_severity: str = ""
 
 
 USER_TOKEN_MODES = ("off", "allowed", "required")
+
+#: Zabbix severities in their order; the index is the numeric code.
+SEVERITY_NAMES = ("not_classified", "information", "warning", "average", "high", "disaster")
+
+
+def _min_severity_setting(value: object, where: str, *, allow_off: bool) -> str:
+    """A severity floor as it stands in the file: a name, its code 0-5, or
+    nothing. ``allow_off`` is the per-server form, where "off" is a value of
+    its own (do not inherit the default of [server])."""
+    if value is None or value is False:
+        return ""
+    if isinstance(value, bool):
+        raise ConfigError(f"{where} must be a severity name, got true")
+    if isinstance(value, int):
+        if 0 <= value < len(SEVERITY_NAMES):
+            return SEVERITY_NAMES[value]
+        raise ConfigError(f"{where} must be between 0 and 5, got {value}")
+    text = str(value).strip().lower().replace(" ", "_").replace("-", "_")
+    if text == "":
+        return ""
+    if text == "off":
+        return "off" if allow_off else ""
+    if text in ("0", "1", "2", "3", "4", "5"):
+        return SEVERITY_NAMES[int(text)]
+    if text in SEVERITY_NAMES:
+        return text
+    names = ", ".join(f'"{n}"' for n in SEVERITY_NAMES)
+    raise ConfigError(
+        f"{where} must be one of {names}" + (', "off"' if allow_off else "")
+        + f" or empty, got {value!r}")
+
+
+def shown_min_severity(value: object, *, allow_off: bool) -> str:
+    """What a form shows for a stored value: the name the loader would read
+    it as (``3`` and ``"Not classified"`` are valid in the file), or "" for
+    one the loader would refuse."""
+    try:
+        return _min_severity_setting(value, "problem_min_severity", allow_off=allow_off)
+    except ConfigError:
+        return ""
+
+
+def severities_from(floor: str) -> list[int]:
+    """The severity codes at and above *floor* (a name from SEVERITY_NAMES)."""
+    return list(range(SEVERITY_NAMES.index(floor), len(SEVERITY_NAMES)))
+
+
+def problem_min_severity_for(config: object, server_name: str) -> tuple[str, str]:
+    """The configured severity floor for *server_name* and where it is set.
+
+    ("", "") when none applies: the tools then keep their built-in default.
+    """
+    servers = getattr(config, "zabbix_servers", None) or {}
+    own = getattr(servers.get(server_name), "problem_min_severity", "") or ""
+    if own == "off":
+        return "", ""
+    if own:
+        return own, f"[zabbix.{server_name}].problem_min_severity"
+    shared = getattr(getattr(config, "server", None), "problem_min_severity", "") or ""
+    if shared:
+        return shared, "[server].problem_min_severity"
+    return "", ""
 
 
 @dataclass(frozen=True)
@@ -395,6 +462,13 @@ class ServerConfig:
     # under whose Zabbix identity, the outcome and the duration; never the
     # arguments or the answer. Not written over stdio.
     audit_tool_calls: str = "writes"
+    # The lowest severity problem_active_get and problem_history_get return
+    # when the call names none (issue #121): a severity name, e.g. "average".
+    # Empty (default) = no configured floor, the tools keep their built-in
+    # default (warning and above). [zabbix.<name>].problem_min_severity
+    # overrides it for one server. A call that passes ``severities`` itself
+    # is never changed. The raw problem_get and event_get are not filtered.
+    problem_min_severity: str = ""
     usage_retention_days: int = 30
     # Default zone for every Zabbix entry that has none of its own
     # (issue #75); see ``ZabbixServerConfig.timezone``. Empty = ask Zabbix.
@@ -454,6 +528,32 @@ class ReportingConfig:
     # simply open it. Set false to hand out the MCP link only.
     download_urls: bool = True
     email: ReportEmailConfig = field(default_factory=ReportEmailConfig)
+
+
+CHART_OUTPUTS = ("image", "url")
+
+
+@dataclass(frozen=True)
+class ChartsConfig:
+    """Rendered charts behind a link instead of base64 (issue #121).
+
+    Off by default: with ``links`` on, the server writes PNG files to its
+    data directory and serves them, to anyone who has the link, on the MCP
+    port.
+    """
+
+    # graph_render may store the PNG on the server and answer with a URL
+    # (``output = "url"``). false = the tool answers with base64 only.
+    links: bool = False
+    # How long a link works, in seconds. 0 = charts are kept until an
+    # administrator deletes them on the Charts page of the portal.
+    link_ttl: int = 86400
+    # Ceiling on stored charts. The oldest chart that expires makes room for
+    # a new one; charts that are kept are never dropped automatically.
+    max_charts: int = 200
+    # What graph_render answers with when the call does not say: "image"
+    # (base64, as always) or "url" (only when ``links`` is on).
+    default_output: str = "image"
 
 
 @dataclass(frozen=True)
@@ -531,6 +631,7 @@ class AppConfig:
     admin_ai: AdminAIConfig = field(default_factory=AdminAIConfig)
     oauth: OAuthConfig = field(default_factory=OAuthConfig)
     reporting: ReportingConfig = field(default_factory=ReportingConfig)
+    charts: ChartsConfig = field(default_factory=ChartsConfig)
     # [zabbix.X] sections that failed validation at load time and were
     # skipped (name -> human-readable reason). The admin portal shows
     # these as "config error" instead of the misleading "needs restart"
@@ -606,7 +707,7 @@ TOOL_GROUPS: dict[str, list[str]] = {
     "monitoring": [
         "host", "hostgroup", "hostinterface", "hostprototype",
         "item", "itemprototype", "trigger", "triggerprototype",
-        "problem", "problem_active_get", "event", "history", "trend",
+        "problem", "problem_active_get", "problem_history_get", "event", "history", "trend",
         "graph", "graphitem", "graphprototype",
         "discoveryrule", "discoveryruleprototype",
         "dcheck", "dhost", "drule", "dservice", "httptest", "sla", "service",
@@ -635,7 +736,7 @@ TOOL_GROUPS: dict[str, list[str]] = {
     ],
     "extensions": [
         "graph_render", "anomaly_detect", "capacity_forecast",
-        "item_threshold_search", "problem_active_get",
+        "item_threshold_search", "problem_active_get", "problem_history_get",
         "host_status_get", "hostgroup_overview_get",
         "infrastructure_summary_get", "item_history_summary_get",
         "report_generate", "action_prepare", "action_confirm",
@@ -763,6 +864,8 @@ def _parse_zabbix_server(name: str, srv: object) -> "ZabbixServerConfig":
         frontend_password=_resolve_env_vars(str(srv.get("frontend_password", ""))),
         request_timeout=int(srv.get("request_timeout", 300)),
         user_token=_user_token_setting(srv.get("user_token", "off"), name, legacy_auth),
+        problem_min_severity=_min_severity_setting(
+            srv.get("problem_min_severity", ""), f"[zabbix.{name}].problem_min_severity", allow_off=True),
     )
 
 
@@ -1194,6 +1297,8 @@ def load_config(path: str | Path) -> AppConfig:
         usage_stats=usage_stats_raw,
         allow_user_token=_bool_setting(server_raw, "allow_user_token", False, "[server]"),
         audit_tool_calls=_audit_tool_calls_setting(server_raw.get("audit_tool_calls", "writes")),
+        problem_min_severity=_min_severity_setting(
+            server_raw.get("problem_min_severity", ""), "[server].problem_min_severity", allow_off=False),
         usage_retention_days=usage_retention_raw,
         report_logo=server_raw.get("report_logo"),
         report_company=server_raw.get("report_company", ""),
@@ -1339,6 +1444,28 @@ def load_config(path: str | Path) -> AppConfig:
         email=email_cfg,
     )
 
+    charts_raw = raw.get("charts", {}) or {}
+    if not isinstance(charts_raw, dict):
+        raise ConfigError("'[charts]' must be a table")
+    chart_ttl_raw = charts_raw.get("link_ttl", 86400)
+    if isinstance(chart_ttl_raw, bool) or not isinstance(chart_ttl_raw, int) \
+            or not (chart_ttl_raw == 0 or 60 <= chart_ttl_raw <= 31536000):
+        raise ConfigError(
+            "'[charts].link_ttl' must be 0 (charts are kept) or an integer between 60 and "
+            "31536000 seconds")
+    chart_max_raw = charts_raw.get("max_charts", 200)
+    if isinstance(chart_max_raw, bool) or not isinstance(chart_max_raw, int) or not (1 <= chart_max_raw <= 5000):
+        raise ConfigError("'[charts].max_charts' must be an integer between 1 and 5000")
+    chart_output_raw = str(charts_raw.get("default_output", "image") or "image").strip().lower()
+    if chart_output_raw not in CHART_OUTPUTS:
+        raise ConfigError("'[charts].default_output' must be \"image\" or \"url\"")
+    charts_cfg = ChartsConfig(
+        links=_bool_setting(charts_raw, "links", False, "[charts]"),
+        link_ttl=chart_ttl_raw,
+        max_charts=chart_max_raw,
+        default_output=chart_output_raw,
+    )
+
     if transport != "stdio" and "auth_token" in server_raw and server_raw.get("auth_token") is not None \
             and not _resolve_env_vars(str(server_raw["auth_token"])).strip():
         # auth_token = "${MCP_AUTH_TOKEN}" with the variable set but empty
@@ -1358,4 +1485,5 @@ def load_config(path: str | Path) -> AppConfig:
         admin_ai=admin_ai, oauth=oauth_cfg,
         skipped_zabbix_servers=dict(skipped_servers),
         reporting=reporting_cfg,
+        charts=charts_cfg,
     )

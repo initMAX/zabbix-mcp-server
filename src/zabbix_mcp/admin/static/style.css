@@ -711,6 +711,7 @@ textarea.input-invalid {
    not visually compete with the tooltip popover that overlaps it. */
 .tooltip-icon {
     display: inline-block;
+    flex: 0 0 16px;      /* in a flex row (a settings label) it is not squeezed by a long label */
     width: 16px;
     height: 16px;
     vertical-align: middle;
@@ -1029,6 +1030,32 @@ table.tokens-list td.col-actions .btn-sm {
     color: var(--text-muted);
 }
 
+/* Badge text is small (10.5px): on the dark theme the tinted backgrounds
+   left it just under 4.5:1 against the standard text colours. */
+[data-theme="dark"] .badge-primary { color: #9dbcff; }
+[data-theme="dark"] .badge-danger  { color: #fca5a5; }
+[data-theme="dark"] .badge-warning { color: #fcd34d; }
+[data-theme="dark"] .badge-muted   { color: #b4c0d3; }
+
+/* A field that cannot be changed looks like one. */
+.form-input:disabled,
+.form-select:disabled,
+textarea.form-input:disabled,
+fieldset:disabled .form-input,
+fieldset:disabled .form-select {
+    background: var(--bg-hover);
+    color: var(--text-muted);
+    border-style: dashed;
+    cursor: not-allowed;
+    opacity: 0.75;
+}
+.num-btn:disabled,
+fieldset:disabled .num-btn {
+    cursor: not-allowed;
+    opacity: 0.5;
+}
+select:disabled { cursor: not-allowed; }
+
 /* Scope-specific badges */
 .badge-monitoring {
     background: var(--color-primary-light);
@@ -1230,7 +1257,7 @@ table.tokens-list td.col-actions .btn-sm {
     color: inherit;
     font-size: 1.2rem;
     cursor: pointer;
-    opacity: 0.7;
+    opacity: 1;
     padding: 0 0 0 8px;
     line-height: 1;
 }
@@ -2653,6 +2680,32 @@ td.wrap-anywhere {
 [data-tooltip]:focus::after {
     display: block;
 }
+/* A tooltip is a sentence, whatever the element it hangs on looks like
+   (a table header is uppercase and letter-spaced). */
+[data-tooltip]::after {
+    text-transform: none;
+    letter-spacing: normal;
+    text-align: left;
+}
+/* Inside a box that clips (a table that scrolls sideways, the header on a
+   narrow screen), base.html places the popover against the viewport. */
+@media (min-width: 481px) {
+    [data-tooltip].tooltip-fixed::after,
+    [data-tooltip].tooltip-right.tooltip-fixed::after {
+        position: fixed;
+        left: var(--tt-left, 12px);
+        right: auto;
+        top: var(--tt-top, auto);
+        bottom: var(--tt-bottom, auto);
+        transform: none;
+    }
+}
+/* ... and the edge fade of a wide table, which is a mask and cuts the
+   popover as well, is lifted while one is open. */
+.table-container.tooltip-open {
+    -webkit-mask-image: none;
+    mask-image: none;
+}
 /* Tooltips can be dismissed with Escape (set by base.html). */
 [data-tooltip].tooltip-dismissed::after { display: none; }
 
@@ -3115,4 +3168,11 @@ fieldset.toggle-group {
         align-self: flex-end;
         margin-bottom: 12px;
     }
+}
+
+
+/* Nine-column tables (tokens, audit log) did not fit a 1280px window with
+   16px of side padding per cell. */
+@media (max-width: 1440px) {
+    th, td { padding-left: 11px; padding-right: 11px; }
 }
