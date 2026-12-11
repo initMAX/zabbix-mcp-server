@@ -381,3 +381,55 @@ class TestTheRawCallAndAReadOnlyToken(unittest.TestCase):
         refusal, sent = self.call(None, "host.create")
         self.assertIsNotNone(refusal)
         self.assertEqual(sent, [])
+
+
+class _Scripted:
+    """A client manager that answers each method from a table (rows, or a
+    callable taking the params) and keeps what was asked."""
+
+    config = None
+
+    def __init__(self, answers, version="7.0.5"):
+        self.answers = answers
+        self.version = version
+        self.asked: list[tuple[str, dict]] = []
+
+    def get_version(self, server_name):
+        return self.version
+
+    def get_zabbix_timezone(self, server_name):
+        return "UTC"
+
+    def caller_token(self, server_name):
+        return None
+
+    def call(self, server_name, method, params):
+        self.asked.append((method, params))
+        answer = self.answers.get(method, [])
+        return answer(params) if callable(answer) else answer
+
+    def params_of(self, method):
+        return [params for seen, params in self.asked if seen == method]
+
+
+class TestActiveProblemsSayWhichAreSuppressed(unittest.TestCase):
+    """problem.get returns the problems of a host in maintenance next to the
+    others, and the answer did not tell them apart."""
+
+    def test_each_problem_says_whether_it_is_suppressed(self):
+        from zabbix_mcp.api import extensions
+        zabbix = _Scripted({
+            "problem.get": [
+                {"eventid": "1", "objectid": "500", "name": "High CPU", "severity": "4", "clock": "1800000000",
+                 "acknowledged": "0", "suppressed": "0"},
+                {"eventid": "2", "objectid": "501", "name": "Disk full", "severity": "3", "clock": "1800000000",
+                 "acknowledged": "0", "suppressed": "1"},
+            ],
+            "trigger.get": [{"triggerid": t, "status": "0",
+                             "hosts": [{"hostid": "10", "host": "web01", "name": "web01", "status": "0"}]}
+                            for t in ("500", "501")],
+        })
+        answer = json.loads(extensions.problem_active_get(zabbix, "main"))
+        self.assertEqual({p["eventid"]: p["suppressed"] for p in answer["problems"]}, {"1": False, "2": True})
+        self.assertEqual((answer["count"], answer["suppressed_count"]), (2, 1))
+        self.assertEqual([m for m, _p in zabbix.asked], ["problem.get", "trigger.get"], "no call per problem")

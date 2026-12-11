@@ -1116,8 +1116,9 @@ def problem_active_get(
        the floor set by ``problem_min_severity`` in config.toml.
 
     Returns each problem augmented with ``host``, ``hostid``, ``time`` (human
-    readable, in the zone resolved for the call - see ``timezones``), and
-    ``severity_label``.
+    readable, in the zone resolved for the call - see ``timezones``),
+    ``severity_label`` and ``suppressed`` (true for a problem Zabbix holds
+    back: host in maintenance, or suppressed by hand).
 
     Args:
         client_manager: ClientManager instance.
@@ -1180,11 +1181,16 @@ def problem_active_get(
                 "clock": p.get("clock", ""),
                 "time": _ts_to_human(p.get("clock"), zone),
                 "acknowledged": int(p.get("acknowledged", 0) or 0),
+                # problem.get returns suppressed problems (maintenance, or
+                # suppressed by hand) next to the others; the field is part
+                # of the row already
+                "suppressed": str(p.get("suppressed", "0") or "0") == "1",
             })
 
         return json.dumps({
             "problems": enriched,
             "count": len(enriched),
+            "suppressed_count": sum(1 for row in enriched if row["suppressed"]),
             "filtered_out": total - len(kept),
             "severities": severities,
             "severities_from": severities_from_,

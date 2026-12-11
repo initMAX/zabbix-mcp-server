@@ -4209,8 +4209,13 @@ def _register_tools(
         For an unfiltered raw view (e.g. to also see stale problems), use
         problem_get instead.
 
-        Returns {"problems": [...], "count": N, "filtered_out": M} where
-        filtered_out = problems dropped due to disabled trigger/host.
+        Suppressed problems (host in maintenance, or suppressed by hand) are
+        returned too, each marked "suppressed": true; leave them out when the
+        question is what needs attention now.
+
+        Returns {"problems": [...], "count": N, "suppressed_count": S,
+        "filtered_out": M} where filtered_out = problems dropped due to
+        disabled trigger/host.
         """
         _raw_err = _check_raw_json_allowed(bool(raw_json))
         if _raw_err:
