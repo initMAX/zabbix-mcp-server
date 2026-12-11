@@ -46,7 +46,28 @@ mkdir -p ~/.config/zabbix-mcp
 }
 ```
 
-Write the two paths out in full (`/home/<user>/...`); a client does not expand `~`. When the config file does not exist, the server writes it once from the two variables and starts.
+Write the two paths out in full (`/home/<user>/...`); a client does not expand `~`.
+
+Do not create `config.toml` yourself. Create only its directory: when the file does not exist, the server writes it once from the two variables and starts. A file you wrote with `ZABBIX_URL = ...` lines in it is not a configuration and is refused.
+
+## When the client cannot pass environment variables
+
+Some clients register a stdio server as a bare command, with no place for variables (the Cline CLI: `cline mcp add zabbix --yes -- <command> <arguments>`). Then write the configuration file yourself, with these lines and nothing else, and register the command from the pip section without the `env` part:
+
+```toml
+[server]
+transport = "stdio"
+
+[zabbix.main]
+url = "https://zabbix.example.com"
+api_token = "<Zabbix API token>"
+read_only = true
+
+[admin]
+enabled = false
+```
+
+The file holds the token, so make it readable by the user only (`chmod 600`). Check it without a client: `zabbix-mcp-server --config <path> --check-config` answers `OK: <path> is valid`.
 
 ## Options (environment variables)
 
