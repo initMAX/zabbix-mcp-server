@@ -197,7 +197,7 @@ def _read_audit_entries(
     for entry in _audit_records():
         if action_filter and entry.get("action", "") != action_filter:
             continue
-        if needle and needle not in json.dumps(entry).lower():
+        if needle and needle not in json.dumps(entry, ensure_ascii=False).lower():
             continue
         if date_from and entry.get("timestamp", "") < date_from:
             continue
