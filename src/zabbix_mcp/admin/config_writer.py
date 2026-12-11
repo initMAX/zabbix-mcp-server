@@ -294,7 +294,9 @@ def add_config_table(config_path: str | Path, section: str, key: str, data: dict
     for k, v in data.items():
         sub_table.add(k, v)
 
-    doc[section].add(key, sub_table)
+    # Assigned, not .add(): tomlkit hands out [section.*] tables that are not
+    # adjacent in the file as a proxy that has no add().
+    doc[section][key] = sub_table
     save_config_document(config_path, doc)
     logger.info("Added config table [%s.%s]", section, key)
 
