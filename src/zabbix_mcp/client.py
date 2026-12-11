@@ -834,6 +834,20 @@ class ClientManager:
             params = dict(params or {})
             if not params.get("sessionid"):
                 params.setdefault("token", token)
+        if server not in self._versions:
+            # Where the token goes depends on the release (the body before
+            # 6.4, the header from then on) and an unknown release gets the
+            # header. The version is known once a generic tool was called, but
+            # not after a start while Zabbix was down when the first call is a
+            # resource or an extension tool: a Zabbix 5.4-6.2 then answered a
+            # valid token with "Not authorized". apiinfo.version carries no
+            # credential, so asking costs nobody's identity.
+            try:
+                version = self.call_with_session(server, "apiinfo.version", {}, "")
+                if isinstance(version, str) and version:
+                    self._versions[server] = version
+            except Exception:  # noqa: BLE001 - the call below reports what is wrong
+                pass
         try:
             return self.call_with_session(server, method, params, token)
         except urllib.error.HTTPError:
