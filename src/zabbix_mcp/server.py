@@ -4296,6 +4296,8 @@ def _register_tools(
     ) -> str:
         """Single-call host status: identity + interfaces + monitored-state + active problems (severity Warning+, with disabled-trigger/host filtered out) + last 8 item values, in one self-contained JSON payload.
 
+        Availability is per interface (Zabbix 5.4 and later): each entry of 'interfaces' has type_label, available ("0" unknown, "1" available, "2" unavailable), available_label and error. A host without interfaces (active agent, HTTP or trapper items only) has no availability here. On Zabbix 5.0 / 5.2 it is host.available instead.
+
         Use this whenever an operator asks 'what is the status of <hostname>?' or 'what is wrong on <hostname>?'. Replaces the typical 3-4 tool chain (host_get + hostinterface_get + problem_get + item_get) so a one-shot LLM prompt can answer without follow-up tool calls."""
         _raw_err = _check_raw_json_allowed(bool(raw_json))
         if _raw_err:

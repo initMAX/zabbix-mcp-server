@@ -1426,6 +1426,10 @@ def problem_history_get(
 # prompt can answer the question without follow-up tool calls.
 
 
+_INTERFACE_TYPES = {"1": "agent", "2": "SNMP", "3": "IPMI", "4": "JMX"}
+_INTERFACE_AVAILABLE = {"0": "unknown", "1": "available", "2": "unavailable"}
+
+
 def host_status_get(
     client_manager: ClientManager,
     server_name: str,
@@ -1452,6 +1456,12 @@ def host_status_get(
         JSON ``{"host": {...}, "interfaces": [...], "active_problems":
         [...], "active_problem_count_by_severity": {...},
         "last_values": [...]}``.  On error: ``{"error": "..."}``.
+
+        Availability: Zabbix 5.4 and later keep it per interface, so each
+        entry of ``interfaces`` has ``available`` (0 unknown, 1 available,
+        2 unavailable), ``available_label`` and ``error``, and ``host`` has
+        no ``available``. Zabbix 5.0 / 5.2 keep it on the host:
+        ``host.available`` as before, no availability in ``interfaces``.
     """
     try:
         host_id = kwargs.get("host_id")
@@ -1459,28 +1469,34 @@ def host_status_get(
         if not host_id and not host_name:
             return _error_json("host_status_get requires either host_id or host (the host name).")
 
+        # Availability is a property of the host until 5.2 and of each
+        # interface from 5.4 on, where the host has none ("available" came
+        # back empty there on every call).
+        from zabbix_mcp.api.versions import parse_version
+        try:
+            _parsed = parse_version(client_manager.get_version(server_name))
+        except Exception:  # noqa: BLE001 - without the version the current form is asked for
+            _parsed = None
+        per_interface = _parsed is None or tuple(_parsed[:2]) >= (5, 4)
+        host_output = ["hostid", "host", "name", "status", "description"]
+        interface_output = ["interfaceid", "ip", "dns", "port", "type", "main", "useip"]
+        if per_interface:
+            interface_output += ["available", "error"]
+        else:
+            host_output.append("available")
+        lookup: dict[str, Any] = {
+            "output": host_output,
+            "selectInterfaces": interface_output,
+            "selectInventory": ["os", "hardware", "location"],
+        }
+
         # Resolve host to a single record.
         if host_id:
-            hosts = client_manager.call(server_name, "host.get", {
-                "output": ["hostid", "host", "name", "status", "available", "description"],
-                "hostids": [str(host_id)],
-                "selectInterfaces": ["interfaceid", "ip", "dns", "port", "type", "main", "useip"],
-                "selectInventory": ["os", "hardware", "location"],
-            })
+            hosts = client_manager.call(server_name, "host.get", {**lookup, "hostids": [str(host_id)]})
         else:
-            hosts = client_manager.call(server_name, "host.get", {
-                "output": ["hostid", "host", "name", "status", "available", "description"],
-                "filter": {"host": host_name},
-                "selectInterfaces": ["interfaceid", "ip", "dns", "port", "type", "main", "useip"],
-                "selectInventory": ["os", "hardware", "location"],
-            })
+            hosts = client_manager.call(server_name, "host.get", {**lookup, "filter": {"host": host_name}})
             if not hosts:
-                hosts = client_manager.call(server_name, "host.get", {
-                    "output": ["hostid", "host", "name", "status", "available", "description"],
-                    "search": {"host": host_name},
-                    "selectInterfaces": ["interfaceid", "ip", "dns", "port", "type", "main", "useip"],
-                    "selectInventory": ["os", "hardware", "location"],
-                })
+                hosts = client_manager.call(server_name, "host.get", {**lookup, "search": {"host": host_name}})
         if not hosts:
             return _error_json(f"No host matched the query (host_id={host_id!r}, host={host_name!r}).")
         host = hosts[0]
@@ -1538,25 +1554,35 @@ def host_status_get(
                 "lastclock_human": _ts_to_human(it.get("lastclock"), zone),
             })
 
+        host_answer: dict[str, Any] = {
+            "hostid": host["hostid"],
+            "host": host.get("host", ""),
+            "name": host.get("name", ""),
+            "status": "enabled" if str(host.get("status", "1")) == "0" else "disabled",
+        }
+        if not per_interface:
+            host_answer["available"] = host.get("available", "")
+        host_answer["description"] = host.get("description", "")
+        host_answer["inventory"] = host.get("inventory") if isinstance(host.get("inventory"), dict) else {}
+        interfaces_answer = []
+        for i in (host.get("interfaces") or []):
+            entry: dict[str, Any] = {
+                "ip": i.get("ip", ""), "dns": i.get("dns", ""),
+                "port": i.get("port", ""), "type": i.get("type", ""),
+                "main": int(i.get("main", 0) or 0),
+                "useip": int(i.get("useip", 0) or 0),
+            }
+            if per_interface:
+                available = str(i.get("available", ""))
+                entry["type_label"] = _INTERFACE_TYPES.get(str(i.get("type", "")), "")
+                entry["available"] = available
+                entry["available_label"] = _INTERFACE_AVAILABLE.get(available, "")
+                entry["error"] = i.get("error", "")
+            interfaces_answer.append(entry)
+
         return json.dumps({
-            "host": {
-                "hostid": host["hostid"],
-                "host": host.get("host", ""),
-                "name": host.get("name", ""),
-                "status": "enabled" if str(host.get("status", "1")) == "0" else "disabled",
-                "available": host.get("available", ""),
-                "description": host.get("description", ""),
-                "inventory": host.get("inventory") if isinstance(host.get("inventory"), dict) else {},
-            },
-            "interfaces": [
-                {
-                    "ip": i.get("ip", ""), "dns": i.get("dns", ""),
-                    "port": i.get("port", ""), "type": i.get("type", ""),
-                    "main": int(i.get("main", 0) or 0),
-                    "useip": int(i.get("useip", 0) or 0),
-                }
-                for i in (host.get("interfaces") or [])
-            ],
+            "host": host_answer,
+            "interfaces": interfaces_answer,
             "active_problem_count_by_severity": sev_count,
             "active_problems": active_problems,
             "last_values": last_values,

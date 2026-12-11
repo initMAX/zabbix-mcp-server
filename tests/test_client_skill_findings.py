@@ -249,3 +249,67 @@ class TestProxyHostidOnZabbix7(unittest.TestCase):
         refusal, sent = _call_write("host_update", {"params": dict(params)}, "7.0.5", {"hostids": ["1"]})
         self.assertIsNone(refusal)
         self.assertEqual(sent, [("host.update", params)])
+
+
+class _OneHost:
+    """host.get for one host the way the release answers it: availability on the
+    host until 5.2, on the interface from 5.4 on."""
+
+    def __init__(self, version):
+        self.version = version
+        self.asked: list[tuple[str, dict]] = []
+
+    def get_version(self, server_name):
+        return self.version
+
+    def get_zabbix_timezone(self, server_name):
+        return "UTC"
+
+    config = None
+
+    def call(self, server_name, method, params):
+        self.asked.append((method, params))
+        if method != "host.get":
+            return []
+        old = self.version.startswith("5.0")
+        interface = {"interfaceid": "3", "ip": "192.0.2.10", "dns": "", "port": "10050", "type": "1",
+                     "main": "1", "useip": "1"}
+        host = {"hostid": "10084", "host": "web01", "name": "web01", "status": "0", "description": ""}
+        if old:
+            host["available"] = "2"
+        else:
+            interface.update(available="2", error="Get value from agent failed: cannot connect")
+        # only what was asked for comes back
+        host = {k: v for k, v in host.items() if k in params["output"]}
+        host["interfaces"] = [{k: v for k, v in interface.items() if k in params["selectInterfaces"]}]
+        return [host]
+
+
+class TestHostStatusAvailability(unittest.TestCase):
+    """host.available was "" on every call to Zabbix 5.4 and later: the
+    property moved to the interfaces there."""
+
+    def run_tool(self, version):
+        from zabbix_mcp.api import extensions
+        self.zabbix = _OneHost(version)
+        return json.loads(extensions.host_status_get(self.zabbix, "main", host="web01"))
+
+    def test_from_5_4_on_it_is_on_each_interface(self):
+        for version in ("5.4.12", "6.0.30", "7.0.5", "8.0.0"):
+            with self.subTest(version=version):
+                answer = self.run_tool(version)
+                self.assertNotIn("available", answer["host"], "an always empty value")
+                self.assertEqual(answer["interfaces"], [{
+                    "ip": "192.0.2.10", "dns": "", "port": "10050", "type": "1", "main": 1, "useip": 1,
+                    "type_label": "agent", "available": "2", "available_label": "unavailable",
+                    "error": "Get value from agent failed: cannot connect"}])
+                asked = self.zabbix.asked[0][1]
+                self.assertNotIn("available", asked["output"])
+                self.assertIn("available", asked["selectInterfaces"])
+
+    def test_on_5_0_it_stays_on_the_host(self):
+        answer = self.run_tool("5.0.40")
+        self.assertEqual(answer["host"]["available"], "2")
+        self.assertEqual(answer["interfaces"], [{
+            "ip": "192.0.2.10", "dns": "", "port": "10050", "type": "1", "main": 1, "useip": 1}])
+        self.assertNotIn("available", self.zabbix.asked[0][1]["selectInterfaces"])
