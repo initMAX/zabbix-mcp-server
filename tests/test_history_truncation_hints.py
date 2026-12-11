@@ -76,8 +76,9 @@ class TestAStatusFilterThatSawOnlyAWindow(_Case):
         reason = answer["truncated_reason"]
         self.assertIn("unresolved", reason)
         self.assertIn("newest 90 problems", reason)
-        self.assertIn("time_till", reason)
-        self.assertNotIn("time_from", reason)
+        # the end that moves, and the one that has to stay (finding of the client skills)
+        self.assertIn("time_till = ", reason)
+        self.assertIn(f"time_from = {NOW - 86400} (give both ends, not period)", reason)
         self.assertEqual(self.zabbix.reads(), 1, "no extra call to Zabbix")
 
     def test_following_the_hint_reaches_what_was_behind_the_window(self):
@@ -102,7 +103,7 @@ class TestAStatusFilterThatSawOnlyAWindow(_Case):
         self.assertEqual((answer["count"], answer["truncated"]), (0, True))
         reason = answer["truncated_reason"]
         self.assertIn("oldest 90 problems", reason)
-        self.assertNotIn("time_till", reason)
+        self.assertIn(f"time_till = {NOW} (give both ends, not period)", reason)
         time_from = int(reason.rsplit("time_from = ", 1)[1].rstrip("."))
         self.assertEqual(time_from, NOW - 5000 + 90, "the clock of the last problem examined")
 
@@ -125,8 +126,9 @@ class TestAStatusFilterThatSawOnlyAWindow(_Case):
         answer = self.run_tool(self.EVENTS, limit=10)
         self.assertEqual((answer["count"], answer["truncated"]), (10, True))
         self.assertNotIn("truncated_reason", answer)
-        self.assertEqual(set(answer), {"problems", "count", "resolved", "unresolved", "time_from", "time_till",
-                                       "range", "severities", "severities_from", "truncated"})
+        self.assertEqual(set(answer), {"problems", "count", "returned", "resolved", "unresolved", "time_from",
+                                       "time_till", "range", "severities", "severities_from", "truncated",
+                                       "counts_note"})
 
 
 class TestTheHintNamesTheEndThatMoves(_Case):
@@ -139,14 +141,15 @@ class TestTheHintNamesTheEndThatMoves(_Case):
         self.assertEqual(
             answer["truncated_reason"],
             f"{answer['count']} rows fit the server's response size limit; narrow the time range "
-            "or the filters, or page with time_till.")
+            "or the filters, or page with time_till (the clock of the last problem returned), "
+            f"keeping time_from = {NOW - 86400} (give both ends, not period).")
 
     def test_oldest_first_pages_with_time_from(self):
         answer = self.run_tool(self.EVENTS, limit=300, sortorder="ASC", max_chars=20000)
         self.assertTrue(answer["truncated"])
         self.assertIn("response size limit", answer["truncated_reason"])
-        self.assertIn("page with time_from.", answer["truncated_reason"])
-        self.assertNotIn("time_till", answer["truncated_reason"])
+        self.assertIn("page with time_from (the clock of the last problem returned), "
+                      f"keeping time_till = {NOW} (give both ends, not period).", answer["truncated_reason"])
         # following it moves on, where time_till returned the same rows again
         last = int(answer["problems"][-1]["clock"])
         following = self.run_tool(self.EVENTS, limit=300, sortorder="ASC", max_chars=20000, time_from=last)

@@ -433,3 +433,74 @@ class TestActiveProblemsSayWhichAreSuppressed(unittest.TestCase):
         self.assertEqual({p["eventid"]: p["suppressed"] for p in answer["problems"]}, {"1": False, "2": True})
         self.assertEqual((answer["count"], answer["suppressed_count"]), (2, 1))
         self.assertEqual([m for m, _p in zabbix.asked], ["problem.get", "trigger.get"], "no call per problem")
+
+
+def _past_event(eventid, clock, r_eventid=0):
+    return {"eventid": str(eventid), "objectid": "500", "clock": str(clock), "name": "High CPU",
+            "severity": "4", "acknowledged": "0", "r_eventid": str(r_eventid),
+            "hosts": [{"hostid": "10", "name": "web01"}]}
+
+
+class TestProblemHistoryCountsAndPaging(unittest.TestCase):
+    """count / resolved / unresolved read like totals of the range and are
+    counted on the rows returned; the paging advice named time_till alone,
+    which with `period` moves the start of the range too; and a range of one
+    second was refused."""
+
+    NOW = 1_800_000_000
+
+    def run_tool(self, events, **kwargs):
+        from unittest import mock
+        from zabbix_mcp.api import extensions
+
+        def event_get(params):
+            if "eventids" in params:
+                return [{"eventid": i, "clock": str(self.NOW), "userid": "0"} for i in params["eventids"]]
+            found = [e for e in events if params["time_from"] <= int(e["clock"]) <= params["time_till"]]
+            found.sort(key=lambda e: (int(e["clock"]), int(e["eventid"])), reverse=params["sortorder"] == "DESC")
+            return found[:params["limit"]]
+
+        self.zabbix = _Scripted({"event.get": event_get})
+        with mock.patch.object(extensions.time, "time", return_value=self.NOW):
+            return json.loads(extensions.problem_history_get(self.zabbix, "main", **kwargs))
+
+    def test_a_truncated_answer_says_that_its_counts_are_of_the_rows_returned(self):
+        events = [_past_event(i, self.NOW - i, r_eventid=1000 + i if i % 2 else 0) for i in range(1, 41)]
+        answer = self.run_tool(events, limit=10)
+        self.assertEqual((answer["truncated"], answer["count"], answer["returned"]), (True, 10, 10))
+        self.assertIn("the 10 problems returned, not the whole range", answer["counts_note"])
+
+    def test_a_whole_answer_has_real_totals_and_no_note(self):
+        events = [_past_event(i, self.NOW - i, r_eventid=1000 + i if i % 2 else 0) for i in range(1, 6)]
+        answer = self.run_tool(events, limit=10)
+        self.assertEqual((answer["truncated"], answer["returned"], answer["resolved"], answer["unresolved"]),
+                         (False, 5, 3, 2))
+        self.assertNotIn("counts_note", answer)
+
+    def test_following_the_advice_with_period_and_time_till_stays_in_the_range(self):
+        # a range of one hour ending an hour ago, asked for as period + time_till;
+        # problems older than the range exist and must never be reached
+        end = self.NOW - 3600
+        inside = [_past_event(i, end - 10 * i) for i in range(1, 300)]
+        outside = [_past_event(1000 + i, end - 3600 - 10 * i) for i in range(1, 300)]
+        answer = self.run_tool(inside + outside, period="1h", time_till=end, limit=300, max_chars=20000)
+        self.assertTrue(answer["truncated"])
+        reason = answer["truncated_reason"]
+        self.assertIn(f"keeping time_from = {end - 3600}", reason)
+        self.assertIn("give both ends, not period", reason)
+        seen = {p["eventid"] for p in answer["problems"]}
+        for _page in range(50):
+            if not answer["truncated"]:
+                break
+            answer = self.run_tool(inside + outside, limit=300, max_chars=20000,
+                                   time_from=end - 3600, time_till=int(answer["problems"][-1]["clock"]))
+            seen |= {p["eventid"] for p in answer["problems"]}
+        self.assertFalse(answer["truncated"])
+        self.assertEqual(seen, {e["eventid"] for e in inside})
+
+    def test_a_range_of_one_second_is_answered(self):
+        events = [_past_event(1, self.NOW - 100), _past_event(2, self.NOW - 101)]
+        answer = self.run_tool(events, time_from=self.NOW - 100, time_till=self.NOW - 100)
+        self.assertNotIn("error", answer)
+        self.assertEqual([p["eventid"] for p in answer["problems"]], ["1"])
+        self.assertIn("must be before", self.run_tool(events, time_from=self.NOW, time_till=self.NOW - 5)["error"])

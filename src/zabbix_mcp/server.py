@@ -4239,7 +4239,7 @@ def _register_tools(
 
     async def _problem_history_get(
         *,
-        period: Annotated[Optional[str], _period_field("How far back from now (default: '24h'). Ignored when time_from is given.", schema_constraints)] = "24h",
+        period: Annotated[Optional[str], _period_field("How far back from time_till, which is now unless given (default: '24h'). Ignored when time_from is given", schema_constraints)] = "24h",
         time_from: Annotated[Optional[int | str], Field(description="Start of the range (Unix timestamp, ISO 8601 date-time such as 2026-04-01T08:00:00Z, or a relative time such as now-1h, now/d or now-7d/d; a value without a zone is read in the zone resolved for the call). Overrides period.")] = None,
         time_till: Annotated[Optional[int | str], Field(description="End of the range (Unix timestamp, ISO 8601 date-time or a relative time, as time_from). Default: now.")] = None,
         status: Annotated[Optional[str], _constrained_field(
@@ -4263,11 +4263,15 @@ def _register_tools(
         STARTED in the range, each with status "resolved" or "unresolved"; a
         resolved one carries resolved_time, duration and closed_manually.
 
-        Returns {"problems": [...], "count": N, "resolved": R, "unresolved": U,
-        "range": "...", "severities": [...], "severities_from": "...",
-        "truncated": bool}. truncated = the range holds more than was returned;
-        narrow the range or the filters. For what is wrong right now use
-        problem_active_get instead.
+        Returns {"problems": [...], "count": N, "returned": N, "resolved": R,
+        "unresolved": U, "range": "...", "severities": [...],
+        "severities_from": "...", "truncated": bool}. count, resolved and
+        unresolved are counted on the problems RETURNED: they are totals of the
+        range only while truncated is false. truncated = the range holds more
+        than was returned (counts_note says so): narrow the range or the
+        filters, or page with time_from and time_till, both given, moving one
+        end to the clock of the last problem returned. For what is wrong right
+        now use problem_active_get instead.
         """
         _raw_err = _check_raw_json_allowed(bool(raw_json))
         if _raw_err:

@@ -1221,8 +1221,9 @@ def problem_history_get(
         client_manager: ClientManager instance.
         server_name: Target Zabbix server name.
         **kwargs:
-            - ``period`` (str): how far back from now, e.g. "24h" (default),
-              "7d", "1m". Ignored when ``time_from`` is given.
+            - ``period`` (str): how far back from ``time_till`` (now when that
+              is not given), e.g. "24h" (default), "7d", "1m". Ignored when
+              ``time_from`` is given.
             - ``time_from`` / ``time_till`` (int): Unix timestamps of the range.
             - ``status`` (str): "all" (default), "resolved" or "unresolved".
             - ``severities`` (list[int]): as in problem_active_get.
@@ -1234,8 +1235,10 @@ def problem_history_get(
               ``truncated`` says so.
 
     Returns:
-        JSON ``{"problems": [...], "count": N, "time_from": ..., "time_till": ...,
-        "resolved": R, "unresolved": U, "truncated": bool}``. On error,
+        JSON ``{"problems": [...], "count": N, "returned": N, "time_from": ...,
+        "time_till": ..., "resolved": R, "unresolved": U, "truncated": bool}``.
+        ``count``, ``resolved`` and ``unresolved`` are counted on the rows
+        returned; a truncated answer says so in ``counts_note``. On error,
         ``{"error": "..."}``.
     """
     try:
@@ -1262,8 +1265,10 @@ def problem_history_get(
             return _error_json("time_from and time_till must be Unix timestamps (seconds).")
         if time_from > 100_000_000_000 or time_till > 100_000_000_000:
             return _error_json("time_from and time_till must be Unix timestamps in seconds, not milliseconds.")
-        if time_from >= time_till:
-            return _error_json("time_from must be before time_till.")
+        # the same second on both ends is a range of one second, which Zabbix
+        # answers like any other
+        if time_from > time_till:
+            return _error_json("time_from must be before time_till (or equal to it, for a single second).")
 
         severities, severities_from_ = _resolve_severities(
             client_manager, server_name, kwargs.get("severities"))
@@ -1384,6 +1389,7 @@ def problem_history_get(
         answer: dict[str, Any] = {
             "problems": rows,
             "count": len(rows),
+            "returned": len(rows),
             "resolved": resolved_count,
             "unresolved": len(rows) - resolved_count,
             "time_from": str(time_from),
@@ -1393,12 +1399,23 @@ def problem_history_get(
             "severities_from": severities_from_,
             "truncated": more,
         }
-        # the end of the range that moves from page to page
+        if more:
+            # count / resolved / unresolved are counted on the rows of this
+            # answer: without this a reader takes them for the range
+            answer["counts_note"] = (
+                f"count, resolved and unresolved describe the {len(rows)} problems returned, not the whole "
+                "range: the range holds more.")
+        # The end of the range that moves from page to page, and the one that
+        # has to stay where it is: a page asked for with 'period' and a new
+        # time_till alone would start 'period' before that time_till, outside
+        # the range this answer is about.
         page_with = "time_from" if sortorder == "ASC" else "time_till"
+        keep = f"time_till = {time_till}" if sortorder == "ASC" else f"time_from = {time_from}"
         if cut_by_size:
             answer["truncated_reason"] = (
                 f"{len(rows)} rows fit the server's response size limit; narrow the time range "
-                f"or the filters, or page with {page_with}.")
+                f"or the filters, or page with {page_with} (the clock of the last problem returned), "
+                f"keeping {keep} (give both ends, not period).")
         if examined_to is not None:
             # Rows left out by the limit or the size lie inside what was
             # examined: the next page starts at the last row then. Otherwise
@@ -1408,7 +1425,7 @@ def problem_history_get(
                 (answer["truncated_reason"] + " " if cut_by_size else "")
                 + f'status "{status}" was looked for only in the {"oldest" if sortorder == "ASC" else "newest"} '
                 f"{fetch} problems of the range, more may match beyond them: narrow the time range "
-                f"or the filters, or go on with {page_with} = {go_on}.")
+                f"or the filters, or go on with {keep} (give both ends, not period) and {page_with} = {go_on}.")
         return json.dumps(answer, ensure_ascii=False)
 
     except (ValueError, TypeError) as exc:
