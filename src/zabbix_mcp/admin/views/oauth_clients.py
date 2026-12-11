@@ -605,6 +605,33 @@ async def oauth_enable(request: Request) -> Response:
     )
 
 
+def _authenticated_without_oauth(config_path: str, doc) -> bool:
+    """Whether the next start finds a token to authenticate with, decided as
+    the server decides it there: by the tokens its token store loads from
+    [tokens.*] and by the resolved [server].auth_token. A [tokens.x] section
+    is not a token yet (no token_hash, or one the loader fails on and drops
+    every token), and auth_token = "${VAR}" is none while VAR is empty. A
+    revoked or expired token counts, as it does for the server."""
+    from zabbix_mcp.token_store import TokenStore
+    store = TokenStore()
+    try:
+        tokens_raw = doc.get("tokens", {})
+        if tokens_raw:
+            store.load_from_config({k: dict(v) for k, v in tokens_raw.items()})
+    except Exception as exc:
+        # the server logs it and goes on without a token
+        logger.warning("oauth_disable: [tokens.*] does not load: %s", exc)
+    if store.token_count > 0:
+        return True
+    try:
+        from zabbix_mcp.config import load_config
+        return bool(str(load_config(config_path).server.auth_token or "").strip())
+    except Exception as exc:
+        # a file the server does not start from holds no authentication
+        logger.warning("oauth_disable: config does not load: %s", exc)
+        return False
+
+
 async def oauth_disable(request: Request) -> Response:
     """POST /oauth-clients/disable -- the way back from ``oauth_enable``:
     ``[oauth].enabled = false``. Nothing else is touched: the public URL,
@@ -630,7 +657,7 @@ async def oauth_disable(request: Request) -> Response:
         # serves the MCP endpoint to anybody ([server].require_auth off) or
         # does not start at all (require_auth on). What the file holds is
         # what the next start reads.
-        if not doc.get("tokens") and not str((doc.get("server") or {}).get("auth_token") or "").strip():
+        if not _authenticated_without_oauth(admin_app.config_path, doc):
             return admin_app.flash_redirect(
                 "/oauth-clients",
                 "Not switched off: OAuth is the only authentication of this server (there is no MCP token). "
