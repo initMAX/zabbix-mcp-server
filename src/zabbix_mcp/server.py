@@ -1714,6 +1714,15 @@ def _build_zabbix_params(
         return params
 
     # For get methods: build params dict from individual arguments
+    # ``output`` sent inside extra_params (the refusal of a misspelt key there
+    # suggests it) is the tool's own output parameter: the default compact
+    # fields below used to win over it and the fields asked for were silently
+    # left out. Taken over unless the typed parameter is sent as well.
+    _extra_in = args.get("extra_params")
+    if (isinstance(_extra_in, dict) and _extra_in.get("output") is not None
+            and "output" not in args and any(p.name == "output" for p in method_def.params)):
+        args["output"] = _extra_in["output"]
+        args["extra_params"] = {k: v for k, v in _extra_in.items() if k != "output"}
     params: dict[str, Any] = {}
     count_requested = False   # output="count"
     as_filter: dict[str, Any] = {}   # typed parameters that travel as filter keys
