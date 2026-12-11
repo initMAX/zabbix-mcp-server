@@ -44,6 +44,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import (
     CallToolResult,
     Icon,
+    ImageContent,
     ResourceLink,
     TextContent,
     ToolAnnotations,
@@ -2658,6 +2659,33 @@ def _raise_if_extension_error(result: str, *, raw_json: bool = False, tz: tzinfo
     return _format_result(result, raw_json, tz=tz)
 
 
+def _graph_picture(rendered: str) -> tuple[dict[str, Any], str, str] | None:
+    """The answer of ``extensions.graph_render`` taken apart: what to say in
+    text, the MIME type and the base64 of the picture. None when *rendered*
+    is not a picture (an error object).
+
+    A base64 data URI inside the text of a tool result is text to a model:
+    it cannot look at it and pays for every character (a chart of 20 kB is
+    27 000 characters). As image content the client hands it over as a
+    picture (#121).
+    """
+    try:
+        answer = json.loads(rendered)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    image = answer.get("image") if isinstance(answer, dict) else None
+    if not isinstance(image, str) or not image.startswith("data:"):
+        return None
+    head, sep, encoded = image[len("data:"):].partition(";base64,")
+    if not sep or not head.startswith("image/") or not encoded:
+        return None
+    summary = {k: v for k, v in answer.items() if k != "image"}
+    summary["mime_type"] = head
+    summary["size_bytes"] = len(encoded) * 3 // 4 - encoded[-2:].count("=")
+    summary["image"] = "attached to this result as image content"
+    return summary, head, encoded
+
+
 def _truncate_result(result: Any, *, max_chars: int = _RESPONSE_MAX_CHARS) -> str:
     """Serialize *result* to JSON, truncating data before serialization so the
     output is always valid JSON.
@@ -3790,16 +3818,17 @@ def _register_tools(
         width: Annotated[Optional[int], Field(description="Image width in pixels, 100-4096 (default: 800)")] = 800,
         height: Annotated[Optional[int], Field(description="Image height in pixels, 50-2048 (default: 200)")] = 200,
         output: Annotated[Optional[str], _constrained_field(
-            "'image' (default): the PNG as a base64 data URI in the answer. 'url': the PNG is stored on "
+            "'image' (default): the PNG as image content of the answer (with raw_json=true as a base64 data URI in JSON). 'url': the PNG is stored on "
             "the MCP server and the answer is a link to it, to show the user or embed as an image; "
             "only when the server has chart links switched on. Omit to use the server's default.",
             {"type": "string", "enum": ["image", "url"]} if schema_constraints else None)] = None,
         server: Annotated[Optional[str], Field(description=server_desc)] = None,
         raw_json: Annotated[bool, Field(description=_RAW_JSON_PARAM_DESC)] = False,
-    ) -> str:
-        """Render a Zabbix graph as a PNG image. By default returns a base64-encoded
-        data URI that multimodal AI models can display and interpret directly; with
-        output='url' (when the server allows it) returns a link to the stored PNG
+    ) -> str | CallToolResult:
+        """Render a Zabbix graph as a PNG image. By default the picture comes back as
+        image content (a client that shows images passes it to the model as a picture),
+        next to a short text with the graph ID, the period and the size; with
+        output='url' (when the server allows it) the answer is a link to the stored PNG
         instead, which keeps the picture out of the conversation. Use graph_get to
         find graph IDs first."""
         _raw_err = _check_raw_json_allowed(bool(raw_json))
@@ -3867,12 +3896,22 @@ def _register_tools(
                            else "."))
                 return answer
 
-        return _raise_if_extension_error(await asyncio.to_thread(
+        rendered = await asyncio.to_thread(
             graph_render, client_manager, srv,
             graphid=graphid, period=period, width=width, height=height, store=_store,
             # a link that is only the configured default gives way to the picture
             store_fallback=not (output or "").strip(),
-        ), raw_json=bool(raw_json), tz=await asyncio.to_thread(resolve_zone, client_manager, srv))
+        )
+        tz = await asyncio.to_thread(resolve_zone, client_manager, srv)
+        picture = None if raw_json else _graph_picture(rendered)
+        if picture is None:
+            # an error, a link, or raw_json: the JSON as it is
+            return _raise_if_extension_error(rendered, raw_json=bool(raw_json), tz=tz)
+        summary, mime_type, encoded = picture
+        return CallToolResult(content=[
+            TextContent(type="text", text=_format_result(json.dumps(summary), False, tz=tz)),
+            ImageContent(type="image", data=encoded, mimeType=mime_type),
+        ])
 
     if _ext_allowed("graph_render"):
         _add_text_tool(

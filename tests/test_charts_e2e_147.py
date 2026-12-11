@@ -131,7 +131,9 @@ class TestAChartBehindALink(_LinksOn):
 
     def test_the_default_is_still_the_picture(self):
         answer = self.render()
-        self.assertTrue(answer["image"].startswith("data:image/png;base64,"))
+        # the picture itself travels as image content next to this text
+        self.assertEqual(answer["image"], "attached to this result as image content")
+        self.assertEqual(answer["mime_type"], "image/png")
         self.assertNotIn("url", answer)
 
     def test_a_link_serves_the_picture_without_a_token(self):
@@ -240,7 +242,8 @@ class TestLinksAreOffByDefault(_Case):
     def test_the_picture_works_and_a_link_is_refused(self):
         is_error, text = self.tool("graph_render", graphid="42")
         self.assertFalse(is_error, text)
-        self.assertIn("data:image/png;base64,", text)
+        self.assertIn("attached to this result as image content", text)
+        self.assertNotIn("base64", text)
         is_error, text = self.tool("graph_render", graphid="42", output="url")
         self.assertTrue(is_error)
         self.assertIn("[charts].links", text)
