@@ -94,6 +94,9 @@ _MACRO = r"(?:\{\$[A-Za-z0-9_.]+(?::[^{}]*)?\}|\{#[A-Za-z0-9_.]+\}|\{[A-Z][A-Z0-
 # A value made of macros only, optionally behind the scheme of an HTTP
 # Authorization header ("Bearer {$API.TOKEN}").
 _MACROS_ONLY = re.compile(rf"\s*(?:(?:bearer|basic|token)\s+)?(?:{_MACRO}\s*)+", re.IGNORECASE)
+# A placeholder the stock media types ship with ("<PLACE BOT TOKEN>"): it says
+# that nothing was filled in yet, which is worth seeing and is no secret.
+_PLACEHOLDER = re.compile(r"\s*<[^<>\n]{1,120}>\s*")
 _URL = re.compile(r"\s*https?://", re.IGNORECASE)
 # The name of a webhook parameter, HTTP header, query field or scenario
 # variable whose value is a credential. "Authorization" is one, "author" is not.
@@ -104,8 +107,9 @@ _ADDRESS_NAME = re.compile(r"webhook|endpoint", re.IGNORECASE)
 
 
 def _is_secret(value: Any) -> bool:
-    """A text that is neither empty nor made of macros only."""
-    return isinstance(value, str) and value.strip() != "" and not _MACROS_ONLY.fullmatch(value)
+    """A text that is neither empty, nor made of macros only, nor a placeholder."""
+    return (isinstance(value, str) and value.strip() != ""
+            and not _MACROS_ONLY.fullmatch(value) and not _PLACEHOLDER.fullmatch(value))
 
 
 def _is_url(value: Any) -> bool:

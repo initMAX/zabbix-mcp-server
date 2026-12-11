@@ -1,6 +1,6 @@
 {
   "name": "zabbix-mcp-server",
-  "version": "1.49",
+  "version": "1.50",
   "description": "Connects Gemini CLI to your self-hosted Zabbix MCP Server: the complete Zabbix API as MCP tools.",
   "settings": [
     {

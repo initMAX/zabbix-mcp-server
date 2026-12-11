@@ -1,10 +1,21 @@
 # Changelog
 
-## Unreleased
+## v1.50 - 2026-12-12
+
+One addition, off until switched on: credentials stored in Zabbix can be kept out of what the tools return. And the Docker image carries the date it was built, which Artifact Hub requires before it lists an image.
+
+### Upgrading
+
+- **Nothing to change in `config.toml`.** A config of v1.49 loads as it is and every answer is the same as before until `[server].mask_secrets` is set.
+- **With `mask_secrets = true`** an export that holds credentials is refused instead of returned (a masked export could not be imported), and a write that sends the mask back is refused before it reaches Zabbix. See [docs/SECRET-MASKING.md](docs/SECRET-MASKING.md).
 
 ### Added
 
 - **`[server].mask_secrets`: credentials stored in Zabbix stay out of tool answers.** Zabbix returns them to any API caller that may read the object, and through an MCP client they end up in the conversation: a chat webhook URL saved as a media address came back from `alert_get` that way. With `mask_secrets = true` the values of the credential fields are replaced by `********` in what every tool returns (the generated tools, `zabbix_raw_api_call`, the extension tools): media type `passwd` and webhook parameters whose name says they are a credential, script, item, LLD rule and web scenario passwords and credential headers, host `ipmi_password` and PSK, SNMP communities and SNMPv3 passphrases of interfaces and discovery checks, connector passwords and tokens, LDAP bind passwords, and `sendto` of a media or an alert when it is an http(s) address (an e-mail address or a phone number stays). An empty value stays empty and a value made of macros only (`{$SNMP_COMMUNITY}`) stays as it is. A write that sends the marker back in one of these fields is refused before it reaches Zabbix, naming the field (leave it out and Zabbix keeps the stored value), and a configuration export that holds such a value, an export of media types always, is refused instead of returned with markers, because a masked export cannot be imported. **The option is off by default and nothing changes until it is set**: every answer is what Zabbix returned. It is in the admin portal (Settings - TLS & Network Security - "Mask secrets in answers") and is applied without a restart. The list of fields is in [`docs/SECRET-MASKING.md`](docs/SECRET-MASKING.md). Reported and first built in the fork of @null-is1and.
+
+### Changed
+
+- **The Docker image says when it was built** (label `org.opencontainers.image.created`). Artifact Hub lists an image tag only with that label; the image of v1.49 was built once more with it, from the same source.
 
 ## v1.49 - 2026-12-11
 

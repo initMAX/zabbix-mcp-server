@@ -174,8 +174,8 @@ Fixes, security fixes included, are released as a new version; older versions ar
 
 | Version | Supported |
 |---|---|
-| 1.49 (latest) | Yes |
-| 1.30 - 1.48 | Upgrade to the latest version |
+| 1.50 (latest) | Yes |
+| 1.30 - 1.49 | Upgrade to the latest version |
 | < 1.30 | No |
 
 Releases that fixed a privately reported vulnerability (other releases carry smaller hardening too, see the Security sections of the changelog):

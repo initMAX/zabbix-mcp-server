@@ -678,6 +678,14 @@ class TestWhatStays(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(secret_mask.mask_answer("item.get", [{"password": value}]), [{"password": MASK}])
 
+    def test_a_placeholder_in_angle_brackets_stays(self):
+        for value in ("<PLACE BOT TOKEN>", "<PLACE PASSWORD HERE>", " <PUSHOVER TOKEN HERE> "):
+            with self.subTest(value=value):
+                self.assertEqual(secret_mask.mask_answer("item.get", [{"password": value}]), [{"password": value}])
+        for value in ("<a>b", "a<b>", "<>", "<two\nlines>"):
+            with self.subTest(value=value):
+                self.assertEqual(secret_mask.mask_answer("item.get", [{"password": value}]), [{"password": MASK}])
+
     def test_fields_that_are_not_on_the_list(self):
         host = {"hostid": "10084", "host": "token-server", "name": "Key management", "description": "password: x",
                 "proxyid": "3", "ipmi_username": "admin", "tls_issuer": "CN=ca", "status": "0"}

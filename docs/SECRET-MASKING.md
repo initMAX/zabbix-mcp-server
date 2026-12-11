@@ -66,6 +66,7 @@ Several of these Zabbix itself no longer returns (`tls_psk` from 5.4 on, the val
 
 - **An empty value.** `""` stays `""`: a marker there would claim that a secret exists.
 - **A value made of macros only.** `{$SNMP_COMMUNITY}`, `{$API.TOKEN}`, `{ALERT.SENDTO}`, `{#PASSWORD}` and `Bearer {$API.TOKEN}` say where the secret is kept and are not secrets themselves. This is what the stock templates and media types hold, so their answers look as before and they can be read, changed and written back.
+- **A placeholder in angle brackets.** `<PLACE BOT TOKEN>`, as the stock media types ship it, says that nothing was filled in yet.
 - **Anything that is not in the table**: IDs, names, host names, item keys, the URL of Zabbix (`zabbix_url`) and of other systems (`jira_url`), user names (`username`, `ipmi_username`, `http_user`, `securityname`, `bind_dn`), public keys and certificates, the script of a webhook, the message and subject of an alert, history and trend values.
 
 ## Writes
