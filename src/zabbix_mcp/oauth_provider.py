@@ -222,6 +222,9 @@ class ZmcpOAuthProvider:
         register_client_persister: Callable that writes a newly
             registered client back to disk (config.toml).  Receives the
             full client information.
+        registration_scope_ceiling: ``[oauth].default_scopes`` - the most a
+            client that registers itself may have. A list with ``*`` in
+            it, or none, is no ceiling.
     """
 
     def __init__(
@@ -237,6 +240,7 @@ class ZmcpOAuthProvider:
         refresh_token_ttl_seconds: int = _REFRESH_TOKEN_TTL_SECONDS,
         subject_check: Any = None,
         subject_fingerprint: Any = None,
+        registration_scope_ceiling: Any = None,
     ) -> None:
         self._public_url = public_url.rstrip("/")
         # (subject, role) -> whether that portal user still exists with that role. A
@@ -248,6 +252,8 @@ class ZmcpOAuthProvider:
         self._token_store = token_store
         self._login_path = login_path
         self._persist_client = register_client_persister
+        ceiling = [str(s) for s in (registration_scope_ceiling or [])]
+        self._registration_scope_ceiling = ceiling if ceiling and "*" not in ceiling else None
         self._auth_code_ttl = max(60, int(auth_code_ttl_seconds))
         self._access_token_ttl = max(60, int(access_token_ttl_seconds))
         self._refresh_token_ttl = max(self._access_token_ttl, int(refresh_token_ttl_seconds))
@@ -448,6 +454,20 @@ class ZmcpOAuthProvider:
             if problem:
                 logger.warning("OAuth client registration refused: redirect_uri %r %s", uri[:200], problem)
                 raise RegistrationError("invalid_redirect_uri", f"redirect_uri {uri[:200]!r} {problem}")
+        # [oauth].default_scopes is the most a client that registers itself
+        # may have, not only what a client that asked for nothing gets: a
+        # client that sent scope "*" was stored with it. More than the
+        # ceiling is cut down to it rather than refused, so a client that
+        # sends its own scope string still registers; the answer to the
+        # registration carries the scope it was given. Nothing of the
+        # ceiling asked for = the whole ceiling, as for no scope at all
+        # (an empty scope would read as "everything" at /authorize). Without
+        # regard to case, as the option is read everywhere else.
+        if self._registration_scope_ceiling is not None:
+            asked = (client_info.scope or "").split()
+            ceiling = {s.lower() for s in self._registration_scope_ceiling}
+            kept = [s for s in asked if s.lower() in ceiling]
+            client_info.scope = " ".join(kept or self._registration_scope_ceiling)
         # Mint client_id if the client did not pre-supply one (RFC 7591 §3.2.1).
         if not client_info.client_id:
             client_info.client_id = _new_secret(16)
@@ -503,6 +523,13 @@ class ZmcpOAuthProvider:
         params: AuthorizationParams,
     ) -> str:
         """Hand the user-agent off to our login form; framework redirects them."""
+        # No scope on /authorize means the scope the client is registered
+        # with (RFC 6749 3.3: a default), not everything: a client registered
+        # with "monitoring" was offered "*" on the consent page by leaving
+        # the parameter out. A client without a registered scope (written by
+        # hand) is offered everything, as before.
+        if not params.scopes and (client.scope or "").split():
+            params.scopes = client.scope.split()
         request_id = _new_secret(24)
         self.stash_pending(request_id, _PendingAuthorization(client, params, ttl_seconds=self._auth_code_ttl))
         return f"{self._public_url}{self._login_path}?request_id={request_id}"

@@ -6178,6 +6178,7 @@ def run_server(
                 subject_fingerprint=lambda subject: __import__(
                     "zabbix_mcp.admin.auth", fromlist=["current_password_fingerprint"]).current_password_fingerprint(
                     getattr(config, "_config_path", None), subject),
+                registration_scope_ceiling=list(config.oauth.default_scopes),
             )
             auth_kwargs["auth_server_provider"] = oauth_provider
             auth_kwargs["auth"] = AuthSettings(
