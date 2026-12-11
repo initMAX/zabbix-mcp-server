@@ -256,6 +256,8 @@ class ClientManager:
         self._config = config
         self._clients: dict[str, ZabbixAPI] = {}
         self._versions: dict[str, str] = {}
+        # when asking a server for its version last failed (monotonic seconds)
+        self._version_probe_failed: dict[str, float] = {}
         # Zone Zabbix itself reports for a server (issue #75), cached per
         # server: the API user's own zone, else the frontend default.
         # "" = Zabbix had nothing explicit (user "default", frontend
@@ -840,7 +842,8 @@ class ClientManager:
             params = dict(params or {})
             if not params.get("sessionid"):
                 params.setdefault("token", token)
-        if server not in self._versions:
+        failed_at = self._version_probe_failed.get(server)
+        if server not in self._versions and (failed_at is None or time.monotonic() - failed_at > 30):
             # Where the token goes depends on the release (the body before
             # 6.4, the header from then on) and an unknown release gets the
             # header. The version is known once a generic tool was called, but
@@ -852,8 +855,11 @@ class ClientManager:
                 version = self.call_with_session(server, "apiinfo.version", {}, "")
                 if isinstance(version, str) and version:
                     self._versions[server] = version
+                    self._version_probe_failed.pop(server, None)
             except Exception:  # noqa: BLE001 - the call below reports what is wrong
-                pass
+                # Not asked again for half a minute: with Zabbix down or slow,
+                # every call would otherwise wait for request_timeout twice.
+                self._version_probe_failed[server] = time.monotonic()
         try:
             return self.call_with_session(server, method, params, token)
         except (urllib.error.HTTPError, RedirectedError):

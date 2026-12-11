@@ -85,6 +85,7 @@ class TestARedirectIsItsOwnError(unittest.TestCase):
         self.assertTrue(issubclass(client_mod.RedirectedError, ConnectionError))
         manager = client_mod.ClientManager.__new__(client_mod.ClientManager)
         manager._versions = {"main": "7.0.0"}
+        manager._version_probe_failed = {}
         calls = []
 
         def call_with_session(server_name, method, params, token):
@@ -98,6 +99,34 @@ class TestARedirectIsItsOwnError(unittest.TestCase):
                 with self.assertRaises(client_mod.RedirectedError):
                     manager._call_as_caller("main", method, {}, "caller-token")
                 self.assertEqual(calls, [method], "sent once")
+
+
+
+class TestTheVersionProbeIsNotRepeatedWhileZabbixIsDown(unittest.TestCase):
+
+    def test_a_failed_probe_is_remembered_for_a_while(self):
+        from zabbix_mcp import client as client_mod
+        manager = client_mod.ClientManager.__new__(client_mod.ClientManager)
+        manager._versions = {}
+        manager._version_probe_failed = {}
+        calls = []
+
+        def call_with_session(server_name, method, params, token):
+            calls.append(method)
+            if method == "apiinfo.version":
+                raise ConnectionError("down")
+            return []
+
+        manager.call_with_session = call_with_session
+        manager._call_as_caller("main", "host.get", {}, "caller-token")
+        manager._call_as_caller("main", "host.get", {}, "caller-token")
+        self.assertEqual(calls, ["apiinfo.version", "host.get", "host.get"])
+        # after the pause it is asked again, and a success is kept
+        manager._version_probe_failed["main"] -= 31
+        manager.call_with_session = lambda s, m, p, t: "7.0.0" if m == "apiinfo.version" else []
+        manager._call_as_caller("main", "host.get", {}, "caller-token")
+        self.assertEqual(manager._versions, {"main": "7.0.0"})
+        self.assertNotIn("main", manager._version_probe_failed)
 
 
 if __name__ == "__main__":

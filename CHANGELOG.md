@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+Collected for the next release; nothing here is published yet.
+
+### Fixed
+
+- **Calls under the caller's own Zabbix token while Zabbix is down or slow** waited for `request_timeout` twice each: the question for the Zabbix version was repeated before every call. A failed question is not repeated for 30 seconds.
+- **Renaming a Zabbix server that is written with dotted keys or as an inline table** failed with an internal error when the `[zabbix.*]` tables were not next to each other in `config.toml`.
+
+### Changed
+
+- **The publish workflow sends a semantic version to the MCP Registry** (`X.Y` as `X.Y.0`). The registry sorts by semantic version and did not take `1.48` as newer than `1.47.1`; the entry of v1.48 had to be published once more as `1.48.0`.
+
 ## v1.48 - 2026-12-11
 
 One release for everything since v1.47.1. The container starts from environment variables alone, which is what one-click container platforms need, and the entry in the official MCP Registry carries the Docker image. The rest is the backlog of the project's daily review: 43 findings fixed, each code fix with a regression test, two of them of high weight (one unreadable entry under `[tokens]` switching off authentication, and a renamed Zabbix server becoming a different default). See Security and Fixed.

@@ -645,7 +645,9 @@ async def server_edit(request: Request) -> Response:
                 new_table = tomlkit.table()
                 for k, v in dict(old_table).items():
                     new_table.add(k, v)
-                zabbix.add(new_name, new_table)
+                # assignment, not add(): add() fails when the [zabbix.*]
+                # tables are not next to each other in the file
+                zabbix[new_name] = new_table
                 del zabbix[server_name]
 
             # Update tokens that explicitly reference the old name in
