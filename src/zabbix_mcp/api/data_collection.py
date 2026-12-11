@@ -1493,7 +1493,10 @@ _CONFIGURATION_METHODS: list[MethodDef] = [
                 "Import parameters. Required keys: 'format' ('yaml', 'xml', or 'json'), "
                 "'source' (the serialized configuration data as a string), and 'rules' "
                 "(object defining create/update behavior per entity type, e.g. "
-                "{\"hosts\": {\"createMissing\": true, \"updateExisting\": true}}).",
+                "{\"hosts\": {\"createMissing\": true, \"updateExisting\": true}}). "
+                "Instead of 'source': 'source_file', the path of a UTF-8 file on the MCP server "
+                "('format' then follows from .yaml / .yml / .xml / .json); only under the directories "
+                "the operator allowed ([server] allowed_import_dirs), otherwise refused.",
                 required=True,
             ),
         ],
@@ -1511,7 +1514,7 @@ _CONFIGURATION_METHODS: list[MethodDef] = [
             ParamDef(
                 "params", "dict",
                 "Comparison parameters. Same structure as configuration.import: 'format', "
-                "'source', and 'rules'.",
+                "'source' (or 'source_file'), and 'rules'.",
                 required=True,
             ),
         ],
