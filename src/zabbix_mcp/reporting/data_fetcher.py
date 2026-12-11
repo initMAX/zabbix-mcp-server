@@ -196,7 +196,9 @@ def fetch_availability_data(
 
 # Common item keys for capacity metrics
 _CPU_KEYS = ["system.cpu.util", "system.cpu.util[,idle]"]
-_MEMORY_KEYS = ["vm.memory.utilization", "vm.memory.size[pused]"]
+# "Memory utilization" of the stock Linux / Windows agent templates is keyed
+# vm.memory.util (seen on 7.4); vm.memory.utilization is the older spelling.
+_MEMORY_KEYS = ["vm.memory.utilization", "vm.memory.util", "vm.memory.size[pused]"]
 # Linux/Windows by Zabbix agent templates (6.0+) collect filesystem usage
 # as dependent items of vfs.fs.get, keyed vfs.fs.dependent.size[...]; the
 # plain vfs.fs.size[...] key is what older templates and hand-made items
@@ -248,6 +250,65 @@ def _get_trend_stats(
     }
 
 
+def _exact_item(
+    client_manager: ClientManager,
+    server_name: str,
+    hostid: str,
+    keys: list[str],
+) -> list[dict[str, Any]]:
+    """The host's item keyed exactly like one of *keys* (the first of them that
+    exists), as a list of one item, or an empty list."""
+    found = client_manager.call(
+        server_name,
+        "item.get",
+        {
+            "hostids": [hostid],
+            "filter": {"key_": keys},
+            "output": ["itemid", "key_", "name"],
+        },
+    )
+    by_key = {item.get("key_"): item for item in found or []}
+    for key in keys:
+        if key in by_key:
+            return [by_key[key]]
+    return []
+
+
+def _key_params(key: str) -> list[str]:
+    """The parameters of an item key, unquoted: ``net.if.in["eth0",errors]``
+    gives ``["eth0", "errors"]``. A key without brackets gives an empty list."""
+    start = key.find("[")
+    if start < 0 or not key.endswith("]"):
+        return []
+    body = key[start + 1 : -1]
+    params: list[str] = []
+    pos = 0
+    while pos <= len(body):
+        while pos < len(body) and body[pos] == " ":
+            pos += 1
+        if pos < len(body) and body[pos] == '"':
+            pos += 1
+            value = ""
+            while pos < len(body) and body[pos] != '"':
+                if body[pos] == "\\" and pos + 1 < len(body) and body[pos + 1] == '"':
+                    pos += 1
+                value += body[pos]
+                pos += 1
+            params.append(value)
+            pos = body.find(",", pos)
+            if pos < 0:
+                break
+            pos += 1
+        else:
+            end = body.find(",", pos)
+            if end < 0:
+                params.append(body[pos:].strip())
+                break
+            params.append(body[pos:end].strip())
+            pos = end + 1
+    return params
+
+
 def fetch_capacity_host_data(
     client_manager: ClientManager,
     server_name: str,
@@ -277,18 +338,23 @@ def fetch_capacity_host_data(
             hostid = host["hostid"]
             host_name = host.get("name") or host.get("host", "")
 
-            # Find matching items for this host
-            items = client_manager.call(
-                server_name,
-                "item.get",
-                {
-                    "hostids": [hostid],
-                    "search": {"key_": keys[0]},
-                    "searchByAny": True,
-                    "output": ["itemid", "key_", "name"],
-                    "limit": 1,
-                },
-            )
+            # Find matching items for this host: an item keyed exactly like one
+            # of *keys* first. "search" is a substring match, and with limit 1
+            # the first row for system.cpu.util may as well be
+            # system.cpu.util[,guest] or [,iowait].
+            items = _exact_item(client_manager, server_name, hostid, keys)
+            if not items:
+                items = client_manager.call(
+                    server_name,
+                    "item.get",
+                    {
+                        "hostids": [hostid],
+                        "search": {"key_": keys[0]},
+                        "searchByAny": True,
+                        "output": ["itemid", "key_", "name"],
+                        "limit": 1,
+                    },
+                )
             # Try alternative keys if primary not found
             if not items and len(keys) > 1:
                 for alt_key in keys[1:]:
@@ -376,20 +442,29 @@ def fetch_capacity_network_data(
 
         # CPU usage for this host
         cpu_stats: dict[str, float] | None = None
-        cpu_items = client_manager.call(
-            server_name,
-            "item.get",
-            {
-                "hostids": [hostid],
-                "search": {"key_": "system.cpu.util"},
-                "output": ["itemid", "key_"],
-                "limit": 1,
-            },
-        )
+        cpu_items = _exact_item(client_manager, server_name, hostid, _CPU_KEYS)
+        if not cpu_items:
+            cpu_items = client_manager.call(
+                server_name,
+                "item.get",
+                {
+                    "hostids": [hostid],
+                    "search": {"key_": "system.cpu.util"},
+                    "output": ["itemid", "key_"],
+                    "limit": 1,
+                },
+            )
         if cpu_items:
             cpu_stats = _get_trend_stats(
                 client_manager, server_name, cpu_items[0]["itemid"], period_from, period_to
             )
+            # For cpu idle key, invert the value (as the host report does)
+            if cpu_stats and cpu_items[0].get("key_", "").endswith(",idle]"):
+                cpu_stats = {
+                    "avg": 100.0 - cpu_stats["avg"],
+                    "min": 100.0 - cpu_stats["max"],
+                    "max": 100.0 - cpu_stats["min"],
+                }
             if cpu_stats:
                 cpu_rows.append(
                     {
@@ -416,12 +491,11 @@ def fetch_capacity_network_data(
         for item in net_items:
             key = item.get("key_", "")
             # Parse interface name from keys like net.if.in[eth0], net.if.out[eth0]
-            if "[" in key and "]" in key:
-                iface_name = key[key.index("[") + 1 : key.index("]")]
-                if "," in iface_name:
-                    iface_name = iface_name.split(",")[0]
-                # net.if.in["eth0"]: the quotes are key syntax, not the name
-                iface_name = iface_name.strip().strip('"').strip("'")
+            key_params = _key_params(key)
+            if key_params:
+                # net.if.in["eth0"]: the quotes are key syntax, not the name,
+                # and a comma inside them ("Intel, #2") does not end it
+                iface_name = key_params[0].strip("'")
                 if iface_name not in iface_map:
                     iface_map[iface_name] = {}
                 units = str(item.get("units", "") or "")
@@ -430,12 +504,12 @@ def fetch_capacity_network_data(
                     iface_map[iface_name]["bytes"] = "1"
                 # the traffic item itself: net.if.in[eth0] or net.if.in[eth0,bytes],
                 # not net.if.in[eth0,errors] / [eth0,dropped] / [eth0,packets]
-                mode = key[key.index("[") + 1 : key.index("]")].split(",")[1:2]
-                if mode and mode[0].strip().strip('"').lower() not in ("", "bytes"):
+                if len(key_params) > 1 and key_params[1].lower() not in ("", "bytes"):
                     continue
-                if key.startswith("net.if.in["):
+                # net.if.get.in / .out: Linux by Zabbix agent of Zabbix 8.0
+                if key.startswith(("net.if.in[", "net.if.get.in[")):
                     iface_map[iface_name]["in"] = item["itemid"]
-                elif key.startswith("net.if.out["):
+                elif key.startswith(("net.if.out[", "net.if.get.out[")):
                     iface_map[iface_name]["out"] = item["itemid"]
 
         interfaces: list[dict[str, Any]] = []

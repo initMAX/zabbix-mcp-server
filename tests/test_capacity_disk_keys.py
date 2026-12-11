@@ -38,6 +38,8 @@ class _FakeZabbix:
         if method == "host.get":
             return [{"hostid": "10", "host": "web01", "name": "web01"}]
         if method == "item.get":
+            if "filter" in params:  # exact keys, a list of them
+                return [i for i in self.items if i["key_"] in params["filter"]["key_"]]
             needle = params["search"]["key_"].lower()
             self.searched.append(params["search"]["key_"])
             hits = [i for i in self.items if needle in i["key_"].lower()]
