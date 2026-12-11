@@ -7,6 +7,7 @@
 #      ghcr.io/initmax/zabbix-mcp-server (<version> and latest),
 #   2. publishes server.json to the official MCP Registry
 #      (https://registry.modelcontextprotocol.io), which other catalogs read.
+#   3. optionally publishes the package to PyPI (job pypi, off by default).
 # No secret is needed: the image is pushed with the workflow's own token and
 # the registry trusts the workflow's OIDC identity for io.github.initMAX/*.
 #
@@ -75,6 +76,36 @@ jobs:
           tags: |
             ${{ env.IMAGE }}:${{ steps.version.outputs.version }}
             ${{ env.IMAGE }}:latest
+
+  pypi:
+    # Off until the maintainer has set up PyPI trusted publishing for this
+    # repository and workflow (pypi.org: Publishing > add a pending publisher:
+    # owner initMAX, repository zabbix-mcp-server, workflow publish.yml,
+    # environment pypi) and switched it on with the repository variable
+    # PYPI_PUBLISH = true. No token is stored: PyPI trusts the workflow's OIDC identity.
+    name: Package to PyPI
+    if: vars.PYPI_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Build the sdist and the wheel
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet build
+          python -m build
+          ls -l dist
+      - name: Publish
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   registry:
     name: Entry in the MCP Registry

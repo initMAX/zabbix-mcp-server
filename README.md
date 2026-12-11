@@ -1,3 +1,4 @@
+<!-- mcp-name: io.github.initMAX/zabbix-mcp-server -->
 <div align="center">
     <a href="https://github.com/initMAX/zabbix-mcp-server"><img src="./.readme/zabbix-mcp-server-preview.png" alt="Zabbix MCP Server" width="700"></a>
 </div>
