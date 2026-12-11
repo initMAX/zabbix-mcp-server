@@ -649,12 +649,29 @@ class TestInfrastructureSummaryCountsWhatRuns(unittest.TestCase):
         def answer(params):
             if not params.get("countOutput"):
                 return []
-            if params.get("monitored"):
+            if params.get("monitored") or (params.get("filter") or {}).get("status") == 0:
                 return table["monitored"]
             if params.get("templated") is False:
                 return table["hosts"]
             return table["all"]
         return answer
+
+    def test_the_trigger_count_asks_for_nothing_that_joins(self):
+        """trigger.get with "monitored" or "active" took over a minute on a freshly
+        created Zabbix 7.0 database: the trigger count must not send either."""
+        from zabbix_mcp.api import extensions
+        sent = []
+
+        def triggers(params):
+            sent.append(dict(params))
+            return "5" if params.get("countOutput") else []
+        zabbix = _Scripted({"item.get": "1", "trigger.get": triggers, "template.get": "1",
+                            "host.get": lambda params: "1" if params.get("countOutput") else []})
+        extensions.infrastructure_summary_get(zabbix, "main")
+        self.assertTrue(sent)
+        for params in sent:
+            self.assertNotIn("monitored", params)
+            self.assertNotIn("active", params)
 
     def test_the_three_counts(self):
         from zabbix_mcp.api import extensions
@@ -667,7 +684,7 @@ class TestInfrastructureSummaryCountsWhatRuns(unittest.TestCase):
         answer = json.loads(extensions.infrastructure_summary_get(zabbix, "main"))
         self.assertEqual((answer["monitored_item_count"], answer["host_item_count"], answer["item_count"]),
                          (180, 196, 9085))
-        self.assertEqual((answer["monitored_trigger_count"], answer["host_trigger_count"], answer["trigger_count"]),
+        self.assertEqual((answer["enabled_trigger_count"], answer["host_trigger_count"], answer["trigger_count"]),
                          (70, 81, 4012))
         self.assertEqual(answer["template_count"], 310)
         self.assertIn("templates included", answer["counts_note"])

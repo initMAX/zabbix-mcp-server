@@ -1739,10 +1739,10 @@ def infrastructure_summary_get(
     active-problem severity breakdown plus the top-N hosts by active
     problem count, across the entire Zabbix server.
 
-    Items and triggers are counted three ways: ``monitored_item_count`` /
-    ``monitored_trigger_count`` (enabled, on enabled hosts),
-    ``host_item_count`` / ``host_trigger_count`` (on hosts, disabled ones
-    included) and ``item_count`` / ``trigger_count`` (everything, the
+    Items and triggers are counted three ways: ``monitored_item_count``
+    (enabled items on enabled hosts) and ``enabled_trigger_count`` (enabled
+    triggers of hosts), ``host_item_count`` / ``host_trigger_count`` (on
+    hosts, disabled ones included) and ``item_count`` / ``trigger_count`` (everything, the
     items and triggers of templates included - the only figures before).
 
     Designed for "show me the overall status" prompts that would
@@ -1771,8 +1771,13 @@ def infrastructure_summary_get(
         # item.get / trigger.get count the items and triggers of TEMPLATES
         # too unless told otherwise (9085 against 196 on hosts in a test
         # lab): what runs is counted apart, the old totals keep their keys.
-        monitored_item_count = _count("item.get", {"monitored": True})
-        monitored_trigger_count = _count("trigger.get", {"monitored": True})
+        # The trigger count does not use "monitored" (nor "active"): on a
+        # freshly created Zabbix 7.0 database trigger.get with either one took
+        # over a minute (no statistics yet for the join to hosts and items),
+        # with 3300 triggers. Enabled triggers of hosts are counted instead,
+        # which needs no join; a trigger of a disabled host is in the figure.
+        monitored_item_count = _count("item.get", {"monitored": True, "templated": False})
+        enabled_trigger_count = _count("trigger.get", {"templated": False, "filter": {"status": 0}})
         host_item_count = _count("item.get", {"templated": False})
         host_trigger_count = _count("trigger.get", {"templated": False})
         item_count = _count("item.get")
@@ -1821,14 +1826,15 @@ def infrastructure_summary_get(
             "host_count": host_count,
             "enabled_host_count": host_enabled,
             "monitored_item_count": monitored_item_count,
-            "monitored_trigger_count": monitored_trigger_count,
+            "enabled_trigger_count": enabled_trigger_count,
             "host_item_count": host_item_count,
             "host_trigger_count": host_trigger_count,
             "item_count": item_count,
             "trigger_count": trigger_count,
             "template_count": template_count,
             "counts_note": (
-                "monitored_* = enabled items / triggers on enabled hosts (what Zabbix is working on); "
+                "monitored_item_count = enabled items on enabled hosts (what Zabbix collects); "
+                "enabled_trigger_count = enabled triggers of hosts (those of a disabled host included); "
                 "host_* = all items / triggers that belong to hosts, disabled ones included; "
                 "item_count / trigger_count = everything Zabbix stores, the items and triggers of templates included."),
             "active_problem_count_by_severity": sev_count,
