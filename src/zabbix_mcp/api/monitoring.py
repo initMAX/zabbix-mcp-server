@@ -363,9 +363,11 @@ _TREND_GET = MethodDef(
         "or more to reduce data volume. Filter by 'itemids' and use 'time_from' "
         "/ 'time_till' to bound the time range. The item IDs have to be looked up "
         "first with item_get (output itemid, name, key_, value_type, units); only "
-        "numeric items (value_type 0 or 3) have trends. trend.get cannot sort: "
-        "the hours come oldest first, so a 'limit' keeps the start of the period; "
-        "bound the period with 'time_from' / 'time_till' instead."
+        "numeric items (value_type 0 or 3) have trends. trend.get cannot sort, "
+        "and the order of the hours is the database's own: newest first on some "
+        "installations, oldest first on others. Do not rely on it and do not cut "
+        "with 'limit' (it may keep either end of the period): bound the period "
+        "with 'time_from' / 'time_till' and order the rows by 'clock'."
     ),
     read_only=True,
     params=COMMON_GET_PARAMS + [

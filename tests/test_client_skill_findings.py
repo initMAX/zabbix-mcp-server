@@ -726,3 +726,22 @@ class TestMapGetNamesTheParameterZabbixHas(unittest.TestCase):
         selects = contract_for("map.get").selects
         self.assertIn("selectSelements", selects)
         self.assertNotIn("selectElements", selects)
+
+
+class TestTrendGetDoesNotPromiseAnOrder(unittest.TestCase):
+    """The description said the hours come oldest first; a live server
+    answered newest first. trend.get has no sort, so no order is promised."""
+
+    def test_the_description_and_the_request_agree(self):
+        from zabbix_mcp.api import ALL_METHODS
+        from zabbix_mcp.server import _build_zabbix_params
+        description = _registered()["trend_get"].description
+        self.assertIn("cannot sort", description)
+        self.assertNotIn("come oldest first", description)
+        self.assertIn("newest first on some installations, oldest first on others", description)
+        # the server adds no sort of its own to trend.get, with a limit or without
+        trend_get = next(m for m in ALL_METHODS if m.api_method == "trend.get")
+        for arguments in ({"itemids": ["7"]}, {"itemids": ["7"], "limit": 5}):
+            params = _build_zabbix_params(trend_get, dict(arguments), "7.0.5")
+            self.assertNotIn("sortfield", params)
+            self.assertNotIn("sortorder", params)

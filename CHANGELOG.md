@@ -22,6 +22,7 @@ Collected for the next release; nothing here is published yet.
 - **`infrastructure_summary_get` counted the items and triggers of templates** in `item_count` and `trigger_count` (9085 items where 196 are on hosts) and had no other figure. New keys: `monitored_item_count` / `monitored_trigger_count` (enabled, on enabled hosts) and `host_item_count` / `host_trigger_count` (on hosts, disabled ones included). `item_count` and `trigger_count` keep their meaning (everything, templates included), and `counts_note` in the answer says which is which. Four more count queries per call.
 - **The `filter` parameter of every get tool says what an empty string does**: `filter: {"vendor_name": ""}` does not match empty fields, Zabbix ignores it and returns everything; use `search` with `excludeSearch`, or a count. Nothing changes in what is sent.
 - **`map_get` named a parameter Zabbix does not have**: its description said `selectElements`; the parameter is `selectSelements` (in `extra_params`), and the description says so now.
+- **`trend_get` said the hours come oldest first**; a live server returned them newest first. `trend.get` has no sort and the order is the one of the database, so the description (and the README) no longer promise one: bound the period with `time_from` / `time_till` and order the rows by `clock`. Nothing changes in what is sent.
 
 ### Changed
 
