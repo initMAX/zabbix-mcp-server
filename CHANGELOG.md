@@ -2,12 +2,11 @@
 
 ## v1.47.1 - 2026-12-11
 
-A small follow-up of v1.47: one more client in the wizard, and three findings of the code scanning (CodeQL) that was switched on for the repository with that release. Nothing to change on upgrade.
+A follow-up of v1.47: a prebuilt Docker image and an entry in the official MCP Registry, Kilo in the client wizard, and the findings of the code scanning and code quality checks that were switched on for the repository with that release (two of them kept secrets out of the log, one fixed `configuration_import`). Nothing to change on upgrade.
 
 ### Added
 
 - **Kilo in the client wizard** (20 clients now): the `kilo.jsonc` entry of the current Kilo (VS Code extension and CLI), with a token or with OAuth sign-in.
-
 - **A prebuilt Docker image**: `ghcr.io/initmax/zabbix-mcp-server:<version>` and `:latest`, amd64 and arm64, built and pushed by a workflow when a release is published. Building from the repository works as before.
 - **An entry in the official MCP Registry** (`io.github.initMAX/zabbix-mcp-server`, `server.json` in the repository), published by the same workflow. It describes the image as a stdio server with your `config.toml` mounted read-only, and points at the installation guide for everything else.
 
