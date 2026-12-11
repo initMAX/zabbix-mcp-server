@@ -48,6 +48,7 @@ LIST_KEYS = {"cors_origins", "allowed_hosts", "allowed_origins", "additional_hos
 
 # Boolean fields — checkbox present = True, absent = False
 BOOL_KEYS = {"compact_output", "enabled", "update_check_enabled", "use_starttls", "usage_stats", "allow_user_token",
+             "mask_secrets",
              "use_ssl", "download_urls", "links", "dynamic_registration_enabled", "register_write_tools", "strip_write_params",
              "validate_get_params", "schema_constraints", "reject_unknown_arguments", "verify_tls", "require_auth"}
 
@@ -63,6 +64,7 @@ SECTION_CONFIG = {
     "tls_access": {
         "toml_section": "server",
         "allowed_keys": {"tls_cert_file", "tls_key_file", "cors_origins", "allowed_hosts", "allowed_origins", "additional_hosts", "allowed_import_dirs", "rate_limit", "require_auth", "allow_user_token",
+                         "mask_secrets",
                          "trusted_proxies"},
         "min_role": "admin",
     },

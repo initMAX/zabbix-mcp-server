@@ -563,6 +563,16 @@ class ClientManager:
             raise ValueError("No Zabbix servers configured")
         return default
 
+    def _masks_secrets(self) -> bool:
+        """Whether the answer of the call that is about to be made has its
+        credentials masked: ``[server].mask_secrets`` is on (off by default,
+        read at each call so a reload applies) and the call is not one the
+        server makes for its own work (zabbix_mcp/secret_mask.py)."""
+        if not getattr(getattr(self._config, "server", None), "mask_secrets", False):
+            return False
+        from zabbix_mcp import secret_mask
+        return not secret_mask.is_internal()
+
     def call_with_session(self, server: str, method: str, params: Any, sessionid: str) -> Any:
         """Execute a Zabbix API call authenticated with an arbitrary session id.
 
@@ -582,6 +592,11 @@ class ClientManager:
         argument from the caller (typically the value returned by a
         prior ``user.login`` call).
         """
+        if self._masks_secrets():
+            # [server].mask_secrets, as in call()
+            from zabbix_mcp import secret_mask
+            return secret_mask.guarded(
+                method, params, lambda: self.call_with_session(server, method, params, sessionid))
         import json as _json
         import urllib.request as _urllib_request
         srv = self.get_server_config(server)
@@ -702,7 +717,20 @@ class ClientManager:
           Without this retry the cached broken client kept poisoning
           every subsequent call until process restart - reported as
           "validation flaky / sometimes OK sometimes fails".
+
+        Every tool gets its data here (the generated tools,
+        zabbix_raw_api_call, the extension tools, the resources), so this
+        is the one place ``[server].mask_secrets`` is applied. With the
+        option off, which is the default, the answer of Zabbix is handed
+        on as it is: the same object, nothing copied, nothing looked at.
         """
+        if self._masks_secrets():
+            # The credentials in the answer are masked and a write that
+            # carries the marker is refused (zabbix_mcp/secret_mask.py).
+            # guarded() makes the call itself by calling this method again,
+            # marked as its own, so the second time it runs the lines below.
+            from zabbix_mcp import secret_mask
+            return secret_mask.guarded(method, params, lambda: self.call(server, method, params))
         import ssl
         if str(method).lower() == "user.logout":
             # This path signs every call with the server's own credentials, so

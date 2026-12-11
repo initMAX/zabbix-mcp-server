@@ -455,6 +455,13 @@ class ServerConfig:
     # refuses its tool calls rather than quietly serving everybody under
     # the shared token it was told not to use for them.
     allow_user_token: bool = False
+    # Credentials stored in Zabbix (media type passwords, webhook tokens, a
+    # chat webhook URL saved as a media address, SNMP communities, PSKs ...)
+    # are replaced by a fixed marker in what the tools return, a write that
+    # sends the marker back is refused, and so is a configuration export
+    # that holds such a value (zabbix_mcp/secret_mask.py, docs/SECRET-MASKING.md).
+    # Off by default: every answer is what Zabbix returned.
+    mask_secrets: bool = False
     # Which tool calls get a row in the portal's audit log (since v1.46):
     # "writes" (default) every call of a tool that changes something,
     # "all" reads as well (one row per call: the file grows fast on a busy
@@ -1374,6 +1381,7 @@ def load_config(path: str | Path) -> AppConfig:
         health_check_timeout=health_timeout_raw,
         usage_stats=usage_stats_raw,
         allow_user_token=_bool_setting(server_raw, "allow_user_token", False, "[server]"),
+        mask_secrets=_bool_setting(server_raw, "mask_secrets", False, "[server]"),
         audit_tool_calls=_audit_tool_calls_setting(server_raw.get("audit_tool_calls", "writes")),
         problem_min_severity=_min_severity_setting(
             server_raw.get("problem_min_severity", ""), "[server].problem_min_severity", allow_off=False),

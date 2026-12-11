@@ -245,6 +245,19 @@ compact_output = true
 # server second. Applied without a restart.
 # allow_user_token = false
 
+# Keep the credentials stored in Zabbix out of what the tools return. Zabbix
+# hands them to any API caller that may read the object: the password of a
+# media type, the token in a webhook's parameters, a chat webhook URL saved
+# as a media address, the SNMP community of an interface, a PSK. Through an
+# MCP client they end up in the conversation. false (default): every answer
+# is what Zabbix returned. true: these values are replaced by "********", a
+# write that sends the marker back is refused (leave the field out, Zabbix
+# keeps the stored value), and a configuration export that holds such a
+# value is refused, as a masked export cannot be imported. Empty values and
+# values made of macros only ({$SNMP_COMMUNITY}) are never replaced. The list
+# of fields is in docs/SECRET-MASKING.md. Applied without a restart.
+# mask_secrets = false
+
 # How long (seconds) an MCP client may treat a tools/list response as
 # fresh. Sent as the 2026-07-28 `ttlMs` cache hint; the accompanying
 # `cacheScope` is always "private" because the catalog is filtered per

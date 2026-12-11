@@ -4609,11 +4609,16 @@ def _register_tools(
                     fetcher = getattr(data_fetcher, f"fetch_{report_type}_data")
                     _counted = rate_limit_counted.set(True)
                     try:
-                        context = await asyncio.to_thread(
-                            fetcher, client_manager, srv,
-                            {"hostgroupid": hostgroupid, "period": period, "period_from": _period_from, "period_to": _period_to, "company": company or report_engine.company_name},
-                            tz=tz,
-                        )
+                        # the report is built by the server from what it reads:
+                        # these calls are its own and are not masked
+                        # ([server].mask_secrets is for what a tool returns)
+                        from zabbix_mcp.secret_mask import internal_calls
+                        with internal_calls():
+                            context = await asyncio.to_thread(
+                                fetcher, client_manager, srv,
+                                {"hostgroupid": hostgroupid, "period": period, "period_from": _period_from, "period_to": _period_to, "company": company or report_engine.company_name},
+                                tz=tz,
+                            )
                     finally:
                         # whatever happens in the fetch, the next call of this
                         # caller is counted again

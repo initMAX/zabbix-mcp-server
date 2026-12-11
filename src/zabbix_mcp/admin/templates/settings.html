@@ -348,6 +348,19 @@
                 <div class="form-hint">Off by default. Switching it on changes nothing by itself: it only makes the choice available for each server under <a href="/servers">Zabbix Servers</a> - Edit - Caller's Zabbix token (Off / Allowed / Required). Switching it off stops it everywhere at once: a server left on Allowed behaves as Off, a server left on Required refuses its tool calls.</div>
             </div>
         </div>
+        <div class="settings-row" id="mask-secrets">
+            <div class="settings-label"><span id="set-tls-access-mask-secrets-label">Mask secrets in answers</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Zabbix returns the credentials it stores to any API caller that may read the object: the password of a media type, the token in a webhook's parameters, a chat webhook URL saved as a media address, SNMP communities, PSKs. Through an MCP client they end up in the conversation. ON: these values are replaced by ******** in what the tools return, a write that sends the marker back is refused, and a configuration export that holds such a value is refused. OFF (default): every answer is what Zabbix returned. Empty values and values made of macros only ({$PASSWORD}) are never replaced. The list of fields is in docs/SECRET-MASKING.md.">&#x1F6C8;</span>{{ restart_mark('tls_access', ['mask_secrets']) }}</div>
+            <div>
+                <label class="toggle-label">
+                    <span class="toggle">
+                        <input id="set-tls-access-mask-secrets" aria-labelledby="set-tls-access-mask-secrets-label set-tls-access-mask-secrets-text" type="checkbox" name="mask_secrets" value="true" {% if settings.mask_secrets %}checked{% endif %}>
+                        <span class="toggle-slider"></span>
+                    </span>
+                    <span id="set-tls-access-mask-secrets-text">Replace credentials stored in Zabbix by ******** in tool answers</span>
+                </label>
+                <div class="form-hint">Off by default: nothing changes until it is switched on. While it is on, media types cannot be exported through the server, and an update has to leave a masked field out (Zabbix keeps the stored value) or send the real value.</div>
+            </div>
+        </div>
         <div class="settings-row">
             <div class="settings-label"><label for="set-tls-access-rate-limit">Rate Limit</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Per-token request budget per minute. 300 covers a typical AI client's monitoring queries; lower it to throttle a runaway agent. 0 = unlimited (not recommended on shared hardware).">&#x1F6C8;</span>{{ restart_mark('tls_access', ['rate_limit']) }}</div>
             <div>

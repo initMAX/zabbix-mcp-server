@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`[server].mask_secrets`: credentials stored in Zabbix stay out of tool answers.** Zabbix returns them to any API caller that may read the object, and through an MCP client they end up in the conversation: a chat webhook URL saved as a media address came back from `alert_get` that way. With `mask_secrets = true` the values of the credential fields are replaced by `********` in what every tool returns (the generated tools, `zabbix_raw_api_call`, the extension tools): media type `passwd` and webhook parameters whose name says they are a credential, script, item, LLD rule and web scenario passwords and credential headers, host `ipmi_password` and PSK, SNMP communities and SNMPv3 passphrases of interfaces and discovery checks, connector passwords and tokens, LDAP bind passwords, and `sendto` of a media or an alert when it is an http(s) address (an e-mail address or a phone number stays). An empty value stays empty and a value made of macros only (`{$SNMP_COMMUNITY}`) stays as it is. A write that sends the marker back in one of these fields is refused before it reaches Zabbix, naming the field (leave it out and Zabbix keeps the stored value), and a configuration export that holds such a value, an export of media types always, is refused instead of returned with markers, because a masked export cannot be imported. **The option is off by default and nothing changes until it is set**: every answer is what Zabbix returned. It is in the admin portal (Settings - TLS & Network Security - "Mask secrets in answers") and is applied without a restart. The list of fields is in [`docs/SECRET-MASKING.md`](docs/SECRET-MASKING.md). Reported and first built in the fork of @null-is1and.
+
 ## v1.49 - 2026-12-11
 
 What a call-by-call check of the [Zabbix AI Skills](https://github.com/initMAX/zabbix-ai-skills) against live Zabbix 6.0, 7.0 and 8.0 found in the server: about a thousand tool calls, each answer compared with what the tool's description promises. Nineteen places where the server answered something else, said nothing, or accepted a call that could not work. The package is on PyPI from this release line on.

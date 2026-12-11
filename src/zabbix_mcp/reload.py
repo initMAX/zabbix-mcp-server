@@ -104,6 +104,7 @@ SETTINGS: dict[str, tuple[str, str, str]] = {
     "server.health_check_timeout": (LIVE, "Health check timeout", ""),
     "server.usage_stats": (LIVE, "Usage statistics", ""),
     "server.allow_user_token": (LIVE, "Caller's Zabbix token", ""),
+    "server.mask_secrets": (LIVE, "Mask secrets in answers", ""),
     "server.audit_tool_calls": (LIVE, "Tool calls in the audit log", ""),
     "server.problem_min_severity": (LIVE, "Default problem severity", ""),
     "server.usage_retention_days": (LIVE, "Usage statistics retention", ""),
