@@ -619,6 +619,17 @@ async def server_edit(request: Request) -> Response:
             zabbix[server_name].pop("username", None)
             zabbix[server_name].pop("password", None)
 
+        # The entry as it will be stored has to be one the loader takes: the
+        # create form checks the URL this way, the edit form did not, and a
+        # typing error in the URL was stored, reported as "updated", and the
+        # reload that follows dropped the running Zabbix server.
+        try:
+            from zabbix_mcp.config import _parse_zabbix_server
+            _table = zabbix[server_name]
+            _parse_zabbix_server(new_name, _table.unwrap() if hasattr(_table, "unwrap") else dict(_table))
+        except Exception as exc:
+            return _invalid(f"Not saved: {exc}")
+
         if renamed:
             # In place: the first [zabbix.*] table is the default server, so
             # a renamed one must not move behind the others.
