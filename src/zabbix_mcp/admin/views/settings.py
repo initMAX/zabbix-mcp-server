@@ -24,7 +24,7 @@ import logging
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
-from zabbix_mcp.config import parse_bool as _parse_bool
+from zabbix_mcp.config import _int_setting, parse_bool as _parse_bool
 from zabbix_mcp.admin.config_writer import (
     load_config_document,
     save_config_document,
@@ -367,22 +367,33 @@ def _typed_settings(section: str, allowed_keys, form) -> tuple[dict, list[str]]:
     return typed, secrets_typed
 
 
-async def settings_view(request: Request, _resubmit: dict | None = None) -> Response:
-    """The Settings page. *_resubmit* (from a refused save): the submitted
-    section's values to show in place of the stored ones, the error and the
-    ``_cfg_mtime`` the form was opened with."""
-    admin_app = request.app.state.admin_app
-    session = admin_app.require_auth(request)
-    if not session:
-        return RedirectResponse("/login", status_code=303)
+def _stored_settings(config_path) -> tuple[dict, bool, dict[str, list[str]]]:
+    """What config.toml holds, under the names settings.html reads.
 
+    Returns the values, whether a legacy auth_token is set, and per form
+    (the SECTION_CONFIG name) the options whose stored value could not be
+    read. Such an option is shown as its default, so its form must not be
+    saved: that would write the default over what is in the file. ``"*"``
+    stands for every form (the file itself could not be read).
+    """
     # Read current config — keep server and admin sections separate
     settings: dict = {}
     has_legacy_token = False
+    unreadable: dict[str, list[str]] = {}
+
+    def _number(form: str, cfg: dict, key: str, default: int, where: str, **kwargs) -> int:
+        # as the loader reads it ("7200" and 7200.0 are 7200). One value that
+        # is no number stopped the whole read here, and every section after
+        # it showed its defaults.
+        try:
+            return _int_setting(cfg, key, default, where, **kwargs)
+        except Exception:
+            unreadable.setdefault(form, []).append(f"{where}.{key}")
+            return default
 
     if TOMLKIT_AVAILABLE:
         try:
-            doc = load_config_document(admin_app.config_path)
+            doc = load_config_document(config_path)
             server_cfg = dict(doc.get("server", {}))
             admin_cfg = dict(doc.get("admin", {}))
 
@@ -397,6 +408,9 @@ async def settings_view(request: Request, _resubmit: dict | None = None) -> Resp
 
             # Merge server fields directly
             settings.update(server_cfg)
+            # a quoted "false" is off, as the loader reads it: the page ticked
+            # the box and Save wrote true
+            settings["usage_stats"] = _parse_bool(server_cfg.get("usage_stats"), True) is not False
             # 3 or "Not classified" in the file is the same setting: show it as the option it is
             from zabbix_mcp.config import shown_min_severity
             settings["problem_min_severity"] = shown_min_severity(
@@ -420,8 +434,8 @@ async def settings_view(request: Request, _resubmit: dict | None = None) -> Resp
             settings["ai_model"] = ai_cfg.get("model", "")
             settings["ai_api_base"] = ai_cfg.get("api_base", "")
             settings["ai_api_key_configured"] = bool(ai_cfg.get("api_key"))
-            settings["ai_timeout"] = int(ai_cfg.get("timeout") or 180)
-            settings["ai_max_tokens"] = int(ai_cfg.get("max_tokens") or 8000)
+            settings["ai_timeout"] = _number("admin_ai", ai_cfg, "timeout", 180, "[admin.ai]")
+            settings["ai_max_tokens"] = _number("admin_ai", ai_cfg, "max_tokens", 8000, "[admin.ai]")
 
             # [reporting] / [reporting.email] - out-of-band report
             # delivery (#68). Same rule as the AI key: the SMTP
@@ -430,8 +444,8 @@ async def settings_view(request: Request, _resubmit: dict | None = None) -> Resp
             rep_cfg = dict(doc.get("reporting", {})) if isinstance(doc.get("reporting"), dict) else {}
             mail_cfg = dict(rep_cfg.get("email", {})) if isinstance(rep_cfg.get("email"), dict) else {}
             settings["report_output_dir"] = rep_cfg.get("output_dir", "")
-            settings["report_link_ttl"] = int(rep_cfg.get("link_ttl") or 3600)
-            settings["report_link_max"] = int(rep_cfg.get("link_max_reports") or 20)
+            settings["report_link_ttl"] = _number("report_delivery", rep_cfg, "link_ttl", 3600, "[reporting]")
+            settings["report_link_max"] = _number("report_delivery", rep_cfg, "link_max_reports", 20, "[reporting]")
             settings["report_download_urls"] = bool(rep_cfg.get("download_urls", True))
             # [oauth] - lifetimes and client registration
             oauth_cfg = dict(doc.get("oauth", {})) if isinstance(doc.get("oauth"), dict) else {}
@@ -439,33 +453,45 @@ async def settings_view(request: Request, _resubmit: dict | None = None) -> Resp
             settings["oauth_dcr"] = _parse_bool(oauth_cfg.get("dynamic_registration_enabled"), True) is not False
             _scopes = oauth_cfg.get("default_scopes", ["*"])
             settings["oauth_default_scopes"] = ", ".join(str(x) for x in _scopes) if isinstance(_scopes, list) else str(_scopes)
-
-            def _seconds(value, default):
-                return int(value) if isinstance(value, int) and not isinstance(value, bool) and value > 0 else default
-            settings["oauth_code_ttl"] = _seconds(oauth_cfg.get("auth_code_ttl_seconds"), 600)
-            settings["oauth_access_ttl"] = _seconds(oauth_cfg.get("access_token_ttl_seconds"), 3600)
-            settings["oauth_refresh_ttl"] = _seconds(oauth_cfg.get("refresh_token_ttl_seconds"), 30 * 24 * 3600)
+            settings["oauth_code_ttl"] = _number("oauth", oauth_cfg, "auth_code_ttl_seconds", 600, "[oauth]")
+            settings["oauth_access_ttl"] = _number("oauth", oauth_cfg, "access_token_ttl_seconds", 3600, "[oauth]")
+            settings["oauth_refresh_ttl"] = _number("oauth", oauth_cfg, "refresh_token_ttl_seconds", 30 * 24 * 3600, "[oauth]")
             # [charts] - chart links (#121)
             charts_cfg = dict(doc.get("charts", {})) if isinstance(doc.get("charts"), dict) else {}
             settings["chart_links"] = _parse_bool(charts_cfg.get("links"), False) is True
-            _ttl = charts_cfg.get("link_ttl", 86400)
-            settings["chart_link_ttl"] = int(_ttl) if isinstance(_ttl, int) and not isinstance(_ttl, bool) else 86400
-            settings["chart_max"] = int(charts_cfg.get("max_charts") or 200)
-            settings["chart_default_output"] = str(charts_cfg.get("default_output") or "image").lower()
+            # 0 is a lifetime of its own here (kept until deleted), not "use the default"
+            settings["chart_link_ttl"] = _number("charts", charts_cfg, "link_ttl", 86400, "[charts]", empty_is_default=False)
+            settings["chart_max"] = _number("charts", charts_cfg, "max_charts", 200, "[charts]")
+            settings["chart_default_output"] = str(charts_cfg.get("default_output") or "image").strip().lower()
             settings["mail_enabled"] = _parse_bool(mail_cfg.get("enabled"), False) is True
             settings["mail_smtp_host"] = mail_cfg.get("smtp_host", "")
-            settings["mail_smtp_port"] = int(mail_cfg.get("smtp_port") or 587)
+            settings["mail_smtp_port"] = _number("report_email", mail_cfg, "smtp_port", 587, "[reporting.email]")
             settings["mail_smtp_user"] = mail_cfg.get("smtp_user", "")
             settings["mail_password_configured"] = bool(mail_cfg.get("smtp_password"))
             settings["mail_from_address"] = mail_cfg.get("from_address", "")
             settings["mail_use_starttls"] = _parse_bool(mail_cfg.get("use_starttls"), True) is True
             settings["mail_use_ssl"] = _parse_bool(mail_cfg.get("use_ssl"), False) is True
             settings["mail_verify_tls"] = _parse_bool(mail_cfg.get("verify_tls"), True) is True
-            settings["mail_timeout"] = int(mail_cfg.get("timeout") or 30)
+            settings["mail_timeout"] = _number("report_email", mail_cfg, "timeout", 30, "[reporting.email]")
             _recips = mail_cfg.get("allowed_recipients", []) or []
-            settings["mail_allowed_recipients"] = ", ".join(_recips) if isinstance(_recips, list) else str(_recips)
+            settings["mail_allowed_recipients"] = ", ".join(str(x) for x in _recips) if isinstance(_recips, list) else str(_recips)
         except Exception as e:
             logger.error("Failed to read config: %s", e)
+            # whatever was not read yet shows its defaults: no form is saved from this
+            unreadable["*"] = [str(e)]
+    return settings, has_legacy_token, unreadable
+
+
+async def settings_view(request: Request, _resubmit: dict | None = None) -> Response:
+    """The Settings page. *_resubmit* (from a refused save): the submitted
+    section's values to show in place of the stored ones, the error and the
+    ``_cfg_mtime`` the form was opened with."""
+    admin_app = request.app.state.admin_app
+    session = admin_app.require_auth(request)
+    if not session:
+        return RedirectResponse("/login", status_code=303)
+
+    settings, has_legacy_token, _ = _stored_settings(admin_app.config_path)
 
     from zabbix_mcp.admin.views.tokens import _TOOL_DATA
     ctx = {
@@ -536,6 +562,19 @@ async def settings_update(request: Request) -> Response:
             # still checked against it
             "config_mtime": submitted_mtime,
         })
+
+    # A stored value the page could not read was shown as its default, and an
+    # untouched Save wrote that default (and, before, the defaults of every
+    # section read after it) over what is in the file.
+    unreadable = _stored_settings(admin_app.config_path)[2]
+    if "*" in unreadable:
+        return await _invalid(
+            f"Not saved: config.toml could not be read ({unreadable['*'][0]}), so this page shows defaults "
+            "in place of what is stored. Correct the file first.")
+    if section in unreadable:
+        return await _invalid(
+            f"Not saved: this page cannot read {', '.join(unreadable[section])} as it is written in "
+            "config.toml, and saving would replace it with the default. Correct it in the file first.")
 
     # Field-level validation: catch bad input before it lands in
     # config.toml and bricks the next server start.
