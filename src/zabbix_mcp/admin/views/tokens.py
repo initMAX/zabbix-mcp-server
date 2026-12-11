@@ -716,7 +716,9 @@ def _render_detail(admin_app, request: Request, session, token, form=None, error
         stats = getattr(admin_app.config, "_usage", None)
         if stats is not None:
             now = _time.time()
-            ctx["usage_30d"] = stats.summary(now - 30 * 86400, now, caller=token_id)["total"]
+            from zabbix_mcp.usage import clean_id
+            # the statistics keep a caller under its cleaned id (usage.record)
+            ctx["usage_30d"] = stats.summary(now - 30 * 86400, now, caller=clean_id(token_id))["total"]
     except Exception:  # noqa: BLE001 - the page works without the numbers
         logger.debug("Usage of token %s not read", token_id, exc_info=True)
     ctx["can_manage"] = session.role != "viewer" and not _beyond_role(session.role, token.scopes)

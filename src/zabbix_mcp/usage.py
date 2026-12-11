@@ -60,7 +60,12 @@ MAX_CALLERS = 2000
 OTHER = "(other)"
 
 _FILE_RE = re.compile(r"^usage-(\d{4}-\d{2}-\d{2})\.json$")
-_SAFE_ID = re.compile(r"[^A-Za-z0-9_.:@/() -]")
+#: what an id or a name cannot hold: control characters (one line) and "|",
+#: which separates hour, caller and tool in a bucket key. Anything else stays:
+#: a token name is what the operator typed ("Přehled Tomáš"), and two ids that
+#: differ in one character ("ci+prod", "ci#prod") must not become one caller. The
+#: page escapes HTML, the CSV export guards formulas (admin/views/usage.py).
+_SAFE_ID = re.compile(r"[\x00-\x1f\x7f-\x9f|\u2028\u2029]")
 
 
 def _day(ts: float) -> str:
@@ -123,9 +128,10 @@ class UsageStats:
             with self._lock:
                 if caller not in self._callers and len(self._callers) >= MAX_CALLERS:
                     caller, label, kind = OTHER, OTHER, "other"
+                label = clean_id(label, 160)
                 info = self._callers.get(caller)
                 if info is None or info.get("label") != label or info.get("kind") != kind:
-                    self._callers[caller] = {"label": clean_id(label, 160), "kind": kind, "last": now}
+                    self._callers[caller] = {"label": label, "kind": kind, "last": now}
                     self._callers_dirty = True
                 else:
                     info["last"] = now
