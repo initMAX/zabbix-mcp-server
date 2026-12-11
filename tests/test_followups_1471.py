@@ -137,6 +137,17 @@ class TestTheRegistryEntryFollowsTheRelease(unittest.TestCase):
                          f"ghcr.io/initmax/zabbix-mcp-server:{__version__}")
         self.assertIn(f'version = "{__version__}"', (self.ROOT / "pyproject.toml").read_text())
 
+    def test_the_gemini_extension_names_the_same_version(self):
+        from zabbix_mcp import __version__
+        manifest = json.loads((self.ROOT / "gemini-extension.json").read_text())
+        self.assertEqual(manifest["version"], __version__)
+        server = manifest["mcpServers"]["zabbix"]
+        variables = {s["envVar"] for s in manifest["settings"]}
+        self.assertEqual(server["httpUrl"], "${ZABBIX_MCP_URL}")
+        self.assertEqual(server["headers"], {"Authorization": "Bearer ${ZABBIX_MCP_TOKEN}"})
+        self.assertEqual(variables, {"ZABBIX_MCP_URL", "ZABBIX_MCP_TOKEN"})
+        self.assertTrue(next(s for s in manifest["settings"] if s["envVar"] == "ZABBIX_MCP_TOKEN")["sensitive"])
+
     def test_the_image_carries_the_name_the_registry_checks(self):
         dockerfile = (self.ROOT / "Dockerfile").read_text()
         self.assertIn(f'LABEL io.modelcontextprotocol.server.name="{self.entry["name"]}"', dockerfile)

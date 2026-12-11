@@ -14,6 +14,7 @@ The container starts from environment variables alone, which is what one-click c
 
 - **A first `config.toml` from environment variables.** When the config file does not exist and `ZABBIX_URL` is set, the server writes it once from `ZABBIX_URL`, `ZABBIX_API_TOKEN` and `MCP_AUTH_TOKEN` (optional: `ZABBIX_SERVER_NAME`, `ZABBIX_READ_ONLY`, `ZABBIX_VERIFY_SSL`, `MCP_PUBLIC_URL`) and starts. The Zabbix API token stays in the environment (the file refers to it); `MCP_AUTH_TOKEN` is stored as a hash like every MCP token and is managed in the admin portal from then on. It is required, and the generated config sets `require_auth = true`, because it listens on every interface of the container. Variables that make no valid configuration are refused and leave no file behind. An existing file is never touched, and an installation with its own `config.toml` sees no difference. Table of the variables in the README, Docker section.
 
+- **A Gemini CLI extension**: `gemini extensions install https://github.com/initMAX/zabbix-mcp-server` asks for the address of your server and a token and connects Gemini CLI to it (`gemini-extension.json` in the repository root; checked with Gemini CLI 0.73: the address and the `Authorization` header arrive as entered).
 - **`deploy/portainer-template.json`**: a Portainer app template for the image (the three variables, the two ports, a volume for `/etc/zabbix-mcp`).
 
 ### Security

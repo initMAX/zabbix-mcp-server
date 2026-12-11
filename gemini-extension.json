@@ -1,0 +1,27 @@
+{
+  "name": "zabbix-mcp-server",
+  "version": "1.47.2",
+  "description": "Connects Gemini CLI to your self-hosted Zabbix MCP Server: the complete Zabbix API as MCP tools.",
+  "settings": [
+    {
+      "name": "MCP server URL",
+      "description": "The /mcp address of your Zabbix MCP Server, for example https://mcp.example.com/mcp",
+      "envVar": "ZABBIX_MCP_URL",
+      "sensitive": false
+    },
+    {
+      "name": "MCP token",
+      "description": "A token created in the admin portal of your Zabbix MCP Server (Tokens)",
+      "envVar": "ZABBIX_MCP_TOKEN",
+      "sensitive": true
+    }
+  ],
+  "mcpServers": {
+    "zabbix": {
+      "httpUrl": "${ZABBIX_MCP_URL}",
+      "headers": {
+        "Authorization": "Bearer ${ZABBIX_MCP_TOKEN}"
+      }
+    }
+  }
+}
