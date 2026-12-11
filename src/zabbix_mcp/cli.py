@@ -130,7 +130,7 @@ def main() -> None:
         # A container started with environment variables and no file: the
         # first config.toml is written from them (see env_config).
         from zabbix_mcp import env_config
-        if not args.check_config and env_config.write_if_missing(args.config):
+        if not args.check_config and env_config.write_if_missing(args.config, transport=args.transport):
             print(f"No {args.config}: written from ZABBIX_URL and the other environment variables.",
                   file=sys.stderr)
         config = load_config(args.config)

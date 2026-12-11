@@ -16,19 +16,35 @@
       "transport": {
         "type": "stdio"
       },
-      "runtimeArguments": [
+      "environmentVariables": [
         {
-          "type": "named",
-          "name": "-v",
-          "value": "{config_file}:/etc/zabbix-mcp/config.toml:ro",
-          "description": "Your config.toml (Zabbix URL and API token; start from config.example.toml in the repository), mounted read-only",
-          "variables": {
-            "config_file": {
-              "description": "Absolute path of your config.toml on this machine",
-              "format": "filepath",
-              "isRequired": true
-            }
-          }
+          "name": "ZABBIX_URL",
+          "description": "Address of your Zabbix frontend, for example https://zabbix.example.com",
+          "isRequired": true
+        },
+        {
+          "name": "ZABBIX_API_TOKEN",
+          "description": "API token of the Zabbix user the server works as (Zabbix: Users - API tokens)",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "ZABBIX_READ_ONLY",
+          "description": "true: the assistant can only read from Zabbix. false: it can also create, change and delete",
+          "default": "true",
+          "choices": [
+            "true",
+            "false"
+          ]
+        },
+        {
+          "name": "ZABBIX_VERIFY_SSL",
+          "description": "Set to false only for a self-signed certificate of your Zabbix",
+          "default": "true",
+          "choices": [
+            "true",
+            "false"
+          ]
         }
       ],
       "packageArguments": [

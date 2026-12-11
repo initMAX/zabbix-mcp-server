@@ -160,7 +160,12 @@ class TestTheRegistryEntryFollowsTheRelease(unittest.TestCase):
         self.assertEqual(package["transport"], {"type": "stdio"})
         self.assertEqual([(a["name"], a["value"]) for a in package["packageArguments"]],
                          [("--config", "/etc/zabbix-mcp/config.toml"), ("--transport", "stdio")])
-        self.assertIn(":/etc/zabbix-mcp/config.toml:ro", package["runtimeArguments"][0]["value"])
+        # no file to mount: the image writes its config from these (env_config)
+        self.assertNotIn("runtimeArguments", package)
+        variables = {v["name"]: v for v in package["environmentVariables"]}
+        self.assertTrue(variables["ZABBIX_URL"]["isRequired"])
+        self.assertTrue(variables["ZABBIX_API_TOKEN"]["isRequired"] and variables["ZABBIX_API_TOKEN"]["isSecret"])
+        self.assertNotIn("MCP_AUTH_TOKEN", variables, "stdio has no listener to protect")
 
 
 

@@ -31,6 +31,11 @@ What becomes of the two secrets:
   every other MCP token. The variable is not read again: to change or
   revoke the token, use the admin portal.
 
+Started with ``--transport stdio`` (a client that runs the image itself and
+talks to it over standard input and output), there is no port and nobody
+else to keep out: ``MCP_AUTH_TOKEN`` is not needed, and the file says
+``transport = "stdio"`` with the admin portal off.
+
 The file is checked by the loader before it gets its name, so a set of
 variables that makes no valid configuration leaves nothing behind. An
 existing file is never touched.
@@ -77,8 +82,13 @@ def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
     return value
 
 
-def render(env: Mapping[str, str]) -> str:
-    """The text of the config.toml these variables describe."""
+def render(env: Mapping[str, str], transport: str | None = None) -> str:
+    """The text of the config.toml these variables describe.
+
+    *transport* is what the command line asked for: "stdio" makes a file
+    without a listener, anything else the networked one.
+    """
+    stdio = transport == "stdio"
     url = env.get("ZABBIX_URL", "").strip()
     if not url.lower().startswith(("http://", "https://")):
         raise ConfigError(f"ZABBIX_URL must start with http:// or https:// (got {url!r})")
@@ -87,7 +97,7 @@ def render(env: Mapping[str, str]) -> str:
             "ZABBIX_URL is set but ZABBIX_API_TOKEN is not: the first config.toml cannot be written "
             "without the API token of a Zabbix user")
     mcp_token = env.get("MCP_AUTH_TOKEN", "").strip()
-    if not mcp_token:
+    if not mcp_token and not stdio:
         raise ConfigError(
             "ZABBIX_URL is set but MCP_AUTH_TOKEN is not: a config.toml written from the environment "
             "listens on every interface of the container, so it needs a token that MCP clients send "
@@ -101,6 +111,26 @@ def render(env: Mapping[str, str]) -> str:
     verify_ssl = _flag(env, "ZABBIX_VERIFY_SSL", True)
     public_url = env.get("MCP_PUBLIC_URL", "").strip()
     token_hash = "sha256:" + hashlib.sha256(mcp_token.encode("utf-8")).hexdigest()
+
+    if stdio:
+        return "\n".join([
+            "# Written by zabbix-mcp-server from environment variables (ZABBIX_URL, ...),",
+            "# because no config.toml existed and the server was started with --transport stdio.",
+            "",
+            "[server]",
+            'transport = "stdio"',
+            "",
+            f"[zabbix.{name}]",
+            f"url = {_toml_string(url)}",
+            'api_token = "${ZABBIX_API_TOKEN}"',
+            f"read_only = {'true' if read_only else 'false'}",
+            f"verify_ssl = {'true' if verify_ssl else 'false'}",
+            "",
+            "# no listener, so no portal either",
+            "[admin]",
+            "enabled = false",
+            "",
+        ])
 
     lines = [
         "# Written once by zabbix-mcp-server from environment variables (ZABBIX_URL, ...),",
@@ -156,7 +186,8 @@ def _in_environ(env: Mapping[str, str]) -> Iterator[None]:
             os.environ[key] = had
 
 
-def write_if_missing(path: str | os.PathLike[str], env: Mapping[str, str] | None = None) -> bool:
+def write_if_missing(path: str | os.PathLike[str], env: Mapping[str, str] | None = None,
+                     transport: str | None = None) -> bool:
     """Write the first config.toml when there is none and ZABBIX_URL is set.
 
     Returns True when a file was written. Raises ConfigError when the
@@ -168,7 +199,7 @@ def write_if_missing(path: str | os.PathLike[str], env: Mapping[str, str] | None
     # lexists: a dangling symlink is somebody's decision too
     if os.path.lexists(target) or not env.get("ZABBIX_URL", "").strip():
         return False
-    text = render(env)
+    text = render(env, transport)
     try:
         fd, tmp_name = tempfile.mkstemp(prefix=".config-", suffix=".toml", dir=str(target.parent))
     except OSError as exc:

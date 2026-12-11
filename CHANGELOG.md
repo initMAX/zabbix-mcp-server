@@ -17,7 +17,7 @@ One release for everything since v1.47.1. The container starts from environment 
 
 ### Added
 
-- **A first `config.toml` from environment variables.** When the config file does not exist and `ZABBIX_URL` is set, the server writes it once from `ZABBIX_URL`, `ZABBIX_API_TOKEN` and `MCP_AUTH_TOKEN` (optional: `ZABBIX_SERVER_NAME`, `ZABBIX_READ_ONLY`, `ZABBIX_VERIFY_SSL`, `MCP_PUBLIC_URL`) and starts. The Zabbix API token stays in the environment (the file refers to it); `MCP_AUTH_TOKEN` is stored as a hash like every MCP token and is managed in the admin portal from then on. It is required, and the generated config sets `require_auth = true`, because it listens on every interface of the container. Variables that make no valid configuration are refused and leave no file behind. An existing file is never touched, and an installation with its own `config.toml` sees no difference. Table of the variables in the README, Docker section.
+- **A first `config.toml` from environment variables.** When the config file does not exist and `ZABBIX_URL` is set, the server writes it once from `ZABBIX_URL`, `ZABBIX_API_TOKEN` and `MCP_AUTH_TOKEN` (optional: `ZABBIX_SERVER_NAME`, `ZABBIX_READ_ONLY`, `ZABBIX_VERIFY_SSL`, `MCP_PUBLIC_URL`) and starts. The Zabbix API token stays in the environment (the file refers to it); `MCP_AUTH_TOKEN` is stored as a hash like every MCP token and is managed in the admin portal from then on. It is required, and the generated config sets `require_auth = true`, because it listens on every interface of the container. Variables that make no valid configuration are refused and leave no file behind. With `--transport stdio` (a client that runs the image itself) two variables are enough, `ZABBIX_URL` and `ZABBIX_API_TOKEN`: there is no port to protect. An existing file is never touched, and an installation with its own `config.toml` sees no difference. Table of the variables in the README, Docker section.
 
 - **A Gemini CLI extension**: `gemini extensions install https://github.com/initMAX/zabbix-mcp-server` asks for the address of your server and a token and connects Gemini CLI to it (`gemini-extension.json` in the repository root; checked with Gemini CLI 0.73: the address and the `Authorization` header arrive as entered).
 - **`deploy/portainer-template.json`**: a Portainer app template for the image (the three variables, the two ports, a volume for `/etc/zabbix-mcp`).
@@ -70,7 +70,7 @@ A follow-up of v1.47: a prebuilt Docker image and an entry in the official MCP R
 
 - **Kilo in the client wizard** (20 clients now): the `kilo.jsonc` entry of the current Kilo (VS Code extension and CLI), with a token or with OAuth sign-in.
 - **A prebuilt Docker image**: `ghcr.io/initmax/zabbix-mcp-server:<version>` and `:latest`, amd64 and arm64, built and pushed by a workflow when a release is published. Building from the repository works as before.
-- **An entry in the official MCP Registry** (`io.github.initMAX/zabbix-mcp-server`, `server.json` in the repository), published by the same workflow. It describes the image as a stdio server with your `config.toml` mounted read-only, and points at the installation guide for everything else.
+- **An entry in the official MCP Registry** (`io.github.initMAX/zabbix-mcp-server`, `server.json` in the repository), published by the same workflow. It describes the image as a stdio server started from `ZABBIX_URL` and `ZABBIX_API_TOKEN`, and points at the installation guide for everything else.
 
 ### Security
 

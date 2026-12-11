@@ -168,5 +168,29 @@ class TestTheOptionalVariables(_Case):
         self.assertIn("\n", doc["zabbix"]["main"]["url"])
 
 
+class TestStartedOverStdio(_Case):
+    """--transport stdio: a client runs the image itself, there is no port."""
+
+    def write_stdio(self, **more):
+        env = {**ENV, **more}
+        return env_config.write_if_missing(self.path, {k: v for k, v in env.items() if v is not None}, transport="stdio")
+
+    def test_two_variables_are_enough(self):
+        self.assertTrue(self.write_stdio(MCP_AUTH_TOKEN=None))
+        doc = self.doc()
+        self.assertEqual(doc["server"], {"transport": "stdio"})
+        self.assertIs(doc["admin"]["enabled"], False)
+        self.assertNotIn("tokens", doc)
+        self.assertEqual(doc["zabbix"]["main"]["api_token"], "${ZABBIX_API_TOKEN}")
+        self.assertIs(doc["zabbix"]["main"]["read_only"], True)
+
+    def test_the_networked_file_still_needs_the_token(self):
+        with self.assertRaises(ConfigError):
+            self.write(MCP_AUTH_TOKEN=None)
+        with self.assertRaises(ConfigError):
+            env_config.write_if_missing(self.path, {k: v for k, v in ENV.items() if k != "MCP_AUTH_TOKEN"},
+                                        transport="http")
+
+
 if __name__ == "__main__":
     unittest.main()

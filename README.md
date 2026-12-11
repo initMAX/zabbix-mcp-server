@@ -619,9 +619,12 @@ docker compose up -d
 
 The config file is mounted read-write into the container (admin portal writes changes back). Logs are stored in a Docker volume.
 
-**Prebuilt image** (since v1.47.1): every release is published as `ghcr.io/initmax/zabbix-mcp-server:<version>` (and `:latest`) for amd64 and arm64, so nothing has to be built locally. To use it with the compose file, replace `build: .` by `image: ghcr.io/initmax/zabbix-mcp-server:latest`. A client that starts its MCP servers itself (stdio) can run the image directly, with your `config.toml` mounted read-only:
+**Prebuilt image** (since v1.47.1): every release is published as `ghcr.io/initmax/zabbix-mcp-server:<version>` (and `:latest`) for amd64 and arm64, so nothing has to be built locally. To use it with the compose file, replace `build: .` by `image: ghcr.io/initmax/zabbix-mcp-server:latest`. A client that starts its MCP servers itself (stdio) can run the image directly, from two environment variables (since v1.48), or with your own `config.toml` mounted read-only:
 
 ```bash
+docker run -i --rm -e ZABBIX_URL=https://zabbix.example.com -e ZABBIX_API_TOKEN=<Zabbix API token> \
+  ghcr.io/initmax/zabbix-mcp-server:latest --config /etc/zabbix-mcp/config.toml --transport stdio
+
 docker run -i --rm -v /path/to/config.toml:/etc/zabbix-mcp/config.toml:ro \
   ghcr.io/initmax/zabbix-mcp-server:latest --config /etc/zabbix-mcp/config.toml --transport stdio
 ```
@@ -638,7 +641,7 @@ docker run -d -p 127.0.0.1:8080:8080 -p 127.0.0.1:9090:9090 -v zabbix-mcp:/etc/z
 |---|---|
 | `ZABBIX_URL` | Address of the Zabbix frontend. Setting it is what switches this on. |
 | `ZABBIX_API_TOKEN` | API token of the Zabbix user the server works as. Required. |
-| `MCP_AUTH_TOKEN` | The token MCP clients send (`Authorization: Bearer ...`). Required: the generated config listens on every interface of the container. |
+| `MCP_AUTH_TOKEN` | The token MCP clients send (`Authorization: Bearer ...`). Required: the generated config listens on every interface of the container. Not needed with `--transport stdio`, where there is no port. |
 | `ZABBIX_SERVER_NAME` | Name of the Zabbix server in the config. Default `main`. |
 | `ZABBIX_READ_ONLY` | `false` to allow writes. Default `true`. |
 | `ZABBIX_VERIFY_SSL` | `false` for a self-signed certificate of Zabbix. Default `true`. |
