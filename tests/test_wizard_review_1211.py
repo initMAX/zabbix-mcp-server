@@ -322,7 +322,7 @@ class TestExampleConfigCatalogSize(unittest.TestCase):
             return {tool.name for tool in mcp._tool_manager.list_tools()}
 
         everything, read_only = catalog(""), catalog("register_write_tools = false")
-        self.assertTrue(read_only < everything)
+        self.assertLess(read_only, everything)
         # report_generate (not a write tool) is registered only where WeasyPrint
         # is installed, so the difference is compared, not the totals
         self.assertEqual(full - without_writes, len(everything - read_only))

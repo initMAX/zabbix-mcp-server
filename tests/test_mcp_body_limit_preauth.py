@@ -162,11 +162,11 @@ class TestOnARunningServer(unittest.TestCase):
                     sock.sendall(chunk)
                 sock.sendall(b"0\r\n\r\n")
             except OSError:
-                pass
+                pass  # the server may close while the body is still being sent: that is the point
             try:
                 answer = sock.recv(64)
             except OSError:
-                pass
+                pass  # no answer to read: the assertion below says so
             self.assertIn(b"413", answer)
         finally:
             sock.close()

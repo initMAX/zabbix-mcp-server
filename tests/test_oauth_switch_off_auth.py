@@ -49,9 +49,9 @@ class TestSwitchOffLooksAtWhatTheServerWouldLoad(_PortalCase):
         config = load_config(str(self.path))
         store = TokenStore()
         try:
-            store.load_from_config({k: dict(v) for k, v in self.doc().get("tokens", {}).items()})
+            store.load_from_config(self.doc().get("tokens", {}))
         except Exception:
-            pass
+            pass  # as the server at start: it goes on with the tokens it has
         return bool(store.token_count > 0 or config.server.auth_token or config.oauth.enabled)
 
     def switch_off(self):
