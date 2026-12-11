@@ -383,6 +383,20 @@ def _edit_context(admin_app, server_name: str) -> dict | None:
     srv["verify_ssl"] = parse_bool(srv.get("verify_ssl"), True) is not False
     srv["skip_version_check"] = parse_bool(srv.get("skip_version_check"), False) is True
 
+    # A timeout that is no number (the loader skips the server for it) was
+    # read as 0 by the page, which then offered 5 and saved it without a word
+    # about what was there. The page says what the file holds and offers the
+    # default.
+    from zabbix_mcp.config import ConfigError, _int_setting
+    timeout_not_a_number = None
+    try:
+        _int_setting(srv, "request_timeout", _DEFAULT_TIMEOUT, "", empty_is_default=False)
+    except ConfigError:
+        # as it is written in the file, quotes included
+        raw = srv["request_timeout"]
+        timeout_not_a_number = raw.as_string() if hasattr(raw, "as_string") else repr(raw)
+        srv["request_timeout"] = _DEFAULT_TIMEOUT
+
     from zabbix_mcp.admin.config_writer import config_mtime
     # Existing server names for the on-blur duplicate-check on
     # the rename input. data-current-name on the input excludes
@@ -395,6 +409,7 @@ def _edit_context(admin_app, server_name: str) -> dict | None:
         "active": "servers",
         "edit_server_name": server_name,
         "server": srv,
+        "timeout_not_a_number": timeout_not_a_number,
         "config_mtime": config_mtime(admin_app.config_path),
         "allow_user_token": _allow_user_token(_server_doc(admin_app.config_path)),
         "global_min_severity": _global_min_severity(_server_doc(admin_app.config_path)),

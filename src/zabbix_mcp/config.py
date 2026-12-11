@@ -859,6 +859,12 @@ def _parse_zabbix_server(name: str, srv: object) -> "ZabbixServerConfig":
             )
         if not api_token:
             raise ConfigError(f"Zabbix server '{name}' is missing 'api_token'")
+        if not isinstance(api_token, str):
+            # a token without quotes (api_token = 12345) was a TypeError that
+            # stopped the whole start instead of skipping this server
+            raise ConfigError(
+                f"Zabbix server '{name}': 'api_token' must be text in quotes "
+                f"(got {type(api_token).__name__})")
         api_token = _resolve_env_vars(api_token)
         if not api_token.strip():
             raise ConfigError(
@@ -1025,7 +1031,8 @@ def _int_setting(raw: dict, key: str, default: int, where: str, *, empty_is_defa
         value = default
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: inf, which TOML takes for a number
         raise ConfigError(f"{where}.{key} must be a whole number, got {value!r}") from None
 
 

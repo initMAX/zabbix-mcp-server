@@ -64,7 +64,7 @@
                     {% else %}
                     <span class="badge badge-muted">viewer</span>
                     {% endif %}
-                    {% if user_data.disabled %}<span class="badge badge-muted" title="This user cannot sign in">disabled</span>{% endif %}
+                    {% if username in disabled_users %}<span class="badge badge-muted" title="This user cannot sign in">disabled</span>{% endif %}
                 </td>
                 <td class="text-sm text-muted"><a href="/audit?action=login_success&amp;search={{ username | urlencode }}" class="text-muted">View in audit</a></td>
                 <td>

@@ -86,6 +86,9 @@ async def user_list(request: Request) -> Response:
     return admin_app.render("users/list.html", request, {
         "active": "users",
         "users": users,
+        # as the sign-in reads it: the badge went by the raw value, so
+        # disabled = "false" showed it and disabled = "" did not
+        "disabled_users": {name for name, data in users.items() if user_disabled(data)},
     })
 
 
