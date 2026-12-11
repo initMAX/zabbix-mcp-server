@@ -131,6 +131,12 @@ def graph_render(
         period = str(kwargs.get("period", "1h"))
         # Validate period format
         _parse_period(period)
+        # What chart2.php is asked for. The frontend's relative time is case
+        # sensitive and reads "m" as MINUTES (months are "M"), while a period
+        # here is hours, days or months of 30 days in either case: "1m" sent
+        # as it came drew the last minute, "6H" was not a time at all.
+        _number, _unit = _PERIOD_RE.match(period.strip()).groups()
+        frontend_span = f"{int(_number) * 30}d" if _unit.lower() == "m" else f"{int(_number)}{_unit.lower()}"
 
         width = int(kwargs.get("width", 800))
         height = int(kwargs.get("height", 200))
@@ -162,7 +168,7 @@ def graph_render(
         chart_url = (
             f"{base_url}/chart2.php"
             f"?graphid={graphid}"
-            f"&from=now-{period}"
+            f"&from=now-{frontend_span}"
             f"&to=now"
             f"&width={width}"
             f"&height={height}"
