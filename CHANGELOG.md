@@ -23,6 +23,7 @@ Collected for the next release; nothing here is published yet.
 - **The `filter` parameter of every get tool says what an empty string does**: `filter: {"vendor_name": ""}` does not match empty fields, Zabbix ignores it and returns everything; use `search` with `excludeSearch`, or a count. Nothing changes in what is sent.
 - **`map_get` named a parameter Zabbix does not have**: its description said `selectElements`; the parameter is `selectSelements` (in `extra_params`), and the description says so now.
 - **`trend_get` said the hours come oldest first**; a live server returned them newest first. `trend.get` has no sort and the order is the one of the database, so the description (and the README) no longer promise one: bound the period with `time_from` / `time_till` and order the rows by `clock`. Nothing changes in what is sent.
+- **`configuration_importcompare` was described as a dry run without its limits.** The Zabbix method answers `[]` for a file of hosts, maps or media types and for objects with new uuids under an existing name (which the import then refuses): the description says that an empty answer is no proof that an import changes nothing or succeeds.
 
 ### Changed
 

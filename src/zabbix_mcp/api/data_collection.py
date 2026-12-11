@@ -1510,8 +1510,14 @@ _CONFIGURATION_METHODS: list[MethodDef] = [
         tool_name="configuration_importcompare",
         description=(
             "Compare import data with existing Zabbix configuration without applying changes. "
-            "Returns a diff showing what would be created, updated, or deleted. Useful for "
-            "dry-run validation before an actual import."
+            "Returns a diff showing what would be created, updated, or deleted. Useful as a "
+            "dry run before an actual import, but only for what Zabbix's "
+            "configuration.importcompare compares (in practice templates and their content, "
+            "matched by uuid). It answers [] (the same as \"no "
+            "difference\") for a file of hosts, maps or media types, and for objects with new "
+            "uuids under a name that already exists, which the import itself then refuses as "
+            "\"already exists\". An empty answer is therefore no proof that an import will "
+            "change nothing or succeed."
         ),
         read_only=True,
         params=[

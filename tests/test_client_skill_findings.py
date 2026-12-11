@@ -745,3 +745,14 @@ class TestTrendGetDoesNotPromiseAnOrder(unittest.TestCase):
             params = _build_zabbix_params(trend_get, dict(arguments), "7.0.5")
             self.assertNotIn("sortfield", params)
             self.assertNotIn("sortorder", params)
+
+
+class TestImportcompareSaysWhatItCovers(unittest.TestCase):
+    """Called a dry run, it answers [] for host, map and media type files and
+    for new uuids under an existing name: [] read as "nothing would change"."""
+
+    def test_the_description_names_what_an_empty_answer_does_not_mean(self):
+        description = _registered()["configuration_importcompare"].description
+        for words in ("hosts, maps or media types", "new uuids under a name that already exists",
+                      "no proof that an import will change nothing"):
+            self.assertIn(words, description)
