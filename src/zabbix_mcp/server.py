@@ -4526,6 +4526,8 @@ def _register_tools(
                     if not _period_match:
                         raise ToolError("Invalid period format. Use e.g. '7d', '30d', '90d'.")
                     _amount, _unit = int(_period_match.group(1)), _period_match.group(2)
+                    # "m" is minutes here (docs/REPORTING.md), months of 30 days
+                    # in the other tools: the parameter description says so
                     _delta = {"d": 86400, "h": 3600, "m": 60}[_unit] * _amount
                     _period_to = int(time.time())
                     _period_from = _period_to - _delta
@@ -4734,7 +4736,7 @@ def _register_tools(
                 *,
                 report_type: Annotated[str, Field(description="Report type: 'availability', 'capacity_host', 'capacity_network', 'backup'")],
                 hostgroupid: Annotated[str, Field(description="Host group ID to include in the report")],
-                period: Annotated[Optional[str], Field(description="Report period: '7d', '30d', '90d' (default: '30d')")] = "30d",
+                period: Annotated[Optional[str], Field(description="Report period: a number followed by d (days), h (hours) or m, e.g. '7d', '30d', '90d', '24h' (default: '30d'). m = minutes here, not months as in the other tools; use d for days ('30d' for a month).")] = "30d",
                 company: Annotated[Optional[str], Field(description="Company name for report header (overrides config)")] = None,
                 server: Annotated[Optional[str], Field(description=server_desc)] = None,
                 save_to_file: Annotated[bool, Field(description="Write the PDF to the server's configured report directory instead of returning it inline. Requires [reporting].output_dir. Returns the path.")] = False,

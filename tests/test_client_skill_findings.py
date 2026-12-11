@@ -177,3 +177,20 @@ class TestAnomalyDetectForOneHost(unittest.TestCase):
         properties = mcp._tool_manager.get_tool("anomaly_detect").parameters["properties"]
         self.assertIn("sqrt(N-1)", properties["threshold"]["description"])
         self.assertIn("one of the host's own groups", properties["hostid"]["description"])
+
+
+class TestReportGenerateSaysWhatMMeans(unittest.TestCase):
+    """`m` in `period` is months of 30 days in every other tool and minutes in
+    report_generate (docs/REPORTING.md): the behaviour stays, the parameter
+    says it. Read from the source: the tool is registered only where the PDF
+    libraries are installed."""
+
+    def test_the_period_parameter_names_minutes(self):
+        root = Path(__file__).resolve().parent.parent
+        source = (root / "src" / "zabbix_mcp" / "server.py").read_text()
+        line = next(l for l in source.splitlines() if "Report period:" in l)
+        self.assertIn("m = minutes here", line)
+        self.assertIn("use d for days", line)
+        # and the documented reading is still the one the code has
+        self.assertIn('{"d": 86400, "h": 3600, "m": 60}[_unit]', source)
+        self.assertIn("days, hours, or minutes", (root / "docs" / "REPORTING.md").read_text())

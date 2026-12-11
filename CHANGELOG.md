@@ -10,6 +10,7 @@ Collected for the next release; nothing here is published yet.
 - **Renaming a Zabbix server that is written with dotted keys or as an inline table** failed with an internal error when the `[zabbix.*]` tables were not next to each other in `config.toml`.
 - **`health_check` did not say which server is which**: the entries are `server_1`, `server_2`, ... and nothing tied them to the configured names. Each entry has a `name` now, the value the `server` parameter of every tool takes; the keys are unchanged.
 - **`anomaly_detect` with `hostid` always failed** with "Need at least 2 hosts with trend data": the host ID narrowed the group down to that one host. A host is now compared with the other enabled hosts of a group: the one in `hostgroupid` (the host has to be in it), else the smallest of its own groups with at least 3 enabled hosts, which the answer names in `group` and `group_chosen`. The answer carries `host` with that host's average, z-score and `anomalous`. The description of `threshold` says that N hosts cannot exceed a z-score of sqrt(N-1), and the answer has a `note` when the threshold cannot be reached with the hosts analysed. A call with `hostgroupid` alone answers as before.
+- **`report_generate`: the `period` parameter says that `m` is minutes there** (as `docs/REPORTING.md` documents), while every other tool reads `m` as months of 30 days. Nothing changes in what the tool does; for a month pass `30d`.
 
 ### Changed
 
