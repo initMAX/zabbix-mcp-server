@@ -239,6 +239,9 @@ class UsageStats:
             entry["last"] = info.get("last")
         # every slot of the period, the empty ones included: a gap is a finding
         first = (int(since) // 3600) * 3600 if hourly else ((int(since) + offset) // 86400) * 86400 - offset
+        # at most 1000 slots, and the latest ones: a long custom period keeps its recent part
+        last = (int(until) // 3600) * 3600 if hourly else ((int(until) + offset) // 86400) * 86400 - offset
+        first = max(first, last - 999 * step)
         slots = []
         slot = first
         while slot <= until and len(slots) < 1000:
