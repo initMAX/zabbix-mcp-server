@@ -52,7 +52,7 @@ Do not create `config.toml` yourself. Create only its directory: when the file d
 
 ## When the client cannot pass environment variables
 
-Some clients register a stdio server as a bare command, with no place for variables (the Cline CLI: `cline mcp add zabbix --yes -- <command> <arguments>`). Then write the configuration file yourself, with these lines and nothing else, and register the command from the pip section without the `env` part:
+Some clients register a stdio server as a bare command, with no place for variables. Then write the configuration file yourself, with these lines and nothing else, and register the command from the pip section without the `env` part:
 
 ```toml
 [server]
@@ -68,6 +68,16 @@ enabled = false
 ```
 
 The file holds the token, so make it readable by the user only (`chmod 600`). Check it without a client: `zabbix-mcp-server --config <path> --check-config` answers `OK: <path> is valid`.
+
+### Cline CLI
+
+The Cline CLI is such a client, and it has an option `--config` of its own that takes the one of the server. Register the server through a shell, as one argument:
+
+```bash
+cline mcp add zabbix --yes -- sh -c 'exec /home/<user>/.zabbix-mcp/bin/zabbix-mcp-server --config /home/<user>/.config/zabbix-mcp/config.toml --transport stdio'
+```
+
+`cline config --json` then lists `zabbix` under `mcp`, and the tool is called `zabbix__health_check` in a new session. (The Cline extension for VS Code takes the JSON form above, with `env`, in its `cline_mcp_settings.json`.)
 
 ## Options (environment variables)
 
