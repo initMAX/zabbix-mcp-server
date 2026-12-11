@@ -4386,6 +4386,8 @@ def _register_tools(
     ) -> str:
         """Whole-Zabbix dashboard summary: host / item / trigger / template counts + active-problem severity breakdown + top-N most-problematic hosts, in a single call.
 
+        Items and triggers come in three counts. monitored_item_count / monitored_trigger_count: enabled ones on enabled hosts, the figure to quote for "how many items do we monitor". host_item_count / host_trigger_count: all that belong to hosts, disabled ones included. item_count / trigger_count: everything Zabbix stores, the items and triggers of templates included (usually many times the monitored figure).
+
         Use this for 'show me the overall status' / 'is everything OK?' / 'how many problems do we have right now?' style first-look prompts. Replaces five separate count + filter calls and the LLM correlation step that local models often get wrong."""
         _raw_err = _check_raw_json_allowed(bool(raw_json))
         if _raw_err:

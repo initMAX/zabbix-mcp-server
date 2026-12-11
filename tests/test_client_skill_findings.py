@@ -637,3 +637,48 @@ class TestEventAcknowledgeNeedsTheValueOfItsAction(unittest.TestCase):
         refusal, sent = self.call(action=6, message="seen")
         self.assertIsNone(refusal)
         self.assertEqual(sent[-1][1], {"eventids": ["15"], "action": 6, "message": "seen"})
+
+
+class TestInfrastructureSummaryCountsWhatRuns(unittest.TestCase):
+    """item_count and trigger_count include the items and triggers of
+    templates (9085 items against 196 on hosts in the lab) and were the
+    only figures."""
+
+    @staticmethod
+    def count(table):
+        def answer(params):
+            if not params.get("countOutput"):
+                return []
+            if params.get("monitored"):
+                return table["monitored"]
+            if params.get("templated") is False:
+                return table["hosts"]
+            return table["all"]
+        return answer
+
+    def test_the_three_counts(self):
+        from zabbix_mcp.api import extensions
+        zabbix = _Scripted({
+            "item.get": self.count({"monitored": "180", "hosts": "196", "all": "9085"}),
+            "trigger.get": self.count({"monitored": "70", "hosts": "81", "all": "4012"}),
+            "host.get": lambda params: "12" if params.get("countOutput") else [],
+            "template.get": "310",
+        })
+        answer = json.loads(extensions.infrastructure_summary_get(zabbix, "main"))
+        self.assertEqual((answer["monitored_item_count"], answer["host_item_count"], answer["item_count"]),
+                         (180, 196, 9085))
+        self.assertEqual((answer["monitored_trigger_count"], answer["host_trigger_count"], answer["trigger_count"]),
+                         (70, 81, 4012))
+        self.assertEqual(answer["template_count"], 310)
+        self.assertIn("templates included", answer["counts_note"])
+        keys = list(answer)
+        self.assertLess(keys.index("monitored_item_count"), keys.index("item_count"), "what runs comes first")
+
+    def test_the_description_names_all_three(self):
+        cfg = AppConfig(server=ServerConfig(), zabbix_servers={"t": ZabbixServerConfig(
+            name="t", url="http://localhost", api_token="x")})
+        mcp = MCPServer(name="test")
+        _register_tools(mcp, ClientManager(cfg))
+        description = mcp._tool_manager.get_tool("infrastructure_summary_get").description
+        for key in ("monitored_item_count", "host_item_count", "item_count", "templates included"):
+            self.assertIn(key, description)

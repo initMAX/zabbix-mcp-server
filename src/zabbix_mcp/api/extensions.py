@@ -1739,6 +1739,12 @@ def infrastructure_summary_get(
     active-problem severity breakdown plus the top-N hosts by active
     problem count, across the entire Zabbix server.
 
+    Items and triggers are counted three ways: ``monitored_item_count`` /
+    ``monitored_trigger_count`` (enabled, on enabled hosts),
+    ``host_item_count`` / ``host_trigger_count`` (on hosts, disabled ones
+    included) and ``item_count`` / ``trigger_count`` (everything, the
+    items and triggers of templates included - the only figures before).
+
     Designed for "show me the overall status" prompts that would
     otherwise require five separate tool calls and an LLM correlation
     step that local models often get wrong.
@@ -1762,6 +1768,13 @@ def infrastructure_summary_get(
         host_count = _count("host.get")
         # Enabled hosts only - status=0 in Zabbix means monitored.
         host_enabled = _count("host.get", {"filter": {"status": 0}})
+        # item.get / trigger.get count the items and triggers of TEMPLATES
+        # too unless told otherwise (9085 against 196 on hosts in a test
+        # lab): what runs is counted apart, the old totals keep their keys.
+        monitored_item_count = _count("item.get", {"monitored": True})
+        monitored_trigger_count = _count("trigger.get", {"monitored": True})
+        host_item_count = _count("item.get", {"templated": False})
+        host_trigger_count = _count("trigger.get", {"templated": False})
         item_count = _count("item.get")
         trigger_count = _count("trigger.get")
         template_count = _count("template.get")
@@ -1807,9 +1820,17 @@ def infrastructure_summary_get(
         return json.dumps({
             "host_count": host_count,
             "enabled_host_count": host_enabled,
+            "monitored_item_count": monitored_item_count,
+            "monitored_trigger_count": monitored_trigger_count,
+            "host_item_count": host_item_count,
+            "host_trigger_count": host_trigger_count,
             "item_count": item_count,
             "trigger_count": trigger_count,
             "template_count": template_count,
+            "counts_note": (
+                "monitored_* = enabled items / triggers on enabled hosts (what Zabbix is working on); "
+                "host_* = all items / triggers that belong to hosts, disabled ones included; "
+                "item_count / trigger_count = everything Zabbix stores, the items and triggers of templates included."),
             "active_problem_count_by_severity": sev_count,
             "active_problem_count": sum(sev_count.values()),
             "top_hosts_by_problem_count": top_hosts_pretty,
