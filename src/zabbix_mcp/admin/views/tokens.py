@@ -905,7 +905,6 @@ def _reload_tokens(admin_app) -> None:
     try:
         doc = load_config_document(admin_app.config_path)
         tokens_raw = doc.get("tokens", {})
-        tokens_config = {k: dict(v) for k, v in tokens_raw.items()}
-        admin_app.token_store.load_from_config(tokens_config)
+        admin_app.token_store.load_from_config(tokens_raw)
     except Exception as e:
         logger.error("Failed to reload tokens: %s", e)

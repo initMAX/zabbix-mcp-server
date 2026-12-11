@@ -617,7 +617,7 @@ def _authenticated_without_oauth(config_path: str, doc) -> bool:
     try:
         tokens_raw = doc.get("tokens", {})
         if tokens_raw:
-            store.load_from_config({k: dict(v) for k, v in tokens_raw.items()})
+            store.load_from_config(tokens_raw)
     except Exception as exc:
         # the server logs it and goes on without a token
         logger.warning("oauth_disable: [tokens.*] does not load: %s", exc)

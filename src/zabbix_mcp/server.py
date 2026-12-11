@@ -2686,7 +2686,7 @@ def _graph_picture(rendered: str) -> tuple[dict[str, Any], str, str] | None:
     return summary, head, encoded
 
 
-def _oauth_client_from_config(cid: str, body: Any) -> Any:
+def _oauth_client_from_config(cid: str, body: Any, default_scopes: list[str] | None = None) -> Any:
     """One ``[oauth_clients.<id>]`` table as the client the provider keeps.
 
     A block the server wrote at registration carries everything. One written
@@ -2707,8 +2707,15 @@ def _oauth_client_from_config(cid: str, body: Any) -> Any:
     refresh_ttl = body.pop("refresh_token_ttl_seconds", None)
     if not body.get("client_id"):
         body["client_id"] = cid
-    if not body.get("token_endpoint_auth_method") and not body.get("client_secret"):
-        body["token_endpoint_auth_method"] = "none"
+    if not body.get("token_endpoint_auth_method"):
+        # with a secret: the method the registration of this server gives out
+        body["token_endpoint_auth_method"] = "client_secret_post" if body.get("client_secret") else "none"
+    if not str(body.get("scope") or "").strip():
+        # A block without a scope would be offered everything at /authorize.
+        # It gets what a client that registers itself gets: [oauth].default_scopes.
+        scopes = [str(s).strip().lower() for s in (default_scopes or []) if str(s).strip()]
+        if scopes and "*" not in scopes:
+            body["scope"] = " ".join(dict.fromkeys(scopes))
     ci = OAuthClientInformationFull.model_validate(body)
     if allowed_ips:
         object.__setattr__(ci, "_allowed_ips", list(allowed_ips))
@@ -5921,7 +5928,7 @@ def _wire_reload(
     def _tokens(result: Any, info: dict) -> None:
         if "tokens" in info["changed"]:
             tokens = info["raw"].get("tokens") or {}
-            token_store.load_from_config({k: dict(v) for k, v in tokens.items() if isinstance(v, dict)})
+            token_store.load_from_config(tokens)
 
     def _oauth(result: Any, info: dict) -> None:
         if oauth_provider is None:
@@ -6128,7 +6135,7 @@ def run_server(
                 doc = load_config_document(config_path)
                 tokens_raw = doc.get("tokens", {})
                 if tokens_raw:
-                    token_store.load_from_config({k: dict(v) for k, v in tokens_raw.items()})
+                    token_store.load_from_config(tokens_raw)
                     logger.info("Loaded %d MCP tokens from config", token_store.token_count)
     except Exception as e:
         logger.warning("Failed to load tokens from config: %s", e)
@@ -6254,7 +6261,7 @@ def run_server(
                 out: dict[str, Any] = {}
                 for cid, body in raw.items():
                     try:
-                        out[cid] = _oauth_client_from_config(str(cid), body)
+                        out[cid] = _oauth_client_from_config(str(cid), body, list(config.oauth.default_scopes))
                     except Exception as exc:
                         # which fields and why, never what was in them: a
                         # pydantic error quotes the value it refused, and one

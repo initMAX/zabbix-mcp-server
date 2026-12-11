@@ -1071,7 +1071,7 @@ def _expand_tool_groups(tools: list[str]) -> list[str]:
     """Expand group names (e.g. 'monitoring') into individual tool prefixes."""
     expanded: list[str] = []
     for entry in tools:
-        entry = entry.strip().lower()
+        entry = entry.lower()
         if entry in TOOL_GROUPS:
             expanded.extend(TOOL_GROUPS[entry])
         else:
@@ -1151,7 +1151,9 @@ def load_config(path: str | Path) -> AppConfig:
     if tools_raw is not None:
         if not isinstance(tools_raw, list):
             raise ConfigError("'tools' must be a list of tool group names")
-        tools_filter = _expand_tool_groups([str(t) for t in tools_raw])
+        # spaces around an entry are a typo here; token and OAuth scopes are
+        # NOT stripped (a scope that selected nothing must not start to select)
+        tools_filter = _expand_tool_groups([str(t).strip() for t in tools_raw])
         _warn_unknown_tool_entries("tools", tools_raw)
 
     disabled_tools_raw = server_raw.get("disabled_tools")
@@ -1159,7 +1161,7 @@ def load_config(path: str | Path) -> AppConfig:
     if disabled_tools_raw is not None:
         if not isinstance(disabled_tools_raw, list):
             raise ConfigError("'disabled_tools' must be a list of tool group names")
-        disabled_tools_filter = _expand_tool_groups([str(t) for t in disabled_tools_raw])
+        disabled_tools_filter = _expand_tool_groups([str(t).strip() for t in disabled_tools_raw])
         _warn_unknown_tool_entries("disabled_tools", disabled_tools_raw)
 
     # TLS configuration

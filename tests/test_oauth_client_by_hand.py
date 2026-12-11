@@ -111,10 +111,13 @@ class TestBlockTheServerWrote(unittest.TestCase):
         ci = server._oauth_client_from_config("c1", stored)
         self.assertEqual(ci.token_endpoint_auth_method, "client_secret_post")
         self.assertEqual(ci.client_secret, "s3cr3t-of-the-test")
-        # a secret without a method is not turned into a public client
+        # a secret without a method is not turned into a public client: it gets
+        # the method this server gives out at registration (a missing method
+        # loaded and was then refused at /token with "Unsupported auth method: None")
         ci = server._oauth_client_from_config("c2", {"client_id": "c2", "redirect_uris": [REDIRECT],
                                                      "client_secret": "s3cr3t-of-the-test"})
-        self.assertIsNone(ci.token_endpoint_auth_method)
+        self.assertEqual(ci.token_endpoint_auth_method, "client_secret_post")
+        self.assertEqual(ci.client_secret, "s3cr3t-of-the-test")
 
     def test_the_id_inside_the_block_wins(self):
         ci = server._oauth_client_from_config("table-name", {"client_id": "inner", "redirect_uris": [REDIRECT]})

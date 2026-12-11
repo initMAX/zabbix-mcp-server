@@ -131,6 +131,12 @@ class CallerTokenRequired(ValueError):
     """The Zabbix server takes the caller's own Zabbix API token and the request did not bring a usable one."""
 
 
+class RedirectedError(ConnectionError):
+    """Zabbix answered the API call with a redirect. Nothing was applied and
+    the credential was not sent on: the call is neither repeated nor reported
+    as a call with an unknown outcome."""
+
+
 class UnknownOutcomeError(Exception):
     """The connection broke after a method that changes something had been
     sent: Zabbix may or may not have applied it, so it is not sent again."""
@@ -655,7 +661,7 @@ class ClientManager:
             final_url = resp.geturl() if hasattr(resp, "geturl") else None
             if isinstance(final_url, str) and final_url.split("#")[0] != url:
                 # the answer is somebody else's page, not Zabbix's JSON
-                raise ConnectionError(
+                raise RedirectedError(
                     f"Zabbix server '{server}' answered {method} with a redirect to "
                     f"{_redirect_target(final_url)} instead of an API answer. The credential of this call "
                     f"was not sent there. Check [zabbix.{server}].url: it has to be the address the Zabbix "
@@ -850,7 +856,7 @@ class ClientManager:
                 pass
         try:
             return self.call_with_session(server, method, params, token)
-        except urllib.error.HTTPError:
+        except (urllib.error.HTTPError, RedirectedError):
             raise
         except urllib.error.URLError as e:
             reason = getattr(e, "reason", None)

@@ -30,6 +30,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from ipaddress import ip_address, ip_network
+from collections.abc import Mapping
 from typing import Any
 
 from mcp.server.auth.provider import AccessToken
@@ -255,8 +256,21 @@ class TokenStore:
         new_tokens: dict[str, TokenInfo] = {}
         new_by_id: dict[str, TokenInfo] = {}
 
+        # What is not a table is not a token. The callers used to build
+        # {k: dict(v)} first, which raised on a stray `foo = "x"` under
+        # [tokens] (or on tokens = "x") and left the store without any token:
+        # at start the server then ran without authentication.
+        if not isinstance(tokens_config, Mapping):
+            logger.error("[tokens] is %s, not a table of tokens: no token is loaded from it",
+                         type(tokens_config).__name__)
+            tokens_config = {}
+
         for token_id, cfg in tokens_config.items():
-            token_hash = cfg.get("token_hash", "") if isinstance(cfg, dict) else ""
+            if not isinstance(cfg, Mapping):
+                logger.warning("[tokens].%s is %s, not a token table; skipping",
+                               token_id, type(cfg).__name__)
+                continue
+            token_hash = cfg.get("token_hash", "")
             if not token_hash:
                 logger.warning("Token '%s' has no token_hash, skipping", token_id)
                 continue
