@@ -32,7 +32,7 @@ LABEL org.opencontainers.image.url="https://github.com/initMAX/zabbix-mcp-server
 LABEL org.opencontainers.image.documentation="https://github.com/initMAX/zabbix-mcp-server/blob/main/README.md"
 LABEL org.opencontainers.image.vendor="initMAX s.r.o."
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
-LABEL org.opencontainers.image.version="1.47.2"
+LABEL org.opencontainers.image.version="1.48"
 # the official MCP Registry checks this against the name in server.json
 LABEL io.modelcontextprotocol.server.name="io.github.initMAX/zabbix-mcp-server"
 

@@ -3,7 +3,7 @@
   "name": "io.github.initMAX/zabbix-mcp-server",
   "title": "Zabbix MCP Server by initMAX",
   "description": "The complete Zabbix API as MCP tools: 250+ tools, Zabbix 5.0 to 8.0, self-hosted, OAuth 2.1",
-  "version": "1.47.2",
+  "version": "1.48",
   "websiteUrl": "https://github.com/initMAX/zabbix-mcp-server/blob/main/INSTALL.md",
   "repository": {
     "url": "https://github.com/initMAX/zabbix-mcp-server",
@@ -12,7 +12,7 @@
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/initmax/zabbix-mcp-server:1.47.2",
+      "identifier": "ghcr.io/initmax/zabbix-mcp-server:1.48",
       "transport": {
         "type": "stdio"
       },

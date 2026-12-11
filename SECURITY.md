@@ -174,7 +174,7 @@ Fixes, security fixes included, are released as a new version; older versions ar
 
 | Version | Supported |
 |---|---|
-| 1.47.2 (latest) | Yes |
+| 1.48 (latest) | Yes |
 | 1.30 - 1.47.1 | Upgrade to the latest version |
 | < 1.30 | No |
 

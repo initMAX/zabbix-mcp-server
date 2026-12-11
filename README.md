@@ -582,7 +582,7 @@ A standalone page at `/wizard` (sidebar entry **Client MCP Wizard**) that replac
 2. **Pick an MCP token** - cards show every token whose `allowed_servers` includes the chosen server, plus per-token scope chips (groups + individual prefixes), IP restrictions, and expiry. When the MCP server is in no-auth mode, a **Continue without token** card generates a tokenless snippet; when auth is enabled, the **+ Create new token** card chains into `/tokens/create?return_to=/wizard` and comes back with the new token pre-filled via a URL fragment (never sent to the server).
 3. **Pick your AI client** - grid of 20 cards: Claude Code, Claude Desktop / claude.ai, OpenAI Codex, ChatGPT, VS Code / GitHub Copilot, Cursor, Cline, Roo Code, Zed, JetBrains AI Assistant, Gemini CLI, opencode, Kilo, goose, LM Studio, Open WebUI, LibreChat, 5ire, n8n, Generic MCP Client. A card says whether the client can sign in through OAuth.
 
-**Gemini CLI as an extension** (since v1.47.2): `gemini extensions install https://github.com/initMAX/zabbix-mcp-server` asks for the `/mcp` address of your server and a token from its admin portal, and connects Gemini CLI to it. The repository carries the manifest (`gemini-extension.json`); it installs no code, only the connection.
+**Gemini CLI as an extension** (since v1.48): `gemini extensions install https://github.com/initMAX/zabbix-mcp-server` asks for the `/mcp` address of your server and a token from its admin portal, and connects Gemini CLI to it. The repository carries the manifest (`gemini-extension.json`); it installs no code, only the connection.
 4. **Copy the config** - host override picker when `[server].host = 0.0.0.0` (Docker container IPs are de-emphasized with a manual-entry input on top), transport picker with a "detected" badge on the running transport, per-client install instructions on the left, syntax-highlighted snippet on the right with a copy-on-hover overlay icon, download-as-file button, and a matching curl quick-test block. Both code blocks substitute a pasted Bearer token live so the operator can verify before copying.
 
 Where a Zabbix server takes [the caller's own Zabbix token](#calls-under-the-callers-own-zabbix-user-optional), step 4 offers the snippet with the `X-Zabbix-Token` header in the place that client takes custom headers (it is in by default when the picked server refuses calls without it), and says so when a client cannot send one (ChatGPT, a Claude connector, Open WebUI). stdio is explained as what it is: a separate server process the client starts on its own machine.
@@ -626,7 +626,7 @@ docker run -i --rm -v /path/to/config.toml:/etc/zabbix-mcp/config.toml:ro \
   ghcr.io/initmax/zabbix-mcp-server:latest --config /etc/zabbix-mcp/config.toml --transport stdio
 ```
 
-**Without a config file** (since v1.47.2): a platform that starts the container from environment variables alone needs no file. When `/etc/zabbix-mcp/config.toml` does not exist and `ZABBIX_URL` is set, the server writes the file once and starts:
+**Without a config file** (since v1.48): a platform that starts the container from environment variables alone needs no file. When `/etc/zabbix-mcp/config.toml` does not exist and `ZABBIX_URL` is set, the server writes the file once and starts:
 
 ```bash
 docker run -d -p 127.0.0.1:8080:8080 -p 127.0.0.1:9090:9090 -v zabbix-mcp:/etc/zabbix-mcp \
@@ -1053,7 +1053,7 @@ All tools except `health_check` (it reports every server) and `action_confirm` (
 <tr><th width="160">Category</th><th width="340">Tool</th><th>Description</th></tr>
 <tr><td rowspan="9"><strong>Monitoring</strong></td><td><code>problem_get</code></td><td>Get active problems and alerts - the primary tool for checking what is wrong right now</td></tr>
 <tr><td><code>problem_active_get</code> / <code>problem_history_get</code></td><td>What is wrong now (enabled triggers and hosts only), and the problems of a past time range including resolved ones, each with when it was resolved, for how long it lasted and whether it was closed by hand. See <a href="#problems-now-and-in-the-past">Problems: now and in the past</a></td></tr>
-<tr><td><code>graph_render</code></td><td>A Zabbix graph as a PNG: inline as base64, or stored on the MCP server and returned as a link (<a href="#charts-behind-a-link">Charts behind a link</a>)</td></tr>
+<tr><td><code>graph_render</code></td><td>A Zabbix graph as a PNG: as an image the client shows, or stored on the MCP server and returned as a link (<a href="#charts-behind-a-link">Charts behind a link</a>)</td></tr>
 <tr><td><code>event_get</code> / <code>event_acknowledge</code></td><td>Retrieve events and acknowledge, close, or comment on them</td></tr>
 <tr><td><code>history_get</code> / <code>trend_get</code></td><td>Query raw historical metric data or aggregated trends for capacity planning</td></tr>
 <tr><td><code>sla_get</code> / <code>sla_getsli</code></td><td>Manage SLAs and retrieve calculated service availability (SLI) data</td></tr>
@@ -1109,7 +1109,7 @@ In the portal: Settings - MCP Server - "Default Problem Severity", and "Default 
 
 ## Charts behind a link
 
-`graph_render` returns the picture as a base64 data URI. That is a few hundred kB of text in the model's context, and some clients cannot display it. Since v1.47 the tool can store the PNG on the MCP server and answer with a link instead:
+`graph_render` returns the picture as MCP image content, next to a short text with the graph, the period and the size (since v1.48; before that it was a base64 data URI inside the text, which a model cannot look at; `raw_json=true` still returns that form). A picture still travels through the conversation, and some clients do not show image content. Since v1.47 the tool can store the PNG on the MCP server and answer with a link instead:
 
 ```toml
 [charts]

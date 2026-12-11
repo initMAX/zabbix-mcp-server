@@ -770,8 +770,8 @@
     <h2 class="settings-section-title"><span aria-hidden="true">&#x1F5BC;&#xFE0F;</span> Charts</h2>
     <div class="form-hint apply-hint" style="margin-bottom:12px;"></div>
     <div class="form-hint" style="margin-bottom:16px;">
-        <code>graph_render</code> returns the picture inline as base64, a few hundred kB of text in the AI
-        client's context, and some clients cannot show it. With chart links on, the tool can store the PNG
+        <code>graph_render</code> returns the picture as image content of its answer: it still travels through
+        the AI client's conversation, and some clients cannot show it. With chart links on, the tool can store the PNG
         on this server and answer with a link instead. <strong>Off by default: the server then writes files
         and serves them to anyone who has the link.</strong>
         {% if current_user_role == 'admin' %}Stored charts are listed on the <a href="/charts">Charts</a> page.{% endif %}

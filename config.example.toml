@@ -619,8 +619,8 @@ compact_output = true
 # =============================================================================
 # Charts behind a link (since v1.47, issue #121)
 # =============================================================================
-# graph_render returns the picture as base64: a few hundred kB of text in the
-# model's context, and some clients cannot show it. With links on, the tool
+# graph_render returns the picture as image content of its answer: it still
+# travels through the conversation, and some clients cannot show it. With links on, the tool
 # can store the PNG on this server and answer with a URL instead
 # (output = "url"); the picture then never enters the conversation.
 #
@@ -646,7 +646,7 @@ compact_output = true
 #                           # 0 = kept until an administrator deletes it
 # max_charts = 200          # stored at once (1 - 5000); the oldest chart that
 #                           # expires makes room, kept charts are never dropped
-# default_output = "image"  # "image" (base64, as always) or "url": what
+# default_output = "image"  # "image" (the picture in the answer) or "url": what
 #                           # graph_render does when the call does not say
 
 # ---------------------------------------------------------------------------

@@ -87,9 +87,11 @@ class TestSwitchOffLooksAtWhatTheServerWouldLoad(_PortalCase):
         self.assertIn("only authentication", self.flash(response))
         self.assertIs(self.doc()["oauth"]["enabled"], True)
 
-    def test_one_bad_token_hash_drops_the_good_token_beside_it(self):
+    def test_one_bad_token_hash_no_longer_drops_the_good_token_beside_it(self):
+        # the loader skips only the token it cannot read (it used to drop all
+        # of them), so the good one still authenticates and OAuth may go
         self.edit(lambda t: t.replace("[oauth_clients.c1]", "[tokens.bad]\ntoken_hash = 12345\n[oauth_clients.c1]"))
-        self.assert_refused()
+        self.assert_switched_off()
 
     def test_an_auth_token_from_an_empty_variable_is_no_token(self):
         os.environ[_VAR] = ""

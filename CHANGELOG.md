@@ -1,13 +1,15 @@
 # Changelog
 
-## v1.47.2 - 2026-12-11
+## v1.48 - 2026-12-11
 
-The container starts from environment variables alone, which is what one-click container platforms need; the entry in the official MCP Registry carries the Docker image; and ten findings of a review of v1.47 are fixed, four of them of medium weight (see Security and Fixed).
+One release for everything since v1.47.1. The container starts from environment variables alone, which is what one-click container platforms need, and the entry in the official MCP Registry carries the Docker image. The rest is the backlog of the project's daily review: 43 findings fixed, each with a regression test, two of them of high weight (a single unreadable token switching off authentication, and a renamed Zabbix server becoming a different default). See Security and Fixed.
 
 ### Upgrading
 
 - **Nothing to change in `config.toml`.**
 - **Tokens with hand-picked scopes see a slightly different tool list**: an extension tool (`problem_history_get`, `graph_render`, `host_status_get`, ...) is listed exactly when the token may call it. A token with `monitoring` gains six tools it could always call but never saw (`graph_render`, `anomaly_detect`, `capacity_forecast`, `item_threshold_search`, `report_generate`, `health_check`) and no longer sees `infrastructure_summary_get`, whose call also needs `template` (group `data_collection`) and was refused; a token with `extensions` alone no longer sees tools it could not call. No token loses a tool it could both see and call.
+- **`graph_render` returns the picture as MCP image content** (a text block with graph, period and size, and an image block) instead of JSON text with a base64 data URI. A model can look at it now; a script that read the `image` field of the JSON passes `raw_json=true` to get the old form. `output="url"` answers as before.
+- **An entry in `tools` or `disabled_tools` is read without surrounding spaces**, so `"users "` now selects the group it names (it selected nothing before), and an entry that selects nothing is warned about at load.
 - **`[oauth].default_scopes` narrower than `["*"]` is now enforced.** A client that registers itself is stored with at most these scopes. A client cut down this way that still sends `scope=*` to `/authorize` gets `invalid_scope`. Clients already stored keep their scope until you change it on the client's page. One change applies with the default `["*"]` too: a client stored with a scope of its own that sends no `scope` to `/authorize` is offered that scope, not the whole catalog.
 
 ### Added
@@ -22,6 +24,12 @@ The container starts from environment variables alone, which is what one-click c
 - **"Switch OAuth off" could leave the MCP endpoint without authentication.** The portal refuses to switch OAuth off while it is the only authentication, but it looked at the text of `config.toml`, not at what the server loads: a `[tokens.x]` without a usable hash, or `auth_token = "${VAR}"` with an empty variable (the shape of the shipped compose file), passed the check. It decides the way the server does at start now.
 - **`[oauth].default_scopes` was not a ceiling**, although the portal and the v1.47 changelog said so: a client could register with `*` and get it, and `/authorize` without `scope` offered every group. Registration is cut down to the list, and a missing `scope` means the scope the client is registered with. A portal user still had to sign in and press Allow, and the role ceiling held.
 
+- **One unreadable `token_hash` switched off authentication.** A `[tokens.x]` whose `token_hash` was not text (a number, for example) made the loader drop every token; with no other authentication the MCP endpoint then answered without a token, and the portal could not revoke tokens. Only that token is skipped now, with a message.
+- **The caller's own Zabbix token (`X-Zabbix-Token`) followed a redirect to another address.** A Zabbix URL that redirects elsewhere received the token; a redirect to a different host is no longer followed with it.
+- **The audit log could hold argument values in the reason of a failed tool call**, although it records argument names only: an error text that quoted a value in a form the masking did not know went in as it was.
+- **The request body limit of the MCP port counted only after the body was read**, so a connection without a token could park up to 4 MiB before it was refused. The body is counted while it is read and a request without a token is answered 401 at once.
+- **`install.sh uninstall` left report files, the certbot hook and private keys** readable by the group of the removed service user. They are removed with the rest.
+
 ### Fixed
 
 - **`graph_render` with `period = "1m"` drew the last minute, not a month**, and `6H` returned the frontend's error picture as a chart: the period went to the Zabbix frontend as written, where `m` is a minute and units are case-sensitive. Months are sent as 30 days each, as the description says. Older than v1.47.
@@ -30,6 +38,20 @@ The container starts from environment variables alone, which is what one-click c
 - **`problem_history_get` refused ISO 8601 and relative times** (`"2026-12-10T22:00:00"`, `"now-1h"`) that the other tools take; `time_from` / `time_till` take them now, read in the time zone of the call.
 - **`problem_history_get` with a `status` filter** could answer `count: 0, truncated: true` without saying that it had searched only the newest part of the range, and its hint always named `time_till`, which with `sortorder = "ASC"` returns the same rows again. The reason now says how many problems were searched and which parameter and value continue.
 - **Portal and loader, odd values**: the "disabled" badge of a user follows the same reading as the login (`disabled = "false"` showed the badge); a `request_timeout` that is no number is said on the server page instead of being shown as 0 and saved as 5; `request_timeout = inf` and `api_token = 12345` in one `[zabbix.<name>]` stopped the whole start with a traceback and now skip that server with a message.
+- **Renaming a Zabbix server in the portal moved it to the end of `config.toml`**, and the first server in the file is the default one: after a rename, calls without `server` went to a different Zabbix. The section keeps its place.
+- **The portal could not add a server, a token or the AI settings when the tables of a kind were not next to each other in `config.toml`** (a hand-edited file); it failed with an internal error.
+- **A hand-written `[oauth_clients.<id>]` as the documentation shows it did not load** (it wanted `client_id` inside and an authentication method); the table name is the client id and a block without a secret is a public client.
+- **The audit of tool calls was not written when the transport came from `--transport`** on the command line, and rows of the same second were listed in reverse order, so Recent Activity showed the oldest of them. The audit search did not find text with diacritics.
+- **Capacity reports read the wrong items on the standard templates** (memory utilization, the exact key before a look-alike, CPU idle not inverted in the network report, `net.if.get.*` of Zabbix 8.0), and the backup report by triggers showed a problem that was still going on as green.
+- **`install.sh update` checked the restarted server on 127.0.0.1 only** and reported a server listening elsewhere as not working; the installer read the MCP port from the first `port =` line of the file, `[admin]` included; `install.sh generate-token test-config` ran `test-config` instead of creating a token of that name.
+- **The portal saved a Zabbix URL the loader refuses**, and the server dropped out on the next reload; the page says why now. A Zabbix URL with an underscore in the host name (a Docker service name) was refused and is accepted.
+- **Calls under the caller's own Zabbix token on Zabbix before 6.4** answered "Not authorized" until the server had learned the Zabbix version by another call.
+- **Usage page**: token names lost their diacritics and different ids could merge into one row; a custom period longer than 1000 days drew an empty chart.
+- **`/health/ready` answered 200 to a token that cannot use any Zabbix server.**
+- **A password with a space at its edge, set on the user's page, did not work at login.**
+- **Tool descriptions**: `source_file` was not described for `configuration_import` and `configuration_importcompare`; `graph_create` did not say that a colour is required, so the first call failed; `extra_params` could not carry `output` for a get tool.
+- **`scripts/restore_trigger_macros.py`** did not restore a trigger where Zabbix had put the value of a macro in quotes.
+- **Documentation corrected where it did not match the code**: `docs/REPORTING.md` described the answer of `report_generate` from before v1.36, `INSTALL.md` advised an `[admin] host` option that does not exist, and several counts and limits in README, `SECURITY.md` and `docs/OAUTH.md`.
 - **Client wizard**: LibreChat with the caller's Zabbix token and several Zabbix servers printed a header the server refuses (one variable per server now); the generic client in OAuth mode lacked the `X-Zabbix-Token` header the page promised; the "Quick test (curl)" caption expected `405` where a working server answers `400` / `401` (or `200` for SSE); a bearer snippet without a picked token shows `YOUR_TOKEN_HERE` instead of no header. `config.example.toml` said 75 tools without writes; it is 85.
 
 ### Changed
