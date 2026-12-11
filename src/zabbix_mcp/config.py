@@ -1039,11 +1039,39 @@ def _int_setting(raw: dict, key: str, default: int, where: str, *, empty_is_defa
         raise ConfigError(f"{where}.{key} must be a whole number, got {value!r}") from None
 
 
+def unknown_tool_entries(entries) -> list[str]:
+    """Entries of ``tools`` / ``disabled_tools`` that select nothing.
+
+    An entry is a group, a tool prefix ("host" for host_get, host_create, ...)
+    or the name of an extension tool. Anything else (a typo, or a whole tool
+    name such as "host_delete") matched no tool and was passed over without
+    a word: a denylist entry that did not deny.
+    """
+    known = set(TOOL_GROUPS)
+    for members in TOOL_GROUPS.values():
+        known.update(members)
+    return [e for e in dict.fromkeys(str(x).strip().lower() for x in entries or ()) if e not in known]
+
+
+def _warn_unknown_tool_entries(key: str, entries) -> None:
+    stray = unknown_tool_entries(entries)
+    if not stray:
+        return
+    effect = ("nothing is switched off by it" if key == "disabled_tools"
+              else "no tool is registered for it")
+    logger.warning(
+        "config: [server].%s entry %s matches no tool group, tool prefix or extension tool; %s. "
+        "The filter goes by prefix: \"host\" stands for host_get, host_create, host_update and "
+        "host_delete together, a single API tool such as \"host_delete\" cannot be named. "
+        "The groups and prefixes are listed in config.example.toml.",
+        key, ", ".join(repr(e) for e in stray), effect)
+
+
 def _expand_tool_groups(tools: list[str]) -> list[str]:
     """Expand group names (e.g. 'monitoring') into individual tool prefixes."""
     expanded: list[str] = []
     for entry in tools:
-        entry = entry.lower()
+        entry = entry.strip().lower()
         if entry in TOOL_GROUPS:
             expanded.extend(TOOL_GROUPS[entry])
         else:
@@ -1124,6 +1152,7 @@ def load_config(path: str | Path) -> AppConfig:
         if not isinstance(tools_raw, list):
             raise ConfigError("'tools' must be a list of tool group names")
         tools_filter = _expand_tool_groups([str(t) for t in tools_raw])
+        _warn_unknown_tool_entries("tools", tools_raw)
 
     disabled_tools_raw = server_raw.get("disabled_tools")
     disabled_tools_filter: list[str] | None = None
@@ -1131,6 +1160,7 @@ def load_config(path: str | Path) -> AppConfig:
         if not isinstance(disabled_tools_raw, list):
             raise ConfigError("'disabled_tools' must be a list of tool group names")
         disabled_tools_filter = _expand_tool_groups([str(t) for t in disabled_tools_raw])
+        _warn_unknown_tool_entries("disabled_tools", disabled_tools_raw)
 
     # TLS configuration
     tls_cert_file = server_raw.get("tls_cert_file")

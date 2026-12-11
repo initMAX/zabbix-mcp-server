@@ -6583,6 +6583,12 @@ def run_server(
         if config.server.disabled_tools:
             parts.append(f"disabled: {', '.join(config.server.disabled_tools)}")
         logger.info("Registered %d tools (%s)", tool_count, "; ".join(parts))
+        # said by the loader as well, but that runs before the log file is
+        # open: an entry that selects nothing has to be in the log an
+        # operator reads next to the line above, which lists it as disabled
+        from zabbix_mcp.config import _warn_unknown_tool_entries
+        _warn_unknown_tool_entries("tools", config.server.tools)
+        _warn_unknown_tool_entries("disabled_tools", config.server.disabled_tools)
     else:
         logger.info("Registered %d tools", tool_count)
 
