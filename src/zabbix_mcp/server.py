@@ -2859,21 +2859,27 @@ def _unknown_arguments_message(
 _INPUT_VALUE_RE = re.compile(r"\s*\[?type=[a-z_]+, input_value=.*?, input_type=[A-Za-z_.]+\]?", re.S)
 
 
-def _argument_strings(value: Any, out: list[str], depth: int = 0) -> None:
-    """Every string and number in the arguments of a call, as text (bounded)."""
+def _argument_strings(value: Any, out: list[str], depth: int = 0) -> bool:
+    """Every string and number in the arguments of a call, as text (bounded).
+    False when the bound was reached and *out* does not hold all of them."""
     if depth > 6 or len(out) > 400:
-        return
+        return False
+    complete = True
     if isinstance(value, dict):
         for key, item in value.items():
-            _argument_strings(item, out, depth + 1)
+            complete = _argument_strings(item, out, depth + 1) and complete
     elif isinstance(value, (list, tuple, set)):
         for item in value:
-            _argument_strings(item, out, depth + 1)
+            complete = _argument_strings(item, out, depth + 1) and complete
     elif isinstance(value, str):
         if value:
             out.append(value)
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
         out.append(str(value))
+    return complete
+
+
+_QUOTED_RE = re.compile(r"""(["'])(.+?)\1""")
 
 
 def _audit_error_text(error: BaseException, arguments: Any, keep: set[str]) -> str:
@@ -2884,13 +2890,33 @@ def _audit_error_text(error: BaseException, arguments: Any, keep: set[str]) -> s
     the argument, Zabbix quotes the object name. So the validator's quoted
     input is cut out, and every argument value that still occurs in the text
     is replaced by ``[argument]`` (names of configured Zabbix servers stay).
+
+    A message also quotes input that is no whole argument value: a tag out of
+    an imported document, a method name this server lowercased, a host name of
+    two letters. So what the message puts in quotes is looked at once more:
+    a quoted piece that is part of an argument (any case), or that is a short
+    argument as a whole, is replaced too - and every quoted piece when the
+    arguments were too many or too deep to collect.
     """
     text = _INPUT_VALUE_RE.sub("", str(error))
     values: list[str] = []
-    _argument_strings(arguments, values)
+    complete = _argument_strings(arguments, values)
     for value in sorted({v for v in values if len(v) >= 3 and v not in keep}, key=len, reverse=True):
         if value in text:
             text = text.replace(value, "[argument]")
+    lowered = {v.lower() for v in values}
+    haystack = "\x00".join(lowered)
+
+    def _quoted(match: re.Match) -> str:
+        inner = match.group(2)
+        if inner in keep or inner == "[argument]":
+            return match.group(0)
+        piece = inner.lower()
+        if not complete or piece in lowered or (len(piece) >= 3 and piece in haystack):
+            return f"{match.group(1)}[argument]{match.group(1)}"
+        return match.group(0)
+
+    text = _QUOTED_RE.sub(_quoted, text)
     text = " ".join(text.split())
     return text if len(text) <= 300 else text[:297] + "..."
 
