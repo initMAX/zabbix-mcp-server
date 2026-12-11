@@ -26,6 +26,9 @@ set -euo pipefail
 INSTALL_DIR="/opt/zabbix-mcp"
 CONFIG_DIR="/etc/zabbix-mcp"
 LOG_DIR="/var/log/zabbix-mcp"
+# generated reports: StateDirectory=zabbix-mcp/reports of the unit below
+STATE_DIR="/var/lib/zabbix-mcp"
+LETSENCRYPT_DIR="/etc/letsencrypt"
 SERVICE_USER="zabbix-mcp"
 SERVICE_NAME="zabbix-mcp-server"
 # Not ${SERVICE_NAME}: the MCP server that ships with Zabbix 8.0 is packaged
@@ -239,7 +242,9 @@ What it does:
     3. Removes /opt/zabbix-mcp (virtualenv, binaries)
     4. Removes /etc/zabbix-mcp (config.toml)
     5. Removes /var/log/zabbix-mcp (logs)
-    6. Removes the 'zabbix-mcp' system user
+    6. Removes /var/lib/zabbix-mcp/reports (generated reports)
+    7. Removes the certbot renewal hook of request-tls; the certificates stay
+    8. Removes the 'zabbix-mcp' system user
 
 Paths:
   Install dir:  /opt/zabbix-mcp
@@ -921,6 +926,50 @@ remove_guard_unit() {
     rm -f "/etc/systemd/system/multi-user.target.wants/${GUARD_NAME}.service"
 }
 
+# What uninstall left behind outside its three directories.
+#
+# The reports: the unit's StateDirectory, PDFs with monitoring data. Only the
+# reports directory is this server's; the parent goes when nothing else is in it.
+remove_report_dir() {
+    if [[ -d "$STATE_DIR/reports" ]]; then
+        rm -rf "$STATE_DIR/reports"
+        rmdir "$STATE_DIR" 2>/dev/null || true
+        ok "Removed $STATE_DIR/reports"
+    fi
+}
+
+# What request-tls did: the certbot hook restarts the unit name
+# zabbix-mcp-server after every renewal (once this server is gone that is the
+# server packaged with Zabbix 8.0, or an error in every renewal), and the
+# Let's Encrypt directories and private keys were handed to the service group.
+# The group is deleted with the user; its number would stay on the keys, for
+# whichever group is given that number next. Certbot's own modes are put back.
+# Has to run while the group still exists.
+remove_tls_grants() {
+    local hook="$LETSENCRYPT_DIR/renewal-hooks/deploy/zabbix-mcp-server.sh"
+    if [[ -f "$hook" ]] && grep -q 'install.sh request-tls' "$hook" 2>/dev/null; then
+        rm -f "$hook"
+        ok "Removed certbot renewal hook $hook"
+    fi
+    local dir found=""
+    for dir in "$LETSENCRYPT_DIR/live" "$LETSENCRYPT_DIR/archive"; do
+        [[ -d "$dir" ]] || continue
+        if [[ -n "$(find "$dir" -maxdepth 0 -group "$SERVICE_USER" 2>/dev/null)" ]]; then
+            chgrp 0 "$dir" && chmod 0700 "$dir" && found=1
+        fi
+    done
+    if [[ -d "$LETSENCRYPT_DIR/archive" ]]; then
+        local key
+        while IFS= read -r -d '' key; do
+            chgrp 0 "$key" && chmod 0600 "$key" && found=1
+        done < <(find "$LETSENCRYPT_DIR/archive" -mindepth 2 -maxdepth 2 -type f -name 'privkey*.pem' -group "$SERVICE_USER" -print0 2>/dev/null)
+    fi
+    if [[ -n "$found" ]]; then
+        ok "Let's Encrypt private keys and directories are root-only again (the certificates are kept)"
+    fi
+    return 0
+}
+
 # Before v1.42 the logrotate config was /etc/logrotate.d/zabbix-mcp-server,
 # the path the Zabbix 8.0 package of the same name ships. Remove it only when
 # it is ours (it rotates /var/log/zabbix-mcp), never the packaged one.
@@ -1564,6 +1613,11 @@ do_uninstall() {
     echo "  - Install dir:      $INSTALL_DIR (virtualenv, binaries)"
     echo "  - Config dir:       $CONFIG_DIR (config.toml)"
     echo "  - Log dir:          $LOG_DIR (server.log and rotated logs)"
+    echo "  - Reports:          $STATE_DIR/reports (generated PDF reports)"
+    if [[ -f "$LETSENCRYPT_DIR/renewal-hooks/deploy/zabbix-mcp-server.sh" ]]; then
+        echo "  - Certbot hook:     $LETSENCRYPT_DIR/renewal-hooks/deploy/zabbix-mcp-server.sh"
+        echo "                      (the certificates stay; their private keys become root-only again)"
+    fi
     echo "  - Logrotate config: $LOGROTATE_FILE"
     echo "  - Sudoers rule:     /etc/sudoers.d/${SERVICE_NAME}"
     echo "  - System user:      $SERVICE_USER"
@@ -1650,6 +1704,11 @@ do_uninstall() {
         rm -rf "$LOG_DIR"
         ok "Removed $LOG_DIR"
     fi
+
+    # Remove what lives outside the three directories: the reports, and what
+    # request-tls set up (before the user and its group go)
+    remove_report_dir
+    remove_tls_grants
 
     # Remove system user
     if id "$SERVICE_USER" &>/dev/null; then
