@@ -8,6 +8,7 @@ Collected for the next release; nothing here is published yet.
 
 - **Calls under the caller's own Zabbix token while Zabbix is down or slow** waited for `request_timeout` twice each: the question for the Zabbix version was repeated before every call. A failed question is not repeated for 30 seconds.
 - **Renaming a Zabbix server that is written with dotted keys or as an inline table** failed with an internal error when the `[zabbix.*]` tables were not next to each other in `config.toml`.
+- **`health_check` did not say which server is which**: the entries are `server_1`, `server_2`, ... and nothing tied them to the configured names. Each entry has a `name` now, the value the `server` parameter of every tool takes; the keys are unchanged.
 
 ### Changed
 

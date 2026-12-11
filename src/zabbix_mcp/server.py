@@ -3790,7 +3790,8 @@ def _register_tools(
     # Health check tool
     async def health_check() -> str:
         """Check the health of the MCP server and its connections to Zabbix servers.
-        Returns the connectivity status of each configured Zabbix server."""
+        Returns the connectivity status of each configured Zabbix server; the
+        'name' of an entry is the value the 'server' parameter of the other tools takes."""
         results: dict[str, Any] = {
             "mcp_server": "ok",
             "zabbix_servers": {},
@@ -3807,6 +3808,8 @@ def _register_tools(
                     if unavailable_reason(api_method, version)
                 )
                 results["zabbix_servers"][label] = {
+                    # the value the 'server' parameter of every tool takes
+                    "name": name,
                     "status": "ok",
                     "zabbix_version": version,
                     "timezone": zone_name(tz),
@@ -3822,7 +3825,7 @@ def _register_tools(
                 # What kind of failure (name resolution, TLS, timeout, credentials, ...)
                 # as the health check sees it; never the message, which can name
                 # hosts and paths.
-                entry: dict[str, Any] = {"status": "error"}
+                entry: dict[str, Any] = {"name": name, "status": "error"}
                 monitor = getattr(config, "_health_monitor", None) if config is not None else None
                 if monitor is not None:
                     try:
