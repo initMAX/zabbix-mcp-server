@@ -58,5 +58,122 @@ class TestHealthCheckNamesItsServers(unittest.TestCase):
         self.assertEqual(servers["server_2"], {"name": "lab", "status": "error"})
 
 
-if __name__ == "__main__":
-    unittest.main()
+
+class _Lab:
+    """host.get, item.get and trend.get of a small Zabbix: hosts in groups, one
+    CPU item per host with one hour of trend."""
+
+    def __init__(self, groups, cpu, version="7.0.5", disabled=()):
+        self.groups = groups            # groupid -> (name, [hostid, ...])
+        self.cpu = cpu                  # hostid -> average
+        self.version = version
+        self.disabled = set(disabled)
+        self.asked: list[tuple[str, dict]] = []
+
+    def get_version(self, server_name):
+        return self.version
+
+    def _host(self, hostid):
+        return {"hostid": hostid, "host": f"h{hostid}", "name": f"Host {hostid}",
+                "status": "1" if hostid in self.disabled else "0"}
+
+    def call(self, server_name, method, params):
+        self.asked.append((method, params))
+        if method == "host.get":
+            ids = set(params.get("hostids") or [h for _n, hs in self.groups.values() for h in hs])
+            for gid in params.get("groupids") or []:
+                ids &= set(self.groups[gid][1])
+            if "groupids" in params and not params["groupids"]:
+                ids = set()
+            if (params.get("filter") or {}).get("status") == 0:
+                ids -= self.disabled
+            if params.get("countOutput"):
+                return str(len(ids))
+            rows = []
+            for hostid in sorted(ids):
+                row = self._host(hostid)
+                for select, key in (("selectHostGroups", "hostgroups"), ("selectGroups", "groups")):
+                    if select in params:
+                        row[key] = [{"groupid": g, "name": n} for g, (n, hs) in self.groups.items() if hostid in hs]
+                rows.append(row)
+            return rows
+        if method == "item.get":
+            return [{"itemid": f"9{h}", "hostid": h, "key_": "system.cpu.util", "name": "CPU"}
+                    for h in params["hostids"] if h in self.cpu]
+        if method == "trend.get":
+            hostid = params["itemids"][0][1:]
+            return [{"clock": "1", "value_avg": str(self.cpu[hostid]), "num": "60"}]
+        raise AssertionError(method)
+
+
+class TestAnomalyDetectForOneHost(unittest.TestCase):
+    """hostid narrowed the group to that one host, and one host has no
+    baseline: every call with hostid ended in "Need at least 2 hosts"."""
+
+    GROUPS = {
+        "2": ("Linux servers", ["10", "11", "12", "13", "14", "15"]),
+        "7": ("Web", ["10", "11", "12"]),
+        "9": ("Pair", ["10", "15"]),
+    }
+    CPU = {"10": 90.0, "11": 10.0, "12": 11.0, "13": 12.0, "14": 9.0, "15": 10.0}
+
+    def run_tool(self, lab=None, **kwargs):
+        from zabbix_mcp.api import extensions
+        self.lab = lab or _Lab(self.GROUPS, self.CPU)
+        return json.loads(extensions.anomaly_detect(self.lab, "main", item_key="system.cpu.util", **kwargs))
+
+    def test_hostid_alone_uses_the_smallest_group_with_three_hosts_and_says_so(self):
+        answer = self.run_tool(hostid="10", threshold=1.0)
+        self.assertNotIn("error", answer)
+        self.assertEqual(answer["group"], {"groupid": "7", "name": "Web", "enabled_hosts": 3})
+        self.assertIn("'Web'", answer["group_chosen"])
+        self.assertIn("Linux servers (2, 6 enabled hosts)", answer["group_chosen"])
+        self.assertIn("hostgroupid", answer["group_chosen"])
+        self.assertEqual(answer["hosts_analyzed"], 3)
+        self.assertEqual(answer["host"]["hostid"], "10")
+        self.assertTrue(answer["host"]["anomalous"])
+        self.assertGreater(answer["host"]["z_score"], 1.0)
+
+    def test_hostid_with_a_group_compares_the_host_with_that_group(self):
+        answer = self.run_tool(hostid="10", hostgroupid="2")
+        self.assertEqual(answer["hosts_analyzed"], 6)
+        self.assertEqual(answer["group"], {"groupid": "2"})
+        self.assertNotIn("group_chosen", answer)
+        self.assertTrue(answer["host"]["anomalous"])
+        self.assertEqual([a["hostid"] for a in answer["anomalies"]], ["10"])
+
+    def test_a_host_outside_the_group_is_refused_with_the_reason(self):
+        answer = self.run_tool(hostid="13", hostgroupid="7")
+        self.assertIn("not an enabled host of host group 7", answer["error"])
+
+    def test_a_host_alone_in_its_groups_is_told_to_name_a_group(self):
+        answer = self.run_tool(_Lab({"3": ("Solo", ["10"])}, self.CPU), hostid="10")
+        self.assertIn("only enabled host", answer["error"])
+        self.assertIn("hostgroupid", answer["error"])
+
+    def test_before_6_2_the_groups_are_asked_for_under_their_old_name(self):
+        answer = self.run_tool(_Lab(self.GROUPS, self.CPU, version="6.0.30"), hostid="10")
+        self.assertEqual(answer["group"]["groupid"], "7")
+        first = self.lab.asked[0][1]
+        self.assertIn("selectGroups", first)
+        self.assertNotIn("selectHostGroups", first)
+
+    def test_a_group_alone_answers_as_before_plus_nothing_about_a_host(self):
+        answer = self.run_tool(hostgroupid="2")
+        self.assertEqual(set(answer), {"anomalies", "hosts_analyzed", "period", "global_mean",
+                                       "global_stddev", "threshold"})
+
+    def test_a_threshold_no_host_can_reach_is_said(self):
+        # 3 hosts: the largest possible z-score is sqrt(2) = 1.41
+        answer = self.run_tool(hostgroupid="7")
+        self.assertEqual(answer["anomalies"], [])
+        self.assertIn("largest possible z-score is 1.41", answer["note"])
+
+    def test_the_descriptions_say_both(self):
+        cfg = AppConfig(server=ServerConfig(), zabbix_servers={"t": ZabbixServerConfig(
+            name="t", url="http://localhost", api_token="x")})
+        mcp = MCPServer(name="test")
+        _register_tools(mcp, ClientManager(cfg))
+        properties = mcp._tool_manager.get_tool("anomaly_detect").parameters["properties"]
+        self.assertIn("sqrt(N-1)", properties["threshold"]["description"])
+        self.assertIn("one of the host's own groups", properties["hostid"]["description"])

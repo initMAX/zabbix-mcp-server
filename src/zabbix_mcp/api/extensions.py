@@ -355,6 +355,73 @@ def graph_render(
 # ---------------------------------------------------------------------------
 
 
+#: how many of a host's groups are sized when one has to be picked
+_BASELINE_GROUPS_MAX = 20
+
+
+def _baseline_group(client_manager: ClientManager, server_name: str, hostid: str) -> dict[str, Any]:
+    """The host group a single host is compared with when the call names none.
+
+    The smallest of the host's groups that has at least three enabled hosts
+    (two hosts always sit at z = +1 and -1, which says nothing); when no group
+    is that large, the largest one. Returns ``groupid``, ``name``,
+    ``enabled_hosts`` and ``chosen`` (a sentence for the answer), or ``error``.
+    Read through host.get only, so the tool needs no scope it did not need.
+    """
+    from zabbix_mcp.api.versions import parse_version
+    version = None
+    try:
+        version = client_manager.get_version(server_name)
+    except Exception:  # noqa: BLE001 - without the version the newer name is asked for
+        logger.debug("anomaly_detect: the Zabbix version could not be read", exc_info=True)
+    parsed = parse_version(version)
+    # host.get calls the list "hostgroups" (selectHostGroups) since 6.2, "groups" before
+    select, key = ("selectGroups", "groups") if parsed is not None and tuple(parsed[:2]) < (6, 2) \
+        else ("selectHostGroups", "hostgroups")
+    found = client_manager.call(server_name, "host.get", {
+        "output": ["hostid", "host", "name", "status"],
+        "hostids": [hostid],
+        select: ["groupid", "name"],
+    })
+    if not found:
+        return {"error": f"Host {hostid} does not exist or is not visible to the Zabbix user of this server."}
+    if str(found[0].get("status", "0")) != "0":
+        return {"error": f"Host {hostid} is disabled: it has no current data to compare."}
+    groups = [g for g in (found[0].get(key) or []) if isinstance(g, dict) and g.get("groupid")]
+    if not groups:
+        return {"error": f"The host groups of host {hostid} could not be read; pass hostgroupid."}
+    sized: list[tuple[int, dict[str, Any]]] = []
+    for group in groups[:_BASELINE_GROUPS_MAX]:
+        count = client_manager.call(server_name, "host.get", {
+            "countOutput": True, "groupids": [str(group["groupid"])], "filter": {"status": 0},
+        })
+        try:
+            sized.append((int(count), group))
+        except (TypeError, ValueError):
+            continue
+    if not sized:
+        return {"error": f"The host groups of host {hostid} could not be sized; pass hostgroupid."}
+    large_enough = sorted((s for s in sized if s[0] >= 3), key=lambda s: (s[0], int(s[1]["groupid"])
+                          if str(s[1]["groupid"]).isdigit() else 0))
+    count, group = large_enough[0] if large_enough else max(sized, key=lambda s: s[0])
+    if count < 2:
+        return {"error": (
+            f"Host {hostid} is the only enabled host in its host group(s) "
+            f"({', '.join(str(g.get('name', g['groupid'])) for _c, g in sized)}): there is nothing to compare it "
+            "with. Pass the hostgroupid of a group of comparable hosts.")}
+    others = [f"{g.get('name', '')} ({g['groupid']}, {c} enabled hosts)" for c, g in sized if g is not group]
+    chosen = (
+        f"hostid was given without hostgroupid: the host is compared with the enabled hosts of "
+        f"'{group.get('name', '')}', the smallest of its groups with at least 3 enabled hosts"
+        if large_enough else
+        f"hostid was given without hostgroupid: the host is compared with the enabled hosts of "
+        f"'{group.get('name', '')}', the largest of its groups (none has 3 enabled hosts)")
+    chosen += (f". Its other groups: {'; '.join(others)}. Pass hostgroupid to choose the baseline."
+               if others else ".")
+    return {"groupid": str(group["groupid"]), "name": str(group.get("name", "")),
+            "enabled_hosts": count, "chosen": chosen}
+
+
 def anomaly_detect(
     client_manager: ClientManager,
     server_name: str,
@@ -370,9 +437,11 @@ def anomaly_detect(
     Args:
         client_manager: The ClientManager instance for Zabbix API access.
         server_name: Name of the target Zabbix server.
-        **kwargs: ``item_key`` (str, required), plus either ``hostgroupid``
-            (str) or ``hostid`` (str).  Optional: ``period`` (str, default
-            ``"7d"``), ``threshold`` (float, default 2.0).
+        **kwargs: ``item_key`` (str, required), plus ``hostgroupid`` (str:
+            every enabled host of the group), ``hostid`` (str: this host
+            against one of its own groups, see ``_baseline_group``) or both
+            (this host against that group).  Optional: ``period`` (str,
+            default ``"7d"``), ``threshold`` (float, default 2.0).
 
     Returns:
         JSON string with ``anomalies`` list, ``hosts_analyzed`` count, and
@@ -402,18 +471,29 @@ def anomaly_detect(
         time_from = now - period_sec
 
         # --- Resolve hosts ---
+        # A host is compared with the other hosts of a group: the one the
+        # call names, else one of the host's own groups. (hostid used to
+        # narrow the group down to that one host, and one host has no
+        # baseline: every such call ended in "need at least 2 hosts".)
+        group_info: dict[str, Any] | None = None
+        if hostid and not hostgroupid:
+            group_info = _baseline_group(client_manager, server_name, str(hostid))
+            if "error" in group_info:
+                return _error_json(group_info["error"])
+            hostgroupid = group_info["groupid"]
         host_params: dict[str, Any] = {
             "output": ["hostid", "host", "name"],
             "filter": {"status": 0},  # enabled hosts only
+            "groupids": [str(hostgroupid)],
         }
-        if hostgroupid:
-            host_params["groupids"] = [str(hostgroupid)]
-        if hostid:
-            host_params["hostids"] = [str(hostid)]
 
         hosts = client_manager.call(server_name, "host.get", host_params)
         if not hosts:
             return _error_json("No enabled hosts found matching the criteria.")
+        if hostid and str(hostid) not in {str(h["hostid"]) for h in hosts}:
+            return _error_json(
+                f"Host {hostid} is not an enabled host of host group {hostgroupid}: it cannot be compared "
+                "with that group. Pass a group the host is in, or hostid alone to use one of its own groups.")
 
         host_map: dict[str, dict[str, str]] = {
             h["hostid"]: {"host": h["host"], "name": h.get("name", h["host"])}
@@ -503,14 +583,48 @@ def anomaly_detect(
 
         anomalies.sort(key=lambda a: abs(a["z_score"]), reverse=True)
 
-        return json.dumps({
+        answer: dict[str, Any] = {
             "anomalies": anomalies,
             "hosts_analyzed": len(host_averages),
             "period": period,
             "global_mean": round(global_mean, 4),
             "global_stddev": round(global_stddev, 4),
             "threshold": threshold,
-        })
+        }
+        # With n hosts no z-score can be larger than sqrt(n - 1): a threshold
+        # above that finds nothing however far one host is from the others.
+        max_z = math.sqrt(n - 1)
+        if threshold > max_z:
+            answer["note"] = (
+                f"With {n} hosts the largest possible z-score is {round(max_z, 2)} (sqrt(n - 1)), below the "
+                f"threshold {threshold}: no host can be reported. Use a lower threshold for a group this small.")
+        if hostid:
+            hid = str(hostid)
+            if hid in host_averages:
+                z = (host_averages[hid] - global_mean) / global_stddev if global_stddev > 0 else 0.0
+                answer["host"] = {
+                    "hostid": hid,
+                    "host": host_map[hid]["host"],
+                    "name": host_map[hid]["name"],
+                    "item": item_names.get(hid, item_key),
+                    "avg_value": round(host_averages[hid], 4),
+                    "z_score": round(z, 4),
+                    "anomalous": abs(z) >= threshold and global_stddev > 0,
+                }
+            else:
+                answer["host"] = {
+                    "hostid": hid,
+                    "host": host_map[hid]["host"],
+                    "name": host_map[hid]["name"],
+                    "note": f"No trend data for an enabled item matching '{item_key}' on this host in the period; "
+                            "the figures describe the other hosts of the group.",
+                }
+        if group_info is not None:
+            answer["group"] = {k: group_info[k] for k in ("groupid", "name", "enabled_hosts")}
+            answer["group_chosen"] = group_info["chosen"]
+        elif hostid:
+            answer["group"] = {"groupid": str(hostgroupid)}
+        return json.dumps(answer, ensure_ascii=False)
 
     except ValueError as exc:
         return _error_json(str(exc))

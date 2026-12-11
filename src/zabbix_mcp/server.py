@@ -3966,19 +3966,21 @@ def _register_tools(
     async def _anomaly_detect(
         *,
         item_key: Annotated[str, Field(description="Item key to analyze, matched as a substring of key_ on every host (e.g. 'system.cpu.util', 'vm.memory.utilization'). " + _ITEM_KEY_RULE)],
-        hostgroupid: Annotated[Optional[str], Field(description="Host group ID (from hostgroup_get) - analyze all hosts in this group. One of hostgroupid or hostid is required.")] = None,
-        hostid: Annotated[Optional[str], Field(description="Single host ID (from host_get) - compare against group baseline. One of hostgroupid or hostid is required.")] = None,
+        hostgroupid: Annotated[Optional[str], Field(description="Host group ID (from hostgroup_get) - analyze all enabled hosts in this group. One of hostgroupid or hostid is required.")] = None,
+        hostid: Annotated[Optional[str], Field(description="Single host ID (from host_get) - compare this host with the other enabled hosts of a group: the group given in hostgroupid (the host must be in it), else one of the host's own groups (the smallest with at least 3 enabled hosts; the answer names it in 'group'). The answer then carries 'host' with this host's average and z-score. One of hostgroupid or hostid is required.")] = None,
         period: Annotated[Optional[str], _period_field("Analysis period (default: '7d')", schema_constraints)] = "7d",
-        threshold: Annotated[Optional[float], Field(description="Z-score threshold for anomaly (default: 2.0 = 2 standard deviations)")] = 2.0,
+        threshold: Annotated[Optional[float], Field(description="Z-score threshold for anomaly (default: 2.0 = 2 standard deviations). With N hosts the largest possible z-score is sqrt(N-1), so a small group needs a lower threshold: 5 hosts reach 2.0 only in the extreme case, 4 hosts at most 1.73, 3 hosts 1.41.")] = 2.0,
         server: Annotated[Optional[str], Field(description=server_desc)] = None,
         raw_json: Annotated[bool, Field(description=_RAW_JSON_PARAM_DESC)] = False,
     ) -> str:
         """Detect anomalous hosts by comparing metric values across a host group.
         Uses z-score analysis on trend data to find hosts that deviate significantly
-        from the group average. Requires at least 2 hosts with data.
+        from the group average. Requires at least 2 hosts with data; with few hosts
+        the default threshold cannot be reached (see threshold).
 
         Needs identifiers resolved beforehand: a host group ID (hostgroup_get) or a
-        host ID (host_get), and an item key that exists on those hosts (item_get)."""
+        host ID (host_get), and an item key that exists on those hosts (item_get).
+        With a host ID the host is compared with the hosts of a group, see hostid."""
         _raw_err = _check_raw_json_allowed(bool(raw_json))
         if _raw_err:
             raise ToolError(_raw_err)
