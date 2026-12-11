@@ -534,8 +534,17 @@ check_permissions() {
 check_health() {
     local port="${1:-$DEFAULT_PORT}"
     local configured_host="${2:-127.0.0.1}"
-    # For curl, always use 127.0.0.1 (0.0.0.0 binds all interfaces, including localhost)
-    local curl_host="127.0.0.1"
+    # Ask the address the server listens on. 0.0.0.0 includes 127.0.0.1 and
+    # "::" includes ::1; a server bound to one address (192.0.2.10, ::1, a host
+    # name) answers on that address only. Asking 127.0.0.1 whatever the host
+    # made every update of such a server end with "the server does not answer".
+    local curl_host="$configured_host"
+    case "$curl_host" in
+        ""|0.0.0.0) curl_host="127.0.0.1" ;;
+        ::)         curl_host="[::1]" ;;
+        \[*)        ;;
+        *:*)        curl_host="[${curl_host}]" ;;
+    esac
 
     # Detect whether TLS is enabled in config.toml (via tls_cert_file)
     # so the health poll hits the right scheme. Before v1.21 we always
@@ -553,7 +562,7 @@ check_health() {
     # finished. Use the correct variable so the TLS detection is a
     # simple opportunistic check, not a hard failure.
     local config_toml="$CONFIG_DIR/config.toml"
-    if [[ -r "$config_toml" ]] && grep -qE '^[[:space:]]*tls_cert_file[[:space:]]*=[[:space:]]*"[^"]+"' "$config_toml" 2>/dev/null; then
+    if [[ -r "$config_toml" ]] && grep -qE "^[[:space:]]*tls_cert_file[[:space:]]*=[[:space:]]*(\"[^\"]+\"|'[^']+')" "$config_toml" 2>/dev/null; then
         scheme="https"
         # Self-signed certs are common in test installs; skip cert
         # validation here since we are hitting the loopback interface.
