@@ -2043,6 +2043,28 @@ def _build_write_tools_set() -> frozenset[str]:
     return frozenset(auto | _WRITE_EXTENSION_TOOLS)
 
 
+# What the call check of each extension tool asks for: the tool_prefix /
+# tool_prefixes of its check_token_authorization. tools/list shows the tool
+# exactly when a call would pass that check. A tool that is not here takes
+# the scope from the method its argument names (action_prepare,
+# action_confirm, zabbix_raw_api_call) and is listed by the "extensions"
+# scope or its own name.
+_EXTENSION_CALL_SCOPES: dict[str, tuple[str, ...]] = {
+    "graph_render": ("graph",),
+    "anomaly_detect": ("host", "item", "trend"),
+    "capacity_forecast": ("host", "item", "trend"),
+    "item_threshold_search": ("item",),
+    "problem_active_get": ("problem",),
+    "problem_history_get": ("problem", "event"),
+    "host_status_get": ("host", "hostinterface", "problem", "trigger", "item"),
+    "hostgroup_overview_get": ("hostgroup", "host", "problem", "trigger"),
+    "infrastructure_summary_get": ("host", "hostgroup", "item", "trigger", "template", "problem"),
+    "item_history_summary_get": ("item", "history", "host"),
+    "report_generate": ("host", "item", "history", "trend", "event", "trigger"),
+    "health_check": (),
+}
+
+
 def _filter_tools_by_token(tools: list) -> list:
     """Trim a tools/list response to what the current token may actually call.
 
@@ -2053,9 +2075,10 @@ def _filter_tools_by_token(tools: list) -> list:
        the full catalog. Otherwise the scope list is expanded via
        ``_expand_tool_groups`` (groups -> prefixes), and only tools
        whose ``tool_name.rsplit("_", 1)[0]`` matches an allowed prefix
-       survive. Extension tools (which carry no underscore-separable
-       prefix) are matched by exact tool name plus an "extensions"
-       group shortcut.
+       survive. An extension tool is shown when the token holds every
+       scope its call check asks for (``_EXTENSION_CALL_SCOPES``); the
+       three whose scope depends on an argument are matched by exact
+       tool name plus an "extensions" group shortcut.
 
     2. **Read-only filter.** Tokens with ``read_only = true`` never
        see write tools (``*_create / *_update / *_delete``, the mass*
@@ -2091,7 +2114,12 @@ def _filter_tools_by_token(tools: list) -> list:
             continue
         # Extension tools: identified by the exact-name list in TOOL_GROUPS
         if t.name in extension_names:
-            if has_extensions_scope or t.name in allowed_prefixes:
+            needed = _EXTENSION_CALL_SCOPES.get(t.name)
+            if needed is not None:
+                # listed when the call would be authorized, not otherwise
+                if all(p in allowed_prefixes for p in needed):
+                    out.append(t)
+            elif has_extensions_scope or t.name in allowed_prefixes:
                 out.append(t)
             continue
         # Regular tools: prefix match (e.g. "host_create" -> "host")

@@ -1794,22 +1794,34 @@ class TestToolsListTokenFilter(unittest.TestCase):
         self.assertNotIn("user_get", names)
         self.assertNotIn("user_create", names)
         self.assertNotIn("action_create", names)
-        self.assertNotIn("graph_render", names)
+        # an extension tool is listed when its call would pass: graph_render
+        # asks for "graph", which monitoring holds
+        self.assertIn("graph_render", names)
+        self.assertNotIn("action_prepare", names)
 
     def test_extensions_scope_brings_in_extension_tools(self):
+        # ... those it can call with it: the tools that take the method as
+        # an argument and health_check. graph_render needs "graph" and
+        # capacity_forecast host + item + trend, as their calls do.
         names = self._filter_with(["extensions"])
-        self.assertIn("graph_render", names)
+        self.assertIn("action_prepare", names)
+        self.assertIn("zabbix_raw_api_call", names)
         self.assertIn("health_check", names)
-        self.assertIn("capacity_forecast", names)
+        self.assertNotIn("graph_render", names)
+        self.assertNotIn("capacity_forecast", names)
         self.assertNotIn("host_get", names)
+        names = self._filter_with(["extensions", "graph"])
+        self.assertIn("graph_render", names)
 
     def test_individual_extension_tool_in_scope(self):
-        # If user grants only graph_render explicitly, only that extension
-        # tool comes back, the rest of "extensions" group stays hidden.
-        names = self._filter_with(["graph_render"])
-        self.assertIn("graph_render", names)
-        self.assertNotIn("health_check", names)
+        # The name of a tool that takes the method as an argument brings in
+        # that tool only; the name of graph_render does not stand in for the
+        # "graph" scope its call asks for.
+        names = self._filter_with(["action_prepare"])
+        self.assertIn("action_prepare", names)
+        self.assertNotIn("zabbix_raw_api_call", names)
         self.assertNotIn("capacity_forecast", names)
+        self.assertNotIn("graph_render", self._filter_with(["graph_render"]))
 
     def test_monitoring_plus_read_only_keeps_only_reads(self):
         names = self._filter_with(["monitoring"], read_only=True)
