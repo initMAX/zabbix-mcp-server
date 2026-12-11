@@ -140,6 +140,18 @@ jobs:
           tar xzf "$archive" mcp-publisher
           rm -f "$archive" "$archive.sigstore.json"
 
+      - name: A semantic version for the registry
+        # The registry sorts by semantic version: "1.48" was not taken as newer
+        # than "1.47.1" and did not become the latest entry. A two-part version
+        # is published as X.Y.0; the image tag in the entry stays as released.
+        run: |
+          set -euo pipefail
+          version="$(jq -r .version server.json)"
+          if [[ "$version" =~ ^[0-9]+\.[0-9]+$ ]]; then
+            jq --arg v "${version}.0" '.version = $v' server.json > server.tmp && mv server.tmp server.json
+          fi
+          echo "registry version: $(jq -r .version server.json), image: $(jq -r '.packages[0].identifier' server.json)"
+
       - name: Authenticate to the MCP Registry
         run: ./mcp-publisher login github-oidc
 
