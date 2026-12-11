@@ -1,0 +1,55 @@
+{
+  "type": 1,
+  "title": "Zabbix MCP Server",
+  "name": "zabbix-mcp-server",
+  "description": "MCP server that gives AI assistants (Claude, ChatGPT, VS Code, Cursor and others) the complete Zabbix API: hosts, triggers, problems, graphs, capacity forecasts and PDF reports. Self-hosted, read-only by default, with an admin portal. Source: https://github.com/initMAX/zabbix-mcp-server",
+  "categories": [
+    "Monitoring",
+    "AI",
+    "Tools"
+  ],
+  "platform": "linux",
+  "logo": "https://raw.githubusercontent.com/initMAX/zabbix-mcp-server/main/src/zabbix_mcp/admin/static/logo-symbol-color.svg",
+  "image": "ghcr.io/initmax/zabbix-mcp-server:latest",
+  "restart_policy": "unless-stopped",
+  "ports": [
+    "8080:8080/tcp",
+    "9090:9090/tcp"
+  ],
+  "volumes": [
+    {
+      "container": "/etc/zabbix-mcp"
+    }
+  ],
+  "env": [
+    {
+      "name": "ZABBIX_URL",
+      "label": "Address of your Zabbix frontend",
+      "description": "For example https://zabbix.example.com. Read once, when the configuration is first written into the volume; change it later in the admin portal."
+    },
+    {
+      "name": "ZABBIX_API_TOKEN",
+      "label": "Zabbix API token",
+      "description": "API token of the Zabbix user the server works as (Zabbix: Users - API tokens). A user with read access is enough while writes are off."
+    },
+    {
+      "name": "MCP_AUTH_TOKEN",
+      "label": "Token for MCP clients",
+      "description": "A long random value. Your AI client sends it as 'Authorization: Bearer <token>'. Required, because the MCP port is published."
+    },
+    {
+      "name": "ZABBIX_READ_ONLY",
+      "label": "Read-only",
+      "description": "true: the AI client can only read from Zabbix. false: it can also create, change and delete.",
+      "default": "true"
+    },
+    {
+      "name": "ZABBIX_VERIFY_SSL",
+      "label": "Verify the certificate of Zabbix",
+      "description": "Set to false only for a self-signed certificate of your Zabbix.",
+      "default": "true",
+      "preset": true
+    }
+  ],
+  "note": "The MCP endpoint is <code>http://&lt;your-host&gt;:8080/mcp</code> (Streamable HTTP); send the token above as <code>Authorization: Bearer ...</code>. The admin portal is at <code>http://&lt;your-host&gt;:9090</code>: user <code>admin</code>, and its first password is printed once in the container log, so read the log before signing in. The configuration (<code>config.toml</code>), the portal's users and tokens live in <code>/etc/zabbix-mcp</code>, which the volume covers. The three required values are read only on the first start; after that the file in the volume is the configuration. Both ports are plain HTTP: keep them on a trusted network or put a reverse proxy with HTTPS in front. AGPL-3.0, no paid tier. Docs: <a href=\"https://github.com/initMAX/zabbix-mcp-server/blob/main/INSTALL.md\">INSTALL.md</a>"
+}

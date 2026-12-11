@@ -8,6 +8,8 @@ The container starts from environment variables alone, which is what one-click c
 
 - **A first `config.toml` from environment variables.** When the config file does not exist and `ZABBIX_URL` is set, the server writes it once from `ZABBIX_URL`, `ZABBIX_API_TOKEN` and `MCP_AUTH_TOKEN` (optional: `ZABBIX_SERVER_NAME`, `ZABBIX_READ_ONLY`, `ZABBIX_VERIFY_SSL`, `MCP_PUBLIC_URL`) and starts. The two tokens stay in the environment, the file only refers to them. `MCP_AUTH_TOKEN` is required, because that config listens on every interface of the container. An existing file is never touched, and an installation with its own `config.toml` sees no difference. Table of the variables in the README, Docker section.
 
+- **`deploy/portainer-template.json`**: a Portainer app template for the image (the three variables, the two ports, a volume for `/etc/zabbix-mcp`).
+
 ### Changed
 
 - **The MCP Registry entry of v1.47.1 was published without the image** (the image could not be public at that moment); the README said otherwise. From this version the entry describes `ghcr.io/initmax/zabbix-mcp-server` as the README says.
