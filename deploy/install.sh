@@ -2710,10 +2710,10 @@ for arg in "$@"; do
         --without-reporting)
             INSTALL_REPORTING=false
             ;;
-        -T|--test-config|test-config)
+        -T|--test-config)
             COMMAND="test-config"
             ;;
-        install|update|upgrade|uninstall|set-admin-password|generate-token|request-tls|reload)
+        test-config|install|update|upgrade|uninstall|set-admin-password|generate-token|request-tls|reload)
             # after generate-token / request-tls a word is that command's own
             # argument: a token named "update" is a name, not a command
             if [[ "$COMMAND" == "generate-token" || "$COMMAND" == "request-tls" ]]; then
