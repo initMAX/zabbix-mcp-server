@@ -252,7 +252,11 @@ class ZmcpOAuthProvider:
         self._token_store = token_store
         self._login_path = login_path
         self._persist_client = register_client_persister
-        ceiling = [str(s) for s in (registration_scope_ceiling or [])]
+        # blank entries are no scope: [""] must not become a ceiling of "",
+        # which /authorize would read as "everything"
+        # lower case: scope names are lower case everywhere they are compared
+        ceiling = list(dict.fromkeys(
+            str(s).strip().lower() for s in (registration_scope_ceiling or []) if str(s).strip()))
         self._registration_scope_ceiling = ceiling if ceiling and "*" not in ceiling else None
         self._auth_code_ttl = max(60, int(auth_code_ttl_seconds))
         self._access_token_ttl = max(60, int(access_token_ttl_seconds))
@@ -464,9 +468,11 @@ class ZmcpOAuthProvider:
         # (an empty scope would read as "everything" at /authorize). Without
         # regard to case, as the option is read everywhere else.
         if self._registration_scope_ceiling is not None:
-            asked = (client_info.scope or "").split()
-            ceiling = {s.lower() for s in self._registration_scope_ceiling}
-            kept = [s for s in asked if s.lower() in ceiling]
+            # stored in lower case and once each, in the order asked: the SDK
+            # compares scopes exactly, and so does the role cap at consent
+            ceiling = set(self._registration_scope_ceiling)
+            kept = list(dict.fromkeys(
+                s.lower() for s in (client_info.scope or "").split() if s.lower() in ceiling))
             client_info.scope = " ".join(kept or self._registration_scope_ceiling)
         # Mint client_id if the client did not pre-supply one (RFC 7591 §3.2.1).
         if not client_info.client_id:

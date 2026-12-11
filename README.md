@@ -641,7 +641,7 @@ docker run -d -p 127.0.0.1:8080:8080 -p 127.0.0.1:9090:9090 -v zabbix-mcp:/etc/z
 | `ZABBIX_VERIFY_SSL` | `false` for a self-signed certificate of Zabbix. Default `true`. |
 | `MCP_PUBLIC_URL` | The address clients reach the server at, when it is behind a proxy. |
 
-The two tokens are not copied into the file: it refers to them (`"${ZABBIX_API_TOKEN}"`), so they must stay in the environment. Everything else is read once; after that the file is the configuration, edited there or in the admin portal (its first password is in the container log). An existing `config.toml` is never touched. Keep `/etc/zabbix-mcp` on a volume, or the file and the portal's users are gone with the container.
+The Zabbix API token is not copied into the file: the file refers to it (`"${ZABBIX_API_TOKEN}"`), so it must stay in the environment. `MCP_AUTH_TOKEN` is stored as a hash, like every MCP token, and is not read again: changing the variable later changes nothing, tokens are managed in the admin portal. Everything else is read once as well; after that the file is the configuration, edited there or in the admin portal (its first password is in the container log). A set of variables that makes no valid configuration is refused with the reason and leaves no file behind. An existing `config.toml` is never touched. Keep `/etc/zabbix-mcp` on a volume, or the file and the portal's users are gone with the container.
 
 The server is in the official [MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.initMAX/zabbix-mcp-server`.
 

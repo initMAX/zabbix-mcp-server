@@ -13,7 +13,7 @@ import os
 import sys
 import time
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(__file__))

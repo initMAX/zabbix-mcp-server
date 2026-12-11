@@ -70,7 +70,23 @@ class TestSecretsStayInTheEnvironment(_Case):
         self.assertNotIn("zbx-secret-token", text)
         self.assertNotIn("mcp-secret-token", text)
         self.assertIn('api_token = "${ZABBIX_API_TOKEN}"', text)
-        self.assertIn('auth_token = "${MCP_AUTH_TOKEN}"', text)
+
+    def test_the_mcp_token_is_stored_as_its_hash_and_needs_no_variable_later(self):
+        import hashlib
+        self.write()
+        doc = self.doc()
+        self.assertEqual(doc["tokens"]["env"]["token_hash"],
+                         "sha256:" + hashlib.sha256(ENV["MCP_AUTH_TOKEN"].encode()).hexdigest())
+        self.assertNotIn("auth_token", doc["server"], "a reference would stop the start once the variable is gone")
+        self.assertIs(doc["server"]["require_auth"], True)
+
+    def test_the_token_store_accepts_that_token_and_no_other(self):
+        from zabbix_mcp.token_store import TokenStore
+        self.write()
+        store = TokenStore()
+        store.load_from_config(self.doc()["tokens"])
+        self.assertIsNotNone(store.verify(ENV["MCP_AUTH_TOKEN"]))
+        self.assertIsNone(store.verify("something-else-0123456789"))
 
     def test_the_loader_reads_the_file_with_the_tokens_from_the_environment(self):
         self.write()
@@ -112,6 +128,18 @@ class TestWhatIsRefused(_Case):
 
     def test_a_server_name_that_would_break_the_section(self):
         self.assertIn("ZABBIX_SERVER_NAME", self.refused(ZABBIX_SERVER_NAME='x]\n[server'))
+        self.assertIn("ZABBIX_SERVER_NAME", self.refused(ZABBIX_SERVER_NAME="\u00e9"))
+
+    def test_what_the_loader_refuses_leaves_no_file_to_block_the_next_try(self):
+        for bad in ({"MCP_PUBLIC_URL": "https://mcp.example.com/mcp"}, {"ZABBIX_URL": "https://"}):
+            message = self.refused(**bad)
+            self.assertIn("do not make a valid configuration", message)
+            self.assertEqual(os.listdir(self.tmp.name), [], "no temporary file either")
+        self.assertTrue(self.write(), "the corrected variables work at once")
+
+    def test_a_dangling_symlink_is_left_alone(self):
+        os.symlink(os.path.join(self.tmp.name, "nowhere"), self.path)
+        self.assertFalse(self.write())
 
     def test_a_directory_that_cannot_be_written_says_what_to_mount(self):
         self.path = os.path.join(self.tmp.name, "missing-dir", "config.toml")
@@ -132,9 +160,9 @@ class TestTheOptionalVariables(_Case):
         self.assertEqual(doc["server"]["public_url"], "https://mcp.example.com")
 
     def test_a_value_cannot_add_a_key_of_its_own(self):
-        self.write(ZABBIX_URL='https://zabbix.example.com/"\nread_only = false\n#',
-                   MCP_PUBLIC_URL='https://x.example.com"\nhost = "evil')
-        doc = self.doc()
+        text = env_config.render({**ENV, "ZABBIX_URL": 'https://zabbix.example.com/"\nread_only = false\n#',
+                                  "MCP_PUBLIC_URL": 'https://x.example.com"\nhost = "evil'})
+        doc = tomllib.loads(text)
         self.assertIs(doc["zabbix"]["main"]["read_only"], True)
         self.assertEqual(doc["server"]["host"], "0.0.0.0")
         self.assertIn("\n", doc["zabbix"]["main"]["url"])

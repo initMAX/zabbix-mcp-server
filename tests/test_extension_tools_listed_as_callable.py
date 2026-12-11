@@ -58,6 +58,8 @@ ARGUMENTS = {
     "host_status_get": {"host": "web01"},
     "hostgroup_overview_get": {"group": "Linux"},
     "item_history_summary_get": {"itemid": "1"},
+    # registered only where the PDF libraries are installed
+    "report_generate": {"report_type": "availability", "hostgroupid": "1"},
 }
 
 

@@ -192,7 +192,20 @@ class TestTheCeilingWithoutRegardToCase(_Flow):
 
     def test_a_scope_of_the_ceiling_in_another_case_is_kept(self):
         self.assertEqual(self.register("extensions").json()["scope"], "extensions")
-        self.assertEqual(self.register("users").json()["scope"], "Monitoring Extensions")
+        # the whole ceiling, in lower case: that is how scopes are compared at /authorize and at consent
+        self.assertEqual(self.register("users").json()["scope"], "monitoring extensions")
+
+    def test_what_is_stored_is_lower_case_and_once_each(self):
+        self.assertEqual(self.register("MONITORING").json()["scope"], "monitoring")
+        self.assertEqual(self.register("monitoring Monitoring extensions").json()["scope"], "monitoring extensions")
+
+
+class TestABlankEntryIsNoCeilingOfNothing(_Flow):
+    default_scopes = '["", "monitoring"]'
+
+    def test_the_blank_is_dropped_and_the_rest_is_the_ceiling(self):
+        self.assertEqual(self.register("*").json()["scope"], "monitoring")
+        self.assertEqual(self.register(None).json()["scope"], "monitoring")
 
 
 class TestNoCeilingWhereNoneIsConfigured(_Flow):
