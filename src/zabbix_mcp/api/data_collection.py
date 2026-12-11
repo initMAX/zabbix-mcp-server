@@ -472,7 +472,9 @@ _GRAPH_METHODS: list[MethodDef] = [
         tool_name="graph_create",
         description=(
             "Create a new graph. Requires 'name' and 'gitems' (array of graph item objects, each "
-            "referencing an item by 'itemid'). Graphs visualize collected data."
+            "with the 'itemid' of an item and a 'color' as six hex digits - Zabbix refuses a graph "
+            "item without a color), e.g. 'gitems': [{'itemid': '<id>', 'color': '1A7C11'}]. "
+            "Graphs visualize collected data."
         ),
         read_only=False,
         params=CREATE_PARAMS,
@@ -894,7 +896,9 @@ _GRAPHPROTOTYPE_METHODS: list[MethodDef] = [
         api_method="graphprototype.create",
         tool_name="graphprototype_create",
         description=(
-            "Create a new graph prototype. Requires 'name' and 'gitems' referencing item prototypes."
+            "Create a new graph prototype. Requires 'name' and 'gitems' referencing item prototypes, "
+            "each with 'itemid' and a 'color' as six hex digits (Zabbix refuses one without a color), "
+            "e.g. 'gitems': [{'itemid': '<id>', 'color': '1A7C11'}]."
         ),
         read_only=False,
         params=CREATE_PARAMS,
