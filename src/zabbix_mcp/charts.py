@@ -274,8 +274,17 @@ class ChartStore:
         ceiling = max(1, int(max_charts))
         owner = _clean(meta.get("owner"))
         with self._lock:
-            self._ensure_dir()
-            self._load_locked()
+            try:
+                self._ensure_dir()
+                self._load_locked()
+            except OSError as exc:
+                # a directory that cannot be made is the same to the caller
+                # as one that cannot be written: no link, and the path stays
+                # in the log
+                logger.error("Chart directory %s cannot be used: %s", self.directory, exc)
+                raise ChartStoreError(
+                    "The chart cannot be written to the server's data directory "
+                    f"({type(exc).__name__}). See the server log.") from exc
             self._sweep_locked(now)
 
             def drop(entry: ChartEntry) -> None:
