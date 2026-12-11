@@ -106,6 +106,10 @@ _MACRO = re.compile(trigger_expressions.USER_MACRO)
 _NUMBER = re.compile(r"-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[KMGTsmhdw]?")
 _IN_BRACKETS = re.compile(r'[^,()\[\]"\s]*')
 _IN_STRING = re.compile(r'(?:[^"\\]|\\.)*')
+# A value that is not a number comes out of Zabbix's expansion as a quoted string where the
+# macro stood unquoted, at the top level or as a function parameter: {$STATE} -> "up", an
+# empty macro -> "", {$STATES} -> "^(1|4)$". Escaped like any text inside a string.
+_QUOTED = r'"(?:[^"\\]|\\.)*"'
 
 
 def _macros_with_position(text: str) -> list[tuple[re.Match, str]]:
@@ -141,8 +145,11 @@ def macros_became_values(old: str, new: str) -> list[tuple[str, str]] | None:
 
     A value is what Zabbix's expansion can put there: a number at the top
     level of the expression, a single parameter inside brackets, any text
-    inside a quoted string. Another macro, a longer expression or a changed
-    context is somebody's edit, not an expansion.
+    inside a quoted string, and at the top level or inside brackets a quoted
+    string as well (what Zabbix makes of a value that is not a number).
+    Another macro, a longer expression or a changed context is somebody's
+    edit, not an expansion. A macro Zabbix could not resolve and put in
+    quotes as it is (8.0) has not gone.
     """
     if old == new:
         return None
@@ -150,13 +157,14 @@ def macros_became_values(old: str, new: str) -> list[tuple[str, str]] | None:
     if not macros:
         return None
     # each macro's place takes the macro itself or a value of the shape that place allows
-    shapes = {"top": _NUMBER, "brackets": _IN_BRACKETS, "string": _IN_STRING}
+    shapes = {"top": f"(?:{_QUOTED}|{_NUMBER.pattern})", "brackets": f"(?:{_QUOTED}|{_IN_BRACKETS.pattern})",
+              "string": _IN_STRING.pattern}
     pattern, position = "", 0
     for macro, where in macros:
         # the macro itself, or a value that is not the macro: with both readings open for a
         # macro that stayed, a trigger with thirty macros would take hours to say "no"
         kept = re.escape(macro.group(0))
-        pattern += re.escape(old[position:macro.start()]) + "(" + kept + "|(?!" + kept + ")" + shapes[where].pattern + ")"
+        pattern += re.escape(old[position:macro.start()]) + "(" + kept + "|(?!" + kept + ")" + shapes[where] + ")"
         position = macro.end()
     pattern += re.escape(old[position:])
     found = re.fullmatch(pattern, new, re.S)
@@ -166,6 +174,11 @@ def macros_became_values(old: str, new: str) -> list[tuple[str, str]] | None:
     for (macro, where), value in zip(macros, found.groups()):
         if value == macro.group(0):
             continue
+        if where != "string" and len(value) >= 2 and value[0] == value[-1] == '"':
+            # quoted by the expansion: the value is what the quotes hold, escaped as in a string
+            value = value[1:-1]
+            if re.sub(r"\\(.)", r"\1", value) == macro.group(0):
+                continue                    # the macro itself in quotes: not resolved, still there
         if "{$" in value:
             return None
         # inside a quoted string the macro's own quotes and backslashes are escaped: the macro as it is meant

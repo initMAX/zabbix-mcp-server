@@ -99,6 +99,43 @@ class TestWhatAnExpansionLooksLike(unittest.TestCase):
         ):
             self.assertIsNone(r.macros_became_values(old, new), (old, new))
 
+    def test_a_value_that_is_no_number_comes_in_quotes(self):
+        # Zabbix's expansion as measured on 6.4.21 and 8.0.0: where the macro stood unquoted, a text
+        # value, an empty one and a regular expression come out as a quoted string
+        for old, new, pairs in (
+            ("last(/h/k)<>{$STATE}", 'last(/h/k)<>"up"', [("{$STATE}", "up")]),
+            ("last(/h/k)<>{$OS} and last(/h/c)>{$MAX}", 'last(/h/k)<>"Linux 6.1" and last(/h/c)>75',
+             [("{$OS}", "Linux 6.1"), ("{$MAX}", "75")]),
+            ("min(/h/k,{$T})>{$WARN}", 'min(/h/k,5m)>""', [("{$T}", "5m"), ("{$WARN}", "")]),
+            ('max(/h/k,5m)<{$W:"{#IF}"}*0.8', 'max(/h/k,5m)<""*0.8', [('{$W:"{#IF}"}', "")]),
+            ('find(/h/k[{#I}],#1,"regexp",{$STATES})', 'find(/h/k[{#I}],#1,"regexp","^(1|4|12)$")', [("{$STATES}", "^(1|4|12)$")]),
+            ("last(/h/k)={$Q}", 'last(/h/k)="a \\"b\\" c"', [("{$Q}", 'a \\"b\\" c')]),      # escaped as inside a string
+        ):
+            self.assertEqual(r.macros_became_values(old, new), pairs, (old, new))
+        values = macros([("{$STATE}", "up"), ("{$WARN}", ""), ("{$Q}", 'a "b" c'), ("{$STATES}", "^(1|4|12)$")])
+        self.assertTrue(r.values_are_the_macros([("{$STATE}", "up"), ("{$WARN}", ""), ("{$Q}", 'a \\"b\\" c'),
+                                                 ("{$STATES}", "^(1|4|12)$")], values))
+        self.assertFalse(r.values_are_the_macros([("{$STATE}", "down")], values))
+
+    def test_a_macro_zabbix_put_in_quotes_unresolved_has_not_gone(self):
+        # 8.0.0 expands a macro nobody defined to the macro in quotes
+        self.assertIsNone(r.macros_became_values("last(/h/k)>{$UNDEF}", 'last(/h/k)>"{$UNDEF}"'))
+        self.assertEqual(r.macros_gone("last(/h/k)>{$UNDEF}", 'last(/h/k)>"{$UNDEF}"'), [])
+        self.assertEqual(r.macros_became_values("last(/h/k)>{$UNDEF} or last(/h/k)>{$MAX}", 'last(/h/k)>"{$UNDEF}" or last(/h/k)>75'),
+                         [("{$MAX}", "75")])
+        self.assertEqual(r.macros_became_values('last(/h/k)>{$U:"c"} or last(/h/k)>{$MAX}', 'last(/h/k)>"{$U:\\"c\\"}" or last(/h/k)>75'),
+                         [("{$MAX}", "75")])
+
+    def test_quotes_do_not_make_an_edit_an_expansion(self):
+        for old, new in (
+            ("last(/h/k)>{$A}", 'last(/h/k)>"{$B}"'),                           # another macro, quoted
+            ("last(/h/k)>{$A}", 'last(/h/k)>"a" or last(/h/k)>"b"'),            # more than one value
+            ("last(/h/k)>{$A}", 'last(/h/k)>"a"+1'),
+            ("avg(/h/k,{$T})>1", 'avg(/h/k,"5m","x")>1'),                       # a parameter added
+            ('find(/h/k,,"like",{$P})=1', 'find(/h/k,,"like","a")=1 or find(/h/k,,"like","b")=1'),
+        ):
+            self.assertIsNone(r.macros_became_values(old, new), (old, new))
+
     def test_where_a_macro_stands(self):
         found = r._macros_with_position('max(/h/k[{$A},"{$B}"],{$C})>{$D} and find(/h/k,,"like","x \\" {$E}")=1')
         self.assertEqual([(m.group(0), where) for m, where in found],
@@ -508,6 +545,21 @@ class TestTheRun(unittest.TestCase):
         left, text = self._run(zabbix, restore=True)
         self.assertEqual((left, zabbix.written), (1, []))
         self.assertIn("REVIEW", text)
+        self.assertIn("not restored: the values written are not the values these macros have now", text)
+
+    def test_a_text_value_zabbix_put_in_quotes_is_restored(self):
+        old, new = "last(/h/k)<>{$STATE} and last(/h/c)>{$MIN}", 'last(/h/k)<>"up" and last(/h/c)>65'
+        zabbix = FakeZabbix([audit(1, "1", old, new)], [trigger("1", new)], parents={"10": ["20"]},
+                            macros=self.MACROS + [{"hostid": "10", "macro": "{$STATE}", "value": "up", "type": "0"}])
+        left, text = self._run(zabbix, restore=True)
+        self.assertEqual((left, zabbix.written), (0, [("trigger.update", {"triggerid": "1", "expression": old})]), text)
+
+    def test_a_quoted_text_that_is_not_the_macro_s_value_is_left_for_a_person(self):
+        old, new = "last(/h/k)<>{$STATE}", 'last(/h/k)<>"down"'
+        zabbix = FakeZabbix([audit(1, "1", old, new)], [trigger("1", new)],
+                            macros=[{"hostid": "10", "macro": "{$STATE}", "value": "up", "type": "0"}])
+        left, text = self._run(zabbix, restore=True)
+        self.assertEqual((left, zabbix.written), (1, []))
         self.assertIn("not restored: the values written are not the values these macros have now", text)
 
     def test_a_global_macro_and_a_template_s_macro_count(self):
