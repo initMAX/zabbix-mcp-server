@@ -163,7 +163,9 @@ def _audit_records():
                         tail.append(line)
         except Exception as e:  # noqa: BLE001 - one unreadable file does not hide the others
             logger.error("Failed to read audit log %s: %s", path, e)
-        for line in tail:
+        # newest line first, like the files: the whole stream is then in the
+        # order the entries were written, backwards (see _read_audit_entries)
+        for line in reversed(tail):
             try:
                 entry = json.loads(line)
             except json.JSONDecodeError:
@@ -205,6 +207,11 @@ def _read_audit_entries(
 
     field, default = _SORT_KEYS.get(sort_by, _SORT_KEYS["timestamp"])
     reverse = sort_order != "asc"
+    # The sort is stable and the stamp has whole seconds: entries of the same
+    # second (a model's burst of tool calls) keep the order they have here.
+    # They arrive newest first; for an ascending view that is turned around.
+    if not reverse:
+        entries.reverse()
     entries.sort(key=lambda e: str(e.get(field, default) or default), reverse=reverse)
     total = len(entries)
     return entries[offset:offset + limit], total
