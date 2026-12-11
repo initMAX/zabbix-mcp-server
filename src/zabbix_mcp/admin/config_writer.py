@@ -299,6 +299,26 @@ def add_config_table(config_path: str | Path, section: str, key: str, data: dict
     logger.info("Added config table [%s.%s]", section, key)
 
 
+def rename_table_header(doc: "tomlkit.TOMLDocument", section: str, old: str, new: str) -> "tomlkit.TOMLDocument | None":
+    """*doc* with ``[section.old]`` called ``[section.new]``, in the same place.
+
+    The order of the tables has a meaning (the first ``[zabbix.*]`` is the
+    default server), and tomlkit cannot rename a key, so the header is
+    rewritten in the text. None when the result is not exactly the same data
+    under the new name (dotted keys, an inline table).
+    """
+    import re
+    _require_tomlkit()
+    header = re.compile(
+        rf"(?m)^([ \t]*\[[ \t]*{re.escape(section)}[ \t]*\.[ \t]*)([\"']?){re.escape(old)}\2(?=[ \t]*[\].])")
+    renamed = tomlkit.parse(header.sub(lambda m: m.group(1) + new, tomlkit.dumps(doc)))
+    before, after = doc.unwrap(), renamed.unwrap()
+    expected = [(new if k == old else k, v) for k, v in before.pop(section, {}).items()]
+    if list(after.pop(section, {}).items()) != expected or after != before:
+        return None
+    return renamed
+
+
 def remove_config_table(config_path: str | Path, section: str, key: str) -> None:
     """Remove a sub-table. Example: remove_config_table(path, "tokens", "my_token")"""
     _require_tomlkit()

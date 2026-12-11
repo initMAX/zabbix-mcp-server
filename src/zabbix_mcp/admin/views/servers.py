@@ -31,6 +31,7 @@ from zabbix_mcp.admin.config_writer import (
     add_config_table,
     load_config_document,
     remove_config_table,
+    rename_table_header,
     save_config_document,
 )
 
@@ -619,16 +620,22 @@ async def server_edit(request: Request) -> Response:
             zabbix[server_name].pop("password", None)
 
         if renamed:
-            # tomlkit has no rename — copy the table data into a new entry
-            # and delete the old one. Preserves all keys (including any
-            # extras like ssl_cert that the form doesn't expose).
-            import tomlkit
-            old_table = zabbix[server_name]
-            new_table = tomlkit.table()
-            for k, v in dict(old_table).items():
-                new_table.add(k, v)
-            zabbix.add(new_name, new_table)
-            del zabbix[server_name]
+            # In place: the first [zabbix.*] table is the default server, so
+            # a renamed one must not move behind the others.
+            in_place = rename_table_header(doc, "zabbix", server_name, new_name)
+            if in_place is not None:
+                doc = in_place
+            else:
+                # Not written as [zabbix.<name>]: copy the data into a new
+                # entry and delete the old one. Preserves all keys (including
+                # any extras like ssl_cert that the form doesn't expose).
+                import tomlkit
+                old_table = zabbix[server_name]
+                new_table = tomlkit.table()
+                for k, v in dict(old_table).items():
+                    new_table.add(k, v)
+                zabbix.add(new_name, new_table)
+                del zabbix[server_name]
 
             # Update tokens that explicitly reference the old name in
             # allowed_servers, so the rename doesn't silently break ACLs.
