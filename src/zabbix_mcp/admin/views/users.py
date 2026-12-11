@@ -239,9 +239,11 @@ async def user_detail(request: Request) -> Response:
                 "danger",
             )
 
-        new_password = str(form.get("password", "")).strip()
-        confirm_password = str(form.get("confirm_password", "")).strip()
-        current_password = str(form.get("current_password", "")).strip()
+        # As typed, like on create and at login: a password may begin or end
+        # with a space.
+        new_password = str(form.get("password", ""))
+        confirm_password = str(form.get("confirm_password", ""))
+        current_password = str(form.get("current_password", ""))
         new_role = str(form.get("role", "")).strip()
         current_role = user.get("role", "viewer")
         disable = str(form.get("disabled", "") or "") == "on"
