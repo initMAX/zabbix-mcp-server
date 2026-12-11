@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.47.2 - 2026-12-11
+
+The container starts from environment variables alone, which is what one-click container platforms need, and the entry in the official MCP Registry now carries the Docker image. Nothing to change on upgrade.
+
+### Added
+
+- **A first `config.toml` from environment variables.** When the config file does not exist and `ZABBIX_URL` is set, the server writes it once from `ZABBIX_URL`, `ZABBIX_API_TOKEN` and `MCP_AUTH_TOKEN` (optional: `ZABBIX_SERVER_NAME`, `ZABBIX_READ_ONLY`, `ZABBIX_VERIFY_SSL`, `MCP_PUBLIC_URL`) and starts. The two tokens stay in the environment, the file only refers to them. `MCP_AUTH_TOKEN` is required, because that config listens on every interface of the container. An existing file is never touched, and an installation with its own `config.toml` sees no difference. Table of the variables in the README, Docker section.
+
+### Changed
+
+- **The MCP Registry entry of v1.47.1 was published without the image** (the image could not be public at that moment); the README said otherwise. From this version the entry describes `ghcr.io/initmax/zabbix-mcp-server` as the README says.
+
 ## v1.47.1 - 2026-12-11
 
 A follow-up of v1.47: a prebuilt Docker image and an entry in the official MCP Registry, Kilo in the client wizard, and the findings of the code scanning and code quality checks that were switched on for the repository with that release (two of them kept secrets out of the log, one fixed `configuration_import`). Nothing to change on upgrade.

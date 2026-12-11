@@ -623,7 +623,27 @@ docker run -i --rm -v /path/to/config.toml:/etc/zabbix-mcp/config.toml:ro \
   ghcr.io/initmax/zabbix-mcp-server:latest --config /etc/zabbix-mcp/config.toml --transport stdio
 ```
 
-The same entry is in the official [MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.initMAX/zabbix-mcp-server`.
+**Without a config file** (since v1.47.2): a platform that starts the container from environment variables alone needs no file. When `/etc/zabbix-mcp/config.toml` does not exist and `ZABBIX_URL` is set, the server writes the file once and starts:
+
+```bash
+docker run -d -p 127.0.0.1:8080:8080 -p 127.0.0.1:9090:9090 -v zabbix-mcp:/etc/zabbix-mcp \
+  -e ZABBIX_URL=https://zabbix.example.com -e ZABBIX_API_TOKEN=<Zabbix API token> \
+  -e MCP_AUTH_TOKEN=<a long random value> ghcr.io/initmax/zabbix-mcp-server:latest
+```
+
+| Variable | Meaning |
+|---|---|
+| `ZABBIX_URL` | Address of the Zabbix frontend. Setting it is what switches this on. |
+| `ZABBIX_API_TOKEN` | API token of the Zabbix user the server works as. Required. |
+| `MCP_AUTH_TOKEN` | The token MCP clients send (`Authorization: Bearer ...`). Required: the generated config listens on every interface of the container. |
+| `ZABBIX_SERVER_NAME` | Name of the Zabbix server in the config. Default `main`. |
+| `ZABBIX_READ_ONLY` | `false` to allow writes. Default `true`. |
+| `ZABBIX_VERIFY_SSL` | `false` for a self-signed certificate of Zabbix. Default `true`. |
+| `MCP_PUBLIC_URL` | The address clients reach the server at, when it is behind a proxy. |
+
+The two tokens are not copied into the file: it refers to them (`"${ZABBIX_API_TOKEN}"`), so they must stay in the environment. Everything else is read once; after that the file is the configuration, edited there or in the admin portal (its first password is in the container log). An existing `config.toml` is never touched. Keep `/etc/zabbix-mcp` on a volume, or the file and the portal's users are gone with the container.
+
+The server is in the official [MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.initMAX/zabbix-mcp-server`.
 
 **Customizing the port and host interface** — create a `.env` file (copy from `.env.example`) and set:
 
