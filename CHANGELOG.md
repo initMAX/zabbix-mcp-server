@@ -1,8 +1,22 @@
 # Changelog
 
-## Unreleased
+## v1.49 - 2026-12-11
 
-Collected for the next release; nothing here is published yet.
+What a call-by-call check of the [Zabbix AI Skills](https://github.com/initMAX/zabbix-ai-skills) against live Zabbix 6.0, 7.0 and 8.0 found in the server: about a thousand tool calls, each answer compared with what the tool's description promises. Nineteen places where the server answered something else, said nothing, or accepted a call that could not work. The package is on PyPI from this release line on.
+
+### Upgrading
+
+- **Nothing to change in `config.toml`.**
+- **A read-only token can no longer call `zabbix_raw_api_call` by name.** The tool was already missing from its tool list; reads through it still went out. Use the dedicated tool (`host_get` for `host.get`). Tokens that may write are not affected.
+- **`configuration_export` answers with an error instead of a cut export** when the export is larger than `response_max_chars` (50 000 characters by default). Export fewer objects per call, ask for JSON (about a quarter smaller), or raise the limit.
+- **Calls that Zabbix accepted and then ignored are refused now**: `proxy_hostid` in a host write on Zabbix 7.0 and later, `event_acknowledge` with a severity change without `severity` or a suppression without `suppress_until`, and `graph_render` with a graph ID that does not exist.
+- **`host_status_get` on Zabbix 5.4 and later** no longer has the host-level `available` key (it was always empty there); availability is on each entry of `interfaces`.
+- **Answers gained keys, none lost a meaning**: `health_check` (`name`), `problem_active_get` (`suppressed`, `suppressed_count`), `problem_history_get` (`returned`, `counts_note`), `item_history_summary_get` (`stats.from_clock`, `to_clock`, `covers_period`), `infrastructure_summary_get` (`monitored_*` and `host_*` counts), `anomaly_detect` (`host`, `group`, `group_chosen`).
+
+### Added
+
+- **`pip install zabbix-mcp-server`**: the package is published to PyPI by the release workflow (trusted publishing, no stored token). v1.48 is there as well.
+- **Labels for Artifact Hub** on the Docker image.
 
 ### Fixed
 

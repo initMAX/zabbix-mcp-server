@@ -181,9 +181,7 @@ class TestSdkSettings(unittest.TestCase):
         from mcp.server.mcpserver import MCPServer
         for host in ("127.0.0.1", "0.0.0.0"):
             app = MCPServer(name="t").streamable_http_app(host=host)
-            manager = next(v for v in vars(app.routes[0].app if hasattr(app.routes[0], "app") else app).values()
-                           if hasattr(v, "security_settings")) if False else None
-            del app, manager
+            del app
         # (the wiring itself is covered by tests/test_bind_host_e2e.py; here: our object has the same content)
         from mcp.server.transport_security import TransportSecuritySettings
         self.assertEqual(server._sdk_transport_settings(None, "localhost").model_dump(),

@@ -1,0 +1,66 @@
+# Installing the Zabbix MCP Server (for an AI agent setting it up)
+
+The server connects an MCP client to a Zabbix frontend. It needs two values from the user: the address of the Zabbix frontend (`ZABBIX_URL`, for example `https://zabbix.example.com`) and a Zabbix API token (`ZABBIX_API_TOKEN`; in Zabbix: Users > API tokens). Ask for them; never invent them.
+
+For a client on the user's own machine, run the server as a local process over stdio. Nothing listens on a port and nothing else has to be installed or configured.
+
+## With Docker
+
+```json
+{
+  "mcpServers": {
+    "zabbix": {
+      "command": "docker",
+      "args": ["run", "-i", "--rm",
+               "-e", "ZABBIX_URL", "-e", "ZABBIX_API_TOKEN",
+               "ghcr.io/initmax/zabbix-mcp-server:latest",
+               "--config", "/etc/zabbix-mcp/config.toml", "--transport", "stdio"],
+      "env": {
+        "ZABBIX_URL": "https://zabbix.example.com",
+        "ZABBIX_API_TOKEN": "<Zabbix API token>"
+      }
+    }
+  }
+}
+```
+
+## With pip (Python 3.10 or newer)
+
+```bash
+python3 -m venv ~/.zabbix-mcp && ~/.zabbix-mcp/bin/pip install zabbix-mcp-server
+mkdir -p ~/.config/zabbix-mcp
+```
+
+```json
+{
+  "mcpServers": {
+    "zabbix": {
+      "command": "~/.zabbix-mcp/bin/zabbix-mcp-server",
+      "args": ["--config", "~/.config/zabbix-mcp/config.toml", "--transport", "stdio"],
+      "env": {
+        "ZABBIX_URL": "https://zabbix.example.com",
+        "ZABBIX_API_TOKEN": "<Zabbix API token>"
+      }
+    }
+  }
+}
+```
+
+Write the two paths out in full (`/home/<user>/...`); a client does not expand `~`. When the config file does not exist, the server writes it once from the two variables and starts.
+
+## Options (environment variables)
+
+| Variable | Meaning |
+|---|---|
+| `ZABBIX_READ_ONLY` | `false` to allow create, update and delete. Default `true`: the server only reads. |
+| `ZABBIX_VERIFY_SSL` | `false` for a self-signed certificate of the Zabbix frontend. Default `true`. |
+
+These are read when the config file is first written; later changes are made in that file.
+
+## Check
+
+Call the tool `health_check`: the Zabbix server is listed with `status` `ok` and its version. `reason` `auth` means the API token is refused, `tls` a certificate the server does not trust, `dns` / `refused` / `timeout` a wrong address.
+
+## A shared server for a team
+
+One server for several users (HTTP, tokens with scopes, OAuth, an admin portal) is installed on a host with `sudo ./deploy/install.sh`; see [INSTALL.md](INSTALL.md). That is not needed for one user and one client.

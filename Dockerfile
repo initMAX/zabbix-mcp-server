@@ -32,7 +32,12 @@ LABEL org.opencontainers.image.url="https://github.com/initMAX/zabbix-mcp-server
 LABEL org.opencontainers.image.documentation="https://github.com/initMAX/zabbix-mcp-server/blob/main/README.md"
 LABEL org.opencontainers.image.vendor="initMAX s.r.o."
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
-LABEL org.opencontainers.image.version="1.48"
+LABEL org.opencontainers.image.version="1.49"
+# Artifact Hub reads these from the image
+LABEL io.artifacthub.package.readme-url="https://raw.githubusercontent.com/initMAX/zabbix-mcp-server/main/README.md"
+LABEL io.artifacthub.package.license="AGPL-3.0-only"
+LABEL io.artifacthub.package.category="monitoring-logging"
+LABEL io.artifacthub.package.keywords="zabbix,mcp,model-context-protocol,monitoring,ai"
 # the official MCP Registry checks this against the name in server.json
 LABEL io.modelcontextprotocol.server.name="io.github.initMAX/zabbix-mcp-server"
 
