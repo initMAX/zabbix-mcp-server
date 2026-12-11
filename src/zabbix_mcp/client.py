@@ -224,6 +224,16 @@ def _newer_than_library(exc: BaseException) -> bool:
     return (major, minor) > tuple(int(x) for x in str(__max_supported__).split("."))
 
 
+def _redirect_target(url: str) -> str:
+    """scheme://host[:port] of *url* for an error message (no path, no query)."""
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(url)
+        return f"{parts.scheme}://{parts.netloc}" if parts.netloc else "another address"
+    except ValueError:
+        return "another address"
+
+
 class ClientManager:
     """Manages connections to multiple Zabbix servers with lazy connect and auto-reconnect.
 
@@ -604,11 +614,12 @@ class ClientManager:
         # into the body params for that method; for everything else
         # we still forward it as a Bearer header.
         headers = {"Content-Type": "application/json-rpc"}
+        bearer = None
         if method != "user.checkAuthentication" and not auth_in_body:
-            headers["Authorization"] = f"Bearer {sessionid}"
+            bearer = f"Bearer {sessionid}"
         if method in ("user.login", "apiinfo.version"):
             # Zabbix refuses these two when they come with credentials
-            headers.pop("Authorization", None)
+            bearer = None
             request.pop("auth", None)
             body = _json.dumps(request).encode("utf-8")
         # The same browser-shaped headers the shared connection sends (see
@@ -629,10 +640,26 @@ class ClientManager:
         except Exception:  # noqa: BLE001 - the call goes out without them
             pass
         req = _urllib_request.Request(url, data=body, headers=headers)
+        if bearer:
+            # Not a header that follows a redirect: urllib sends a request's
+            # ordinary headers on to wherever a 301/302/303 points, another
+            # host included. The credential here is a caller's own session or
+            # API token, and it is for the Zabbix at this URL only (a login
+            # page of an SSO or a WAF in front of Zabbix answers with such a
+            # redirect).
+            req.add_unredirected_header("Authorization", bearer)
         # the same rule as _connect: 0 (or nothing) is the 300 s default. urllib reads
         # timeout=0 as "do not wait at all" and fails before the request is sent.
         timeout = getattr(srv, "request_timeout", 300) or 300
         with _urllib_request.urlopen(req, timeout=timeout, context=ctx) as resp:
+            final_url = resp.geturl() if hasattr(resp, "geturl") else None
+            if isinstance(final_url, str) and final_url.split("#")[0] != url:
+                # the answer is somebody else's page, not Zabbix's JSON
+                raise ConnectionError(
+                    f"Zabbix server '{server}' answered {method} with a redirect to "
+                    f"{_redirect_target(final_url)} instead of an API answer. The credential of this call "
+                    f"was not sent there. Check [zabbix.{server}].url: it has to be the address the Zabbix "
+                    f"API answers on directly (no login page or SSO in front of api_jsonrpc.php).")
             data = _json.loads(resp.read().decode("utf-8"))
         if "error" in data:
             err = data["error"]
