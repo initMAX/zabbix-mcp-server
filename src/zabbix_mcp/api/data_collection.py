@@ -1459,7 +1459,9 @@ _CONFIGURATION_METHODS: list[MethodDef] = [
             "Params: {\"format\": \"yaml\"|\"xml\"|\"json\", \"options\": {\"hosts\": [\"id\"], "
             "\"templates\": [\"id\"], \"host_groups\": [\"id\"], ...}}. Option keys: host_groups, "
             "hosts, images, maps, mediaTypes, template_groups, templates, and on Zabbix 8.0+ also "
-            "dashboards and global_regexes (before 6.2 one key 'groups' for host_groups and template_groups)."
+            "dashboards and global_regexes (before 6.2 one key 'groups' for host_groups and template_groups). "
+            "An export larger than the server's response limit is refused with its size, never returned cut: "
+            "export fewer objects per call."
         ),
         read_only=True,
         params=[

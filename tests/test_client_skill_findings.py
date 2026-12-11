@@ -756,3 +756,52 @@ class TestImportcompareSaysWhatItCovers(unittest.TestCase):
         for words in ("hosts, maps or media types", "new uuids under a name that already exists",
                       "no proof that an import will change nothing"):
             self.assertIn(words, description)
+
+
+class TestAnExportIsNeverReturnedCut(unittest.TestCase):
+    """Above response_max_chars an export was cut in the middle with a
+    "[TRUNCATED ...]" note, as raw text where a smaller one is a JSON string:
+    half a document, useless for an import."""
+
+    SMALL = "zabbix_export:\n  version: '7.0'\n  templates:\n    - template: T\n"
+
+    def export(self, document, tool="configuration_export", max_chars=5000):
+        from mcp.server.mcpserver.exceptions import ToolError
+        cfg = AppConfig(server=ServerConfig(timezone="UTC"), zabbix_servers={"t": ZabbixServerConfig(
+            name="t", url="http://localhost", api_token="x")})
+        mgr = ClientManager(cfg)
+        mcp = MCPServer(name="test")
+        _register_tools(mcp, mgr, response_max_chars=max_chars)
+        params = {"format": "yaml", "options": {"templates": ["10001"]}}
+        arguments = ({"params": params} if tool == "configuration_export"
+                     else {"method": "configuration.export", "params": params})
+        with patch.object(mgr, "call", return_value=document), \
+                patch.object(mgr, "get_version", return_value="7.0.5"), \
+                patch.object(mgr, "get_zabbix_timezone", return_value="UTC"):
+            try:
+                return None, _text(asyncio.run(mcp.call_tool(tool, arguments)))
+            except ToolError as exc:
+                return str(exc), None
+
+    def test_above_the_limit_it_is_an_error_with_the_size_the_limit_and_what_to_do(self):
+        large = self.SMALL + "".join(f"    - item: i{n}\n" for n in range(2000))
+        for tool in ("configuration_export", "zabbix_raw_api_call"):
+            with self.subTest(tool=tool):
+                refusal, text = self.export(large, tool)
+                self.assertIsNone(text, "a cut export was returned")
+                self.assertNotIn("TRUNCATED", refusal)
+                self.assertNotIn("item: i5", refusal, "no part of the export")
+                size = len(json.dumps(large, indent=2, ensure_ascii=False))
+                for words in (f"The export is {size} characters", "at most 5000", "response_max_chars",
+                              "Export fewer objects", "json"):
+                    self.assertIn(words, refusal)
+
+    def test_under_the_limit_the_answer_is_what_it_was(self):
+        refusal, text = self.export(self.SMALL)
+        self.assertIsNone(refusal)
+        self.assertEqual(json.loads(text[text.index('"'):]), self.SMALL, "a JSON string, whole")
+
+    def test_another_long_string_is_still_cut_as_before(self):
+        from zabbix_mcp.server import _refuse_cut_export, _truncate_result
+        _refuse_cut_export("script.execute", "x" * 9000, 5000)      # does not raise
+        self.assertIn("[TRUNCATED", _truncate_result("x" * 9000, max_chars=5000))

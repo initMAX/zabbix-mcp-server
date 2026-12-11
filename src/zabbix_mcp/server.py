@@ -2807,6 +2807,30 @@ def _truncate_result(result: Any, *, max_chars: int = _RESPONSE_MAX_CHARS) -> st
     return _dumps(summary)
 
 
+def _refuse_cut_export(api_method: str, result: Any, max_chars: int) -> None:
+    """An export above the response limit is not returned cut.
+
+    ``_truncate_result`` cuts a string at the limit and appends a note: for
+    an export that is half a YAML / XML / JSON document, which can neither
+    be imported nor read to its end, and it comes back as raw text where
+    an export under the limit is a JSON string. So nothing of it is
+    returned, and the error says how large it is and what to do. Under the
+    limit nothing changes.
+    """
+    if str(api_method).lower() != "configuration.export" or not isinstance(result, str):
+        return
+    # the size it would have in the answer (a JSON string, as under the limit)
+    size = len(json.dumps(result, indent=2, default=str, ensure_ascii=False))
+    if size <= max_chars:
+        return
+    raise ToolError(
+        f"The export is {size} characters and the server returns at most {max_chars} per answer "
+        "(response_max_chars), so it was not returned: an export cut in the middle cannot be imported. "
+        "Export fewer objects per call (one template or host at a time, by ID in 'options'), "
+        "try format \"json\" (usually smaller than yaml or xml), or have the operator raise "
+        "[server].response_max_chars in config.toml (200000 fits a medium template).")
+
+
 def _constrained_field(description: str, schema: dict[str, Any] | None = None):
     """A pydantic ``Field`` whose JSON Schema states *schema* (the allowed
     values) instead of the bare type; ``None`` keeps the bare type."""
@@ -3520,8 +3544,10 @@ def _make_tool_handler(
                 result = dict(result, _note=linkage_note)
             result = add_local_times(result, tz)
             _note = _left_out_note(method_def.api_method, params, zabbix_version) if method_def.read_only else None
+            _max_chars = _live_setting(config, "response_max_chars", response_max_chars)
+            _refuse_cut_export(method_def.api_method, result, _max_chars)
             return _format_result(
-                _truncate_result(result, max_chars=_live_setting(config, "response_max_chars", response_max_chars)),
+                _truncate_result(result, max_chars=_max_chars),
                 raw_json, tz=tz, note=_note)
 
         except ToolError:
@@ -3778,8 +3804,10 @@ def _register_tools(
                     sent = _keep_dates(params, sent)
             result = await asyncio.to_thread(client_manager.call, server_name, method, sent)
             result = add_local_times(result, tz)
+            _max_chars = _live_setting(config, "response_max_chars", response_max_chars)
+            _refuse_cut_export(method, result, _max_chars)
             return _format_result(
-                _truncate_result(result, max_chars=_live_setting(config, "response_max_chars", response_max_chars)),
+                _truncate_result(result, max_chars=_max_chars),
                 raw_json, tz=tz)
         except ToolError:
             raise
