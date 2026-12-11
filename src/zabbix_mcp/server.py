@@ -5266,9 +5266,16 @@ class _McpBodyLimit:
     capped by the MCP SDK itself from 2.2 on (4 MiB); the same figure here
     makes that hold for SDK 2.0 and 2.1 as well and for every other path.
 
-    The body is read up to the limit before the app sees the request, so an
-    oversized one is never parsed, with or without a Content-Length. Only
-    the request is read here: a response stream (SSE) is not touched.
+    The sign-in form is read up to its limit before the app sees the
+    request, so an oversized one is never parsed, with or without a
+    Content-Length. On every other path the body is counted while the app
+    reads it: the app is not kept waiting for a body it may not want. A
+    request without a valid MCP token is answered 401 at once, as before this
+    layer existed; were the body collected here first, every unauthenticated
+    connection could park up to 4 MiB in memory for as long as it withholds
+    the last byte. A body that grows past the limit ends for the app as a
+    disconnect and the client gets the 413. Only the request is read here: a
+    response stream (SSE) is not touched.
     """
 
     LOGIN = 64 * 1024                 # a sign-in form is a few hundred bytes
@@ -5304,6 +5311,9 @@ class _McpBodyLimit:
                         return
                 except ValueError:
                     pass  # not a number: the body itself is counted below
+        if scope.get("path", "") not in self._login_paths:
+            await self._counted(scope, receive, send, limit)
+            return
         pending: list[Any] = []
         size = 0
         while True:
@@ -5324,6 +5334,40 @@ class _McpBodyLimit:
             return await receive()
 
         await self.app(scope, replay, send)
+
+    async def _counted(self, scope: Any, receive: Any, send: Any, limit: int) -> None:
+        """Pass the request on and count its body as the app reads it."""
+        size = 0
+        over = False
+        started = False
+
+        async def counted() -> Any:
+            nonlocal size, over
+            if over:
+                return {"type": "http.disconnect"}
+            message = await receive()
+            if message["type"] == "http.request":
+                size += len(message.get("body", b""))
+                if size > limit:
+                    over = True
+                    return {"type": "http.disconnect"}
+            return message
+
+        async def guarded(message: Any) -> None:
+            nonlocal started
+            if over and not started:
+                return                 # the app's answer to a cut body; the 413 goes out instead
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, counted, guarded)
+        except Exception:
+            if not over or started:
+                raise
+        if over and not started:
+            await self._refuse(send)
 
 
 class _AuthorizeErrorPage:

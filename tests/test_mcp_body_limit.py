@@ -59,7 +59,10 @@ class TestLayer(unittest.TestCase):
 
     def test_without_a_length_the_body_is_counted_as_it_arrives(self):
         chunks = [b"x" * (1024 * 1024)] * 5
-        self.assertEqual(_run(self.L, "/mcp", chunks), (413, b""))
+        status, got = _run(self.L, "/mcp", chunks)
+        self.assertEqual(status, 413)
+        # counted while the app reads: the app has seen no more than the limit
+        self.assertLessEqual(len(got), 4 * 1024 * 1024)
 
     def test_every_other_path_takes_what_the_sdk_takes(self):
         self.assertEqual(_run(self.L, "/mcp", [b"x" * (4 * 1024 * 1024)])[0], 200)
