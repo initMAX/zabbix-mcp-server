@@ -591,9 +591,10 @@ compact_output = true
 #
 # RFC 7591 dynamic client registration on /register. Set false to
 # lock the AS down to manually pre-registered clients only - new
-# clients must then be added by the operator (admin portal -> OAuth
-# Clients -> Register, or by writing an [oauth_clients.<id>] block
-# below by hand).
+# clients must then be added by the operator, by writing an
+# [oauth_clients.<id>] block below by hand (the portal has no form for
+# it): redirect_uris = ["<the client's callback>"] is the mandatory key,
+# <id> is the client id.
 # dynamic_registration_enabled = true
 
 # Per-client overrides + hardening. The id is the OAuth client_id

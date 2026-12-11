@@ -2686,6 +2686,39 @@ def _graph_picture(rendered: str) -> tuple[dict[str, Any], str, str] | None:
     return summary, head, encoded
 
 
+def _oauth_client_from_config(cid: str, body: Any) -> Any:
+    """One ``[oauth_clients.<id>]`` table as the client the provider keeps.
+
+    A block the server wrote at registration carries everything. One written
+    by hand (dynamic registration off, see docs/OAUTH.md) has what an operator
+    knows - a name, the redirect URIs - so the rest is filled in: the name of
+    the table is the client id, and a client without a secret is a public one
+    (``token_endpoint_auth_method = "none"``, PKCE is mandatory anyway).
+    Without them the block was skipped as malformed, or loaded and then
+    refused at /token with "Unsupported auth method: None".
+    """
+    from mcp.shared.auth import OAuthClientInformationFull
+    body = dict(body)
+    # Lift our own extension fields off the raw dict before handing it to the
+    # framework's pydantic model (which rejects unknown keys). Stored back as
+    # private attributes the provider reads off the client object.
+    allowed_ips = body.pop("allowed_ips", None) or []
+    access_ttl = body.pop("access_token_ttl_seconds", None)
+    refresh_ttl = body.pop("refresh_token_ttl_seconds", None)
+    if not body.get("client_id"):
+        body["client_id"] = cid
+    if not body.get("token_endpoint_auth_method") and not body.get("client_secret"):
+        body["token_endpoint_auth_method"] = "none"
+    ci = OAuthClientInformationFull.model_validate(body)
+    if allowed_ips:
+        object.__setattr__(ci, "_allowed_ips", list(allowed_ips))
+    if access_ttl:
+        object.__setattr__(ci, "_access_ttl", int(access_ttl))
+    if refresh_ttl:
+        object.__setattr__(ci, "_refresh_ttl", int(refresh_ttl))
+    return ci
+
+
 def _truncate_result(result: Any, *, max_chars: int = _RESPONSE_MAX_CHARS) -> str:
     """Serialize *result* to JSON, truncating data before serialization so the
     output is always valid JSON.
@@ -6211,7 +6244,6 @@ def run_server(
 
             def _load_clients() -> dict[str, Any]:
                 """Hydrate the in-memory client table from [oauth_clients.*]."""
-                from mcp.shared.auth import OAuthClientInformationFull
                 if not cfg_path_for_oauth:
                     return {}
                 try:
@@ -6221,30 +6253,14 @@ def run_server(
                 raw = doc.get("oauth_clients", {}) or {}
                 out: dict[str, Any] = {}
                 for cid, body in raw.items():
-                    body = dict(body)
-                    # Lift our own extension fields off the raw dict before
-                    # handing it to the framework's pydantic model (which
-                    # rejects unknown keys).  Stored back as private
-                    # attributes the provider reads off the client object.
-                    allowed_ips = body.pop("allowed_ips", None) or []
-                    access_ttl = body.pop("access_token_ttl_seconds", None)
-                    refresh_ttl = body.pop("refresh_token_ttl_seconds", None)
                     try:
-                        ci = OAuthClientInformationFull.model_validate(body)
+                        out[cid] = _oauth_client_from_config(str(cid), body)
                     except Exception as exc:
                         # which fields and why, never what was in them: a
                         # pydantic error quotes the value it refused, and one
                         # of the fields is the client secret
                         logger.warning("Skipping malformed [oauth_clients.%s]: %s", cid,
                                        _validation_summary(exc))
-                        continue
-                    if allowed_ips:
-                        object.__setattr__(ci, "_allowed_ips", list(allowed_ips))
-                    if access_ttl:
-                        object.__setattr__(ci, "_access_ttl", int(access_ttl))
-                    if refresh_ttl:
-                        object.__setattr__(ci, "_refresh_ttl", int(refresh_ttl))
-                    out[cid] = ci
                 return out
 
             def _persist_client(client_info: Any) -> None:

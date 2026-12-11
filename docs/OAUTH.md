@@ -504,7 +504,13 @@ clean slate.
   reflects the real caller, not the proxy.
 - `dynamic_registration_enabled = false` if you do not want random
   callers registering clients against your server. With the flag off,
-  the operator must add `[oauth_clients.<id>]` entries by hand.
+  the operator must add `[oauth_clients.<id>]` entries by hand:
+  `redirect_uris` (the exact callback of the client) is the one
+  mandatory key, `<id>` is the client id to enter in the client, and
+  the client is a public one (PKCE, no secret) unless the block says
+  otherwise. Add `scope = "*"` when the client sends a `scope`
+  parameter: a scope the block does not name is refused with
+  `invalid_scope`. Applied by a reload.
 - Restrict `allowed_hosts` to the legitimate client networks (it is the
   client IP allowlist) and keep `allowed_origins` to the web origins that
   should reach the server. The OAuth endpoints sit behind the same IP
