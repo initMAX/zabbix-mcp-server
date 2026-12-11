@@ -10,7 +10,9 @@
 Availability: a problem that began before the period counts for the part of
 the period it was open in, and problems open at the same time are one outage.
 Backup: a text value is not a success because it contains the digit 1, and a
-period longer than a month keeps its months apart.
+period longer than a month keeps its months apart. Without a backup item the
+days come from the backup triggers: every day a problem was open on is a
+failed day, also when the problem began before the period.
 """
 
 from __future__ import annotations
@@ -69,7 +71,7 @@ class _Zabbix:
                 if rclock is not None and rclock < int(params["problem_time_from"]):
                     continue
             rows.append({
-                "eventid": str(eid), "clock": str(clock),
+                "eventid": str(eid), "clock": str(clock), "value": "1",
                 "r_eventid": f"r{eid}" if rclock is not None else "0",
             })
         return rows
@@ -190,6 +192,45 @@ class TestBackup(unittest.TestCase):
         self.assertEqual(statuses, {"5.10.": False, "5.11.": True, "5.12.": True})
         for key in statuses:
             self.assertIn(key, ctx["days"])
+
+
+def _backup_by_trigger(problems):
+    zbx = _Zabbix(problems, trigger_get=[{"triggerid": "900", "description": "Backup failed"}])
+    ctx = fetch_backup_data(zbx, "prod", {"hostids": ["10"], "period_from": START, "period_to": END})
+    statuses = ctx["backup_matrix"][0]["statuses"]
+    return [day for day in ctx["days"] if not statuses[day]]
+
+
+class TestBackupByTrigger(unittest.TestCase):
+    """No backup item on the host: the matrix comes from its backup triggers."""
+
+    def test_no_problem_is_all_green(self):
+        self.assertEqual(_backup_by_trigger([]), [])
+
+    def test_problem_of_one_day(self):
+        self.assertEqual(_backup_by_trigger([(1, START + 2 * DAY + 3600, START + 2 * DAY + 7200)]), [3])
+
+    def test_every_day_of_a_long_problem_is_failed(self):
+        # failed on the 3rd, fixed on the 6th
+        problems = [(1, START + 2 * DAY + 3600, START + 5 * DAY + 3600)]
+        self.assertEqual(_backup_by_trigger(problems), [3, 4, 5, 6])
+
+    def test_backup_failing_since_before_the_period(self):
+        # failed two days before the period and nobody fixed it
+        self.assertEqual(_backup_by_trigger([(1, START - 2 * DAY, None)]), list(range(1, 11)))
+
+    def test_problem_from_before_the_period_until_its_recovery(self):
+        problems = [(1, START - 2 * DAY, START + DAY + 3600)]
+        self.assertEqual(_backup_by_trigger(problems), [1, 2])
+
+    def test_open_problem_runs_to_the_last_day(self):
+        self.assertEqual(_backup_by_trigger([(1, START + 8 * DAY + 60, None)]), [9, 10])
+
+    def test_problem_over_at_midnight_stays_on_its_day(self):
+        self.assertEqual(_backup_by_trigger([(1, START + 2 * DAY + 3600, START + 3 * DAY)]), [3])
+
+    def test_problem_over_before_the_period(self):
+        self.assertEqual(_backup_by_trigger([(1, START - 5 * DAY, START - 4 * DAY)]), [])
 
 
 if __name__ == "__main__":

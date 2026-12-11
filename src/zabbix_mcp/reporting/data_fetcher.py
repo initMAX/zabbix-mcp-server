@@ -637,28 +637,54 @@ def fetch_backup_data(
 
             if triggers:
                 triggerids = [t["triggerid"] for t in triggers]
+                # Every problem that was open at some moment of the period
+                # (problem_time_*, as in the availability report): time_from /
+                # time_till go by the moment a problem began, so a backup that
+                # failed before the period and stayed failed was all green.
                 events = client_manager.call(
                     server_name,
                     "event.get",
                     {
                         "objectids": triggerids,
-                        "time_from": period_from,
-                        "time_till": period_to,
+                        "problem_time_from": period_from,
+                        "problem_time_till": period_to,
                         "source": 0,
                         "object": 0,
-                        "output": ["clock", "value"],
-                        "sortfield": "clock",
+                        "value": 1,  # PROBLEM
+                        "output": ["eventid", "clock", "r_eventid"],
+                        "sortfield": ["clock"],
                         "sortorder": "ASC",
                     },
                 )
+                recovery_ids = [
+                    e["r_eventid"] for e in events
+                    if e.get("r_eventid") and e["r_eventid"] != "0"
+                ]
+                recovered_at: dict[str, int] = {}
+                if recovery_ids:
+                    for recovery in client_manager.call(
+                        server_name,
+                        "event.get",
+                        {"eventids": recovery_ids, "output": ["eventid", "clock"]},
+                    ):
+                        recovered_at[recovery["eventid"]] = int(recovery["clock"])
 
-                # Track problem days
+                # A day is a problem day when a problem was open on it, not
+                # only on the day the problem began.
                 problem_days: set[int | str | None] = set()
                 for event in events:
-                    ts = int(event["clock"])
-                    dt = datetime.fromtimestamp(ts, tz=zone)
-                    if event.get("value") == "1":  # PROBLEM
-                        problem_days.add(day_label.get((dt.month, dt.day)))
+                    start = max(int(event["clock"]), period_from)
+                    end = period_to  # unresolved: open until the end of the period
+                    if event.get("r_eventid") and event["r_eventid"] != "0":
+                        if event["r_eventid"] not in recovered_at:
+                            continue
+                        end = min(recovered_at[event["r_eventid"]], period_to)
+                    current = datetime.fromtimestamp(start, tz=zone)
+                    # a problem over at midnight sharp did not reach into that day
+                    last = datetime.fromtimestamp(max(start, end - 1), tz=zone)
+                    while (current.year, current.month, current.day) <= (last.year, last.month, last.day):
+                        problem_days.add(day_label.get((current.month, current.day)))
+                        current = current.replace(hour=12, minute=0, second=0) + timedelta(days=1)
 
                 for day in days:
                     statuses[day] = day not in problem_days
