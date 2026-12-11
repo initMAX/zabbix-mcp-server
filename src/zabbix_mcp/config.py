@@ -804,8 +804,11 @@ def _parse_zabbix_server(name: str, srv: object) -> "ZabbixServerConfig":
         # RFC 1123 hostname: labels of [A-Za-z0-9-], 1-63 chars each,
         # total <=253. Reject all-numeric strings that are not valid
         # IPs (catches typos like 0.0.0.0.0.0.0 - too many octets).
+        # An underscore is let through as well: no DNS host name has one,
+        # but Docker and Kubernetes resolve service and container names
+        # that do (http://zabbix_web:8080), and such a URL works.
         if 0 < len(host) <= 253 and _re_url.fullmatch(
-            r"(?!-)[A-Za-z0-9-]{1,63}(?<!-)(\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*", host
+            r"(?!-)[A-Za-z0-9_-]{1,63}(?<!-)(\.(?!-)[A-Za-z0-9_-]{1,63}(?<!-))*", host
         ):
             if not _re_url.fullmatch(r"[0-9.]+", host):
                 is_valid = True
