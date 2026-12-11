@@ -50,6 +50,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
+from zabbix_mcp.api.common import FILTER_EMPTY_STRING
 from zabbix_mcp.api.versions import METHOD_SINCE, is_removed, parse_version
 
 _DATA_FILE = Path(__file__).with_name("get_contracts.json")
@@ -363,7 +364,8 @@ def describe_filter(contract: GetContract) -> str | None:
         f"Return only results whose properties exactly match the given values "
         f"(a single value or a list of values per key). "
         f"Example: {{\"status\": 0}} or {{\"status\": [0, 1]}}. "
-        f"{head}: {_names(props, base=_base(contract))}. Text properties cannot be filtered; use 'search' for them."
+        f"{head}: {_names(props, base=_base(contract))}. Text properties cannot be filtered; use 'search' for them. "
+        f"{FILTER_EMPTY_STRING}"
     )
 
 

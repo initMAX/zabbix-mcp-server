@@ -682,3 +682,25 @@ class TestInfrastructureSummaryCountsWhatRuns(unittest.TestCase):
         description = mcp._tool_manager.get_tool("infrastructure_summary_get").description
         for key in ("monitored_item_count", "host_item_count", "item_count", "templates included"):
             self.assertIn(key, description)
+
+
+class TestFilterSaysWhatAnEmptyStringDoes(unittest.TestCase):
+    """template_get filter {"vendor_name": ""} returned every template: Zabbix
+    ignores an empty-string filter value. The semantics stay, the shared
+    `filter` description says it."""
+
+    def test_every_get_tool_with_a_filter_says_it(self):
+        cfg = AppConfig(server=ServerConfig(), zabbix_servers={"t": ZabbixServerConfig(
+            name="t", url="http://localhost", api_token="x")})
+        mcp = MCPServer(name="test")
+        _register_tools(mcp, ClientManager(cfg))
+        checked = 0
+        for tool in mcp._tool_manager.list_tools():
+            properties = tool.parameters.get("properties", {})
+            if not tool.name.endswith("_get") or "filter" not in properties:
+                continue
+            checked += 1
+            description = properties["filter"]["description"]
+            self.assertIn("An empty string as a value does not match empty fields", description, tool.name)
+            self.assertIn("excludeSearch", description, tool.name)
+        self.assertGreater(checked, 50)

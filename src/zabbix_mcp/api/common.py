@@ -19,6 +19,13 @@
 
 from zabbix_mcp.api.types import ParamDef
 
+# Said on every `filter`: {"vendor_name": ""} reads as "where the vendor is empty",
+# and Zabbix drops an empty-string filter value and answers with every object.
+FILTER_EMPTY_STRING = (
+    "An empty string as a value does not match empty fields (Zabbix ignores it and returns everything): "
+    "to find objects with an empty property use search with excludeSearch, or a count instead."
+)
+
 # Standard parameters for all *.get methods
 COMMON_GET_PARAMS: list[ParamDef] = [
     ParamDef(
@@ -31,7 +38,7 @@ COMMON_GET_PARAMS: list[ParamDef] = [
         "filter", "dict",
         "Return only results that exactly match the given filter. "
         "Object with field names as keys and single value or array of values to match. "
-        "Example: {\"status\": 0} or {\"status\": [0, 1]}",
+        "Example: {\"status\": 0} or {\"status\": [0, 1]}. " + FILTER_EMPTY_STRING,
     ),
     ParamDef(
         "search", "dict",
