@@ -5894,7 +5894,9 @@ def _register_health_routes(mcp: Any, client_manager: ClientManager, health_moni
         report = await asyncio.to_thread(health_monitor.report, names, detail=False)
         return {
             "status": "ok",
-            "health": report["health"],
+            # a token whose allowed_servers names no configured server can use
+            # none: that is "none works" (overall() of nothing says healthy)
+            "health": report["health"] if names else UNHEALTHY,
             "version": _version,
             "uptime_seconds": int(time.time() - health_monitor.started_at),
             "checked_at": report["checked_at"],
