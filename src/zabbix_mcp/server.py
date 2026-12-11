@@ -6429,8 +6429,10 @@ def run_server(
     # with stale PDF payloads; the periodic sweeper is started below.
     object.__setattr__(config, "_task_store", _task_store)
     mcp.usage = usage_stats
-    if config.server.transport != "stdio":
+    if transport != "stdio":
         # over stdio there is one local caller and usually no writable log directory
+        # (the effective transport: --transport may differ from config.server.transport,
+        # whose default is "stdio")
         mcp.audit_config = config
         mcp.audit_clients = client_manager
     logger.info(
