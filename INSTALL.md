@@ -260,7 +260,9 @@ For advanced users who want full control:
 # Create venv
 python3 -m venv /opt/zabbix-mcp/venv
 
-# Install
+# Install from PyPI (since v1.48; "zabbix-mcp-server[reporting]" adds PDF reports)
+/opt/zabbix-mcp/venv/bin/pip install zabbix-mcp-server
+# ... or from a checkout of the repository
 /opt/zabbix-mcp/venv/bin/pip install /path/to/zabbix-mcp-server
 
 # Run

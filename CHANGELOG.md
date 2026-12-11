@@ -25,6 +25,7 @@ Collected for the next release; nothing here is published yet.
 - **`trend_get` said the hours come oldest first**; a live server returned them newest first. `trend.get` has no sort and the order is the one of the database, so the description (and the README) no longer promise one: bound the period with `time_from` / `time_till` and order the rows by `clock`. Nothing changes in what is sent.
 - **`configuration_importcompare` was described as a dry run without its limits.** The Zabbix method answers `[]` for a file of hosts, maps or media types and for objects with new uuids under an existing name (which the import then refuses): the description says that an empty answer is no proof that an import changes nothing or succeeds.
 - **`configuration_export` returned an export cut in the middle** when it was larger than `response_max_chars`: the text ended in a `[TRUNCATED ...]` note and came as raw text where a smaller export is a JSON string. A cut export cannot be imported, so nothing of it is returned now: the call is an error with the size, the limit and what to do (export fewer objects per call, try `json`, raise `response_max_chars`). The same through `zabbix_raw_api_call`. An export under the limit is returned as before.
+- **README and INSTALL.md said the package is not on PyPI.** It is since v1.48: the manual installation shows `pip install zabbix-mcp-server` (and `zabbix-mcp-server[reporting]` for PDF reports) next to the install from a checkout.
 
 ### Changed
 

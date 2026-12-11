@@ -689,6 +689,9 @@ If you prefer to install manually without the deploy script:
 
 ```bash
 python3 -m venv /opt/zabbix-mcp/venv
+# from PyPI (since v1.48; add [reporting] for PDF reports: "zabbix-mcp-server[reporting]")
+/opt/zabbix-mcp/venv/bin/pip install zabbix-mcp-server
+# or from a checkout of this repository
 /opt/zabbix-mcp/venv/bin/pip install /path/to/zabbix-mcp-server
 /opt/zabbix-mcp/venv/bin/zabbix-mcp-server --config /path/to/config.toml
 ```
@@ -1167,7 +1170,9 @@ The `report_generate` tool produces professional PDF reports from Zabbix data. R
 PDF generation requires two extra Python packages. The installer pulls them in automatically when the optional `[reporting]` extra is selected; for manual installs:
 
 ```bash
-# zabbix-mcp-server is not published on PyPI - install from a checkout
+# from PyPI (published there since v1.48)
+pip install "zabbix-mcp-server[reporting]"
+# or from a checkout
 pip install "/path/to/zabbix-mcp-server[reporting]"
 # or add the extras to an existing install
 pip install weasyprint jinja2
