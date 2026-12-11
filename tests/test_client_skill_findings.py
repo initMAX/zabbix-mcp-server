@@ -504,3 +504,49 @@ class TestProblemHistoryCountsAndPaging(unittest.TestCase):
         self.assertNotIn("error", answer)
         self.assertEqual([p["eventid"] for p in answer["problems"]], ["1"])
         self.assertIn("must be before", self.run_tool(events, time_from=self.NOW, time_till=self.NOW - 5)["error"])
+
+
+class TestItemHistoryStatsSayWhatTheyCover(unittest.TestCase):
+    """min / max / avg were computed on the newest `limit` points and read
+    as statistics of the period."""
+
+    NOW = 1_800_000_000
+
+    def run_tool(self, points, **kwargs):
+        from zabbix_mcp.api import extensions
+        # one value a minute, the newest first; the old values are the high ones
+        rows = [{"itemid": "7", "clock": str(self.NOW - 60 * i), "value": "90" if i >= 100 else "10", "ns": "0"}
+                for i in range(points)]
+        self.zabbix = _Scripted({
+            "item.get": [{"itemid": "7", "hostid": "10", "name": "CPU", "key_": "system.cpu.util",
+                          "lastvalue": "10", "units": "%", "value_type": "0"}],
+            "history.get": lambda params: rows[:params["limit"]],
+        })
+        return json.loads(extensions.item_history_summary_get(self.zabbix, "main", itemid="7", **kwargs))
+
+    def test_a_period_with_more_points_than_the_limit_says_so(self):
+        answer = self.run_tool(1440, period="1d")
+        stats = answer["stats"]
+        self.assertEqual((stats["samples"], stats["max"], stats["covers_period"]), (100, 10.0, False))
+        self.assertEqual((stats["to_clock"], stats["from_clock"]), (str(self.NOW), str(self.NOW - 60 * 99)))
+        self.assertEqual(len(answer["history"]), 100)
+        self.assertIn("newest 100", answer["stats_note"])
+        self.assertIn("trend_get", answer["stats_note"])
+
+    def test_a_period_that_fits_is_covered_and_has_no_note(self):
+        answer = self.run_tool(60, period="1h")
+        self.assertEqual((answer["stats"]["samples"], answer["stats"]["covers_period"]), (60, True))
+        self.assertNotIn("stats_note", answer)
+        # exactly the limit is still the whole period
+        answer = self.run_tool(100, period="2h")
+        self.assertTrue(answer["stats"]["covers_period"])
+        self.assertEqual(len(answer["history"]), 100)
+
+    def test_the_description_says_it(self):
+        cfg = AppConfig(server=ServerConfig(), zabbix_servers={"t": ZabbixServerConfig(
+            name="t", url="http://localhost", api_token="x")})
+        mcp = MCPServer(name="test")
+        _register_tools(mcp, ClientManager(cfg))
+        tool = mcp._tool_manager.get_tool("item_history_summary_get")
+        self.assertIn("not necessarily the whole period", tool.description)
+        self.assertIn("computed on these points only", tool.parameters["properties"]["limit"]["description"])

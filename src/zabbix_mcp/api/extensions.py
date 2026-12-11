@@ -1824,6 +1824,11 @@ def item_history_summary_get(
             (default ``"1h"``).
         limit (int, optional): Max history points to include (default
             100).
+
+    The statistics are computed on the points returned, the newest
+    ``limit`` of the period: ``stats.covers_period`` says whether that is
+    the whole period, ``stats.from_clock`` / ``to_clock`` what they span,
+    and ``stats_note`` is there when it is not.
     """
     try:
         period = kwargs.get("period", "1h")
@@ -1859,6 +1864,7 @@ def item_history_summary_get(
         it = items[0]
         value_type = int(it.get("value_type", 0))
         # Only numeric value_types support history aggregation.
+        more = False
         if value_type not in (0, 3):
             history = []
             stats = None
@@ -1870,8 +1876,11 @@ def item_history_summary_get(
                 "time_from": time_from,
                 "sortfield": "clock",
                 "sortorder": "DESC",
-                "limit": limit,
+                # one more than is returned: tells whether the period holds more
+                "limit": limit + 1,
             })
+            more = len(history) > limit
+            history = history[:limit]
             values: list[float] = []
             for h in history:
                 try:
@@ -1886,6 +1895,12 @@ def item_history_summary_get(
                     "avg": sum(values) / len(values),
                     "first_value": values[-1],
                     "last_value": values[0],
+                    # what the figures above were computed on: the points
+                    # returned, which are the whole period only when
+                    # covers_period is true
+                    "from_clock": history[-1].get("clock", ""),
+                    "to_clock": history[0].get("clock", ""),
+                    "covers_period": not more,
                 }
             else:
                 stats = None
@@ -1902,6 +1917,11 @@ def item_history_summary_get(
             },
             "period": period,
             "stats": stats,
+            **({"stats_note": (
+                f"The period '{period}' holds more than limit = {limit} values: min, max and avg cover only the "
+                f"newest {len(history)} of them (from_clock to to_clock), not the whole period. For the whole "
+                "period raise limit or shorten the period; for days or more use trend_get (hourly min / avg / max)."
+            )} if more else {}),
             "history": [
                 {"clock": h.get("clock", ""), "value": h.get("value", "")}
                 for h in (history or [])

@@ -4414,11 +4414,13 @@ def _register_tools(
         host: Annotated[Optional[str], Field(description="Technical host name, exact match (used together with key).")] = None,
         key: Annotated[Optional[str], Field(description="Item key, exact match on key_ (used together with host), e.g. 'system.cpu.load[all,avg1]'. " + _ITEM_KEY_RULE)] = None,
         period: Annotated[Optional[str], _period_field("Time window (default '1h')", schema_constraints)] = "1h",
-        limit: Annotated[Optional[int], Field(description="Max history points to include (default 100).")] = 100,
+        limit: Annotated[Optional[int], Field(description="Max history points to include, newest first (default 100). The statistics are computed on these points only: an item collected every minute fills 100 points in under two hours.")] = 100,
         server: Annotated[Optional[str], Field(description=server_desc)] = None,
         raw_json: Annotated[bool, Field(description=_RAW_JSON_PARAM_DESC)] = False,
     ) -> str:
         """Item metadata + last-N data points + min/max/avg statistics, in one call.
+
+        The statistics cover the points returned (the newest 'limit' values of the period), not necessarily the whole period: stats.samples, from_clock and to_clock say what they cover, stats.covers_period is false and stats_note is present when the period holds more. For the whole of a long period raise limit, or use trend_get.
 
         Use this for 'what was the average load on <host> over the last hour?' / 'show me memory usage trend on <host>'. Replaces the item_get + history_get + manual statistics loop the LLM has to write to answer trend questions.
 
