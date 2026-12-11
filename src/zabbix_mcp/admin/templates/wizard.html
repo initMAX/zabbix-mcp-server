@@ -719,7 +719,7 @@
           <a href="{{ _zt_base }}&zt=0#wiz-caller-token" class="badge wiz-choice {% if not include_zabbix_token %}badge-success{% else %}badge-muted{% endif %}"{% if not include_zabbix_token %} aria-current="true"{% endif %} style="text-decoration:none; padding:4px 10px;">without</a>
         </div>
         {% if include_zabbix_token %}
-        <p>The snippet above and the curl test below carry the header. Replace <code>{{ zabbix_token_placeholder }}</code> with your Zabbix API token (Zabbix: User settings, API tokens){% if _cts | length > 1 %}, once per Zabbix server: a token is only ever sent to the Zabbix that issued it{% endif %}.</p>
+        <p>The snippet above and the curl test below carry the header. {% if zabbix_token_placeholder in snippet %}Replace{% else %}The snippet has no token to replace: {{ selected_client.name }} asks each of its users for their own. In the curl test replace{% endif %} <code>{{ zabbix_token_placeholder }}</code> with your Zabbix API token (Zabbix: User settings, API tokens){% if _cts | length > 1 %}, once per Zabbix server: a token is only ever sent to the Zabbix that issued it{% endif %}.</p>
         {% else %}
         <div class="wiz-code-wrap">
           <div class="wiz-code-box" id="wiz-caller-token-box" tabindex="0" translate="no" role="region" aria-label="X-Zabbix-Token header">X-Zabbix-Token: {{ (caller_token_header | default('')) or '<your Zabbix API token>' }}</div>
@@ -749,7 +749,7 @@
           <span class="wiz-code-header-title">Quick test (<code>curl</code>)</span>
         </div>
         <div class="wiz-code-wrap">
-          <div class="wiz-code-box" id="wiz-curl-box" tabindex="0" translate="no" role="region" aria-label="curl quick test">{% if skip_auth %}curl -i{% if include_zabbix_token %} -H "X-Zabbix-Token: {{ zabbix_token_value }}"{% endif %} {{ url_ctx.url }}{% else %}curl -i -H "Authorization: Bearer YOUR_TOKEN_HERE"{% if include_zabbix_token %} -H "X-Zabbix-Token: {{ zabbix_token_value }}"{% endif %} {{ url_ctx.url }}{% endif %}</div>
+          <div class="wiz-code-box" id="wiz-curl-box" tabindex="0" translate="no" role="region" aria-label="curl quick test">{% if not curl_token %}curl -i{% if include_zabbix_token %} -H "X-Zabbix-Token: {{ zabbix_token_value }}"{% endif %} {{ url_ctx.url }}{% else %}curl -i -H "Authorization: Bearer YOUR_TOKEN_HERE"{% if include_zabbix_token %} -H "X-Zabbix-Token: {{ zabbix_token_value }}"{% endif %} {{ url_ctx.url }}{% endif %}</div>
           <button type="button" class="wiz-code-copy"
                   onclick="copyToClipboard(document.getElementById('wiz-curl-box').textContent.trim(), this)"
                   title="Copy to clipboard" aria-label="Copy curl command">
@@ -760,7 +760,9 @@
           </button>
         </div>
         <div class="wiz-code-caption">
-          {% if effective_auth_mode == "oauth" %}Expected: <code>HTTP/1.1 401</code> with a <code>WWW-Authenticate</code> header (OAuth: the client signs in on first use). A 404 means the server path is wrong.{% elif skip_auth %}Expected: <code>HTTP/1.1 405</code> (GET not allowed on MCP endpoint). Anything other than 405 means the server path is wrong.{% else %}Expected: <code>HTTP/1.1 405</code> (auth OK, GET not allowed) with the token; <code>HTTP/1.1 401</code> without it.{% endif %}
+          {# What the MCP endpoint answers to a plain GET: Streamable HTTP wants a session first (400), SSE opens its stream (200). #}
+          {% set _curl_ok %}{% if transport == "sse" %}<code>HTTP/1.1 200</code> and an event stream that stays open (stop curl with Ctrl+C){% else %}<code>HTTP/1.1 400</code> with <code>Missing session ID</code> (a plain GET opens no MCP session; the server and the path are right){% endif %}{% endset %}
+          {% if effective_auth_mode == "oauth" and not curl_token %}Expected: <code>HTTP/1.1 401</code> with a <code>WWW-Authenticate</code> header (OAuth: the client signs in on first use). A 404 means the server path is wrong.{% elif not curl_token %}Expected: {{ _curl_ok }}. A 404 means the server path is wrong.{% else %}Expected with the token: {{ _curl_ok }}; <code>HTTP/1.1 401</code> without it or with a wrong one. A 404 means the server path is wrong.{% endif %}
         </div>
       </div>
       {% endif %}

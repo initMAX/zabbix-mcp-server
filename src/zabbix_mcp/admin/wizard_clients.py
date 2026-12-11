@@ -651,7 +651,10 @@ Auth:     None{% endif %}""",
             "server": "librechat.yaml (on the LibreChat server)",
         },
         # customUserVars: every LibreChat user enters their own Zabbix API
-        # token once; LibreChat sends it for their requests only.
+        # token once; LibreChat sends it for their requests only. With more
+        # than one Zabbix server taking a caller's token (zabbix_token_vars)
+        # it is one variable per server and the header in its name=token
+        # form: the MCP server refuses a token without a server name then.
         "template": """mcpServers:
   {{ server_key }}:
     type: {% if transport == "http" %}streamable-http{% else %}sse{% endif %}
@@ -659,11 +662,14 @@ Auth:     None{% endif %}""",
     timeout: 300000{% if token or zabbix_token %}
     headers:{% if token %}
       Authorization: "Bearer {{ token }}"{% endif %}{% if zabbix_token %}
-      X-Zabbix-Token: "{% raw %}{{ZABBIX_API_TOKEN}}{% endraw %}"
-    customUserVars:
+      X-Zabbix-Token: "{% if zabbix_token_vars %}{% for v in zabbix_token_vars %}{{ v.name }}={{ '{{' ~ v.var ~ '}}' }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}{% raw %}{{ZABBIX_API_TOKEN}}{% endraw %}{% endif %}"
+    customUserVars:{% if zabbix_token_vars %}{% for v in zabbix_token_vars %}
+      {{ v.var }}:
+        title: "Zabbix API token for {{ v.name }}"
+        description: "Your own Zabbix API token on the Zabbix server {{ v.name }} (Zabbix: User settings, API tokens)"{% endfor %}{% else %}
       ZABBIX_API_TOKEN:
         title: "Zabbix API token"
-        description: "Your own Zabbix API token (Zabbix: User settings, API tokens)"{% endif %}{% endif %}""",
+        description: "Your own Zabbix API token (Zabbix: User settings, API tokens)"{% endif %}{% endif %}{% endif %}""",
         "instructions": [
             "On the LibreChat server open `librechat.yaml`.",
             "Merge the snippet shown here under the top-level `mcpServers:` map.",
@@ -762,7 +768,8 @@ Authorization srv:  {{ origin }}/.well-known/oauth-authorization-server
 Resource metadata:  {{ origin }}/.well-known/oauth-protected-resource
 Authorize:          {{ origin }}/authorize
 Token:              {{ origin }}/token
-Register:           {{ origin }}/register   (RFC 7591 dynamic registration)""",
+Register:           {{ origin }}/register   (RFC 7591 dynamic registration){% if zabbix_token %}
+Header:             X-Zabbix-Token: {{ zabbix_token }}{% endif %}""",
         "oauth_instructions": [
             "A client that implements the MCP authorization specification needs only the URL shown here: it reads the .well-known documents and runs the flow on its own.",
             "A client that wants the endpoints by hand takes them from the snippet shown here.",

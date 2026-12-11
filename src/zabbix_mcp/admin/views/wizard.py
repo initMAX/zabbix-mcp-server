@@ -291,11 +291,13 @@ def _render_snippet(
     token: str,
     auth_mode: str = "bearer",
     zabbix_token: str = "",
+    zabbix_token_vars: list[dict] | None = None,
 ) -> str:
     """Render the per-client config snippet for the chosen auth mode.
 
     ``zabbix_token``: the value of the X-Zabbix-Token header to put into the
     snippet (a placeholder the operator replaces), or "" for none.
+    ``zabbix_token_vars``: see ``_zabbix_token_vars`` (LibreChat only).
 
     For ``auth_mode == "oauth"`` we look up ``oauth_template`` first
     and fall back to the bearer template if the client did not declare
@@ -314,11 +316,35 @@ def _render_snippet(
             origin=origin,
             token=token,
             zabbix_token=zabbix_token,
+            zabbix_token_vars=zabbix_token_vars or [],
             plain_http=_plain_http_elsewhere(url),
         )
     except Exception as exc:
         logger.warning("wizard: snippet render failed: %s", exc)
         return f"# Error rendering snippet: {exc}"
+
+
+def _zabbix_token_vars(names: list[str]) -> list[dict]:
+    """One LibreChat ``customUserVars`` variable per Zabbix server that takes a
+    caller's token, for the ``name=token`` form of X-Zabbix-Token. Empty for
+    fewer than two servers: a single one takes the bare token.
+
+    ``var``: upper-case letters, digits and underscores only, unique.
+    ``name``: the server name as it goes into a double-quoted YAML string.
+    """
+    if len(names) < 2:
+        return []
+    out: list[dict] = []
+    used: set[str] = set()
+    for name in names:
+        base = "ZABBIX_API_TOKEN_" + re.sub(r"[^A-Z0-9]", "_", name.upper())
+        var, n = base, 2
+        while var in used:
+            # "prod-a" and "prod_a" (or "Prod" and "prod") give the same variable
+            var, n = f"{base}_{n}", n + 1
+        used.add(var)
+        out.append({"name": name.replace("\\", "\\\\").replace('"', '\\"'), "var": var})
+    return out
 
 
 def _plain_http_elsewhere(url: str) -> bool:
@@ -553,7 +579,10 @@ async def wizard_view(request: Request) -> Response:
         # YOUR_TOKEN_HERE placeholder JS swaps out client-side.
         if effective_auth_mode == "oauth":
             snippet_token = ""
-        elif skip_auth:
+        elif skip_auth and not auth_enabled:
+            # with authentication on, token=none (set by "Use OAuth" in step 2)
+            # is not "no token": a client without OAuth, or the Bearer badge,
+            # still needs the Authorization header
             snippet_token = ""
         else:
             snippet_token = "YOUR_TOKEN_HERE"
@@ -569,6 +598,7 @@ async def wizard_view(request: Request) -> Response:
             token=snippet_token,
             auth_mode=effective_auth_mode,
             zabbix_token=zabbix_token_value if include_zabbix_token else "",
+            zabbix_token_vars=_zabbix_token_vars([c["name"] for c in caller_token_servers]),
         )
         instructions = _render_instructions(
             selected_client,
@@ -611,6 +641,9 @@ async def wizard_view(request: Request) -> Response:
         "return_to": return_to,
         "auth_enabled": auth_enabled,
         "skip_auth": skip_auth,
+        # whether the curl test carries the Authorization header: not when the
+        # server takes anonymous calls, nor on the OAuth path without a token
+        "curl_token": not skip_auth or (auth_enabled and effective_auth_mode == "bearer"),
         # Step 3 data
         "clients": list(CLIENTS.items()),
         "selected_client": selected_client,

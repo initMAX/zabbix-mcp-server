@@ -427,7 +427,7 @@ compact_output = true
 # entirely. It skips every write API tool plus action_prepare,
 # action_confirm and zabbix_raw_api_call, the same set a read-only token
 # never sees, and cuts a full catalog by about two thirds (256 tools to
-# 75 today), under client limits such as OpenAI's 128. Call-time checks
+# 85 today), under client limits such as OpenAI's 128. Call-time checks
 # are unchanged. Default: true.
 # Needs a restart: part of the tool catalog, which is built at start.
 # register_write_tools = false
