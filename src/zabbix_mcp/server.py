@@ -4073,8 +4073,8 @@ def _register_tools(
     async def _problem_history_get(
         *,
         period: Annotated[Optional[str], _period_field("How far back from now (default: '24h'). Ignored when time_from is given.", schema_constraints)] = "24h",
-        time_from: Annotated[Optional[int], Field(description="Start of the range as a Unix timestamp (seconds). Overrides period.")] = None,
-        time_till: Annotated[Optional[int], Field(description="End of the range as a Unix timestamp (seconds). Default: now.")] = None,
+        time_from: Annotated[Optional[int | str], Field(description="Start of the range (Unix timestamp, ISO 8601 date-time such as 2026-04-01T08:00:00Z, or a relative time such as now-1h, now/d or now-7d/d; a value without a zone is read in the zone resolved for the call). Overrides period.")] = None,
+        time_till: Annotated[Optional[int | str], Field(description="End of the range (Unix timestamp, ISO 8601 date-time or a relative time, as time_from). Default: now.")] = None,
         status: Annotated[Optional[str], _constrained_field(
             "'all' (default), 'resolved' (only problems that were resolved or closed) or 'unresolved' (started in the range and still open).",
             {"type": "string", "enum": ["all", "resolved", "unresolved"]} if schema_constraints else None)] = "all",
@@ -4109,14 +4109,26 @@ def _register_tools(
         _auth_err = check_token_authorization(srv, tool_prefixes=["problem", "event"])  # every source it reads
         if _auth_err:
             raise ToolError(_auth_err)
+        # The date-times the get tools take, read the same way and in the
+        # same zone. An integer or a numeric string passes through as it is.
+        _tz = await asyncio.to_thread(resolve_zone, client_manager, srv)
+        _times = _normalize_timestamps({"time_from": time_from, "time_till": time_till}, _tz)
+        for _name, _value in _times.items():
+            if isinstance(_value, str) and _value.strip():
+                try:
+                    int(_value)
+                except ValueError:
+                    raise ToolError(
+                        f"{_name} cannot be read as a time: {_value[:60]!r}. Use a Unix timestamp, an ISO 8601 "
+                        "date-time such as 2026-04-01T08:00:00Z or a relative time such as now-1h or now-1d/d.") from None
         return _raise_if_extension_error(await asyncio.to_thread(
             problem_history_get, client_manager, srv,
-            period=period, time_from=time_from, time_till=time_till, status=status,
+            period=period, time_from=_times["time_from"], time_till=_times["time_till"], status=status,
             severities=severities, hostids=hostids, groupids=groupids,
             limit=limit, sortorder=sortorder,
             max_chars=(getattr(config.server, "response_max_chars", response_max_chars)
                        if config is not None else response_max_chars),
-        ), raw_json=bool(raw_json), tz=await asyncio.to_thread(resolve_zone, client_manager, srv))
+        ), raw_json=bool(raw_json), tz=_tz)
 
     if _ext_allowed("problem_history_get"):
         _add_text_tool(
