@@ -2,7 +2,13 @@
 
 ## v1.47.2 - 2026-12-11
 
-The container starts from environment variables alone, which is what one-click container platforms need, and the entry in the official MCP Registry now carries the Docker image. Nothing to change on upgrade.
+The container starts from environment variables alone, which is what one-click container platforms need; the entry in the official MCP Registry carries the Docker image; and ten findings of a review of v1.47 are fixed, four of them of medium weight (see Security and Fixed).
+
+### Upgrading
+
+- **Nothing to change in `config.toml`.**
+- **Tokens with hand-picked scopes see a slightly different tool list**: an extension tool (`problem_history_get`, `graph_render`, `host_status_get`, ...) is listed exactly when the token may call it. A token with `monitoring` gains five tools it could always call but never saw; a token with `extensions` alone no longer sees tools it could not call. No token loses a tool it could both see and call.
+- **`[oauth].default_scopes` narrower than `["*"]` is now enforced.** A client that registers itself is stored with at most these scopes. A client cut down this way that still sends `scope=*` to `/authorize` gets `invalid_scope`. Installations with the default `["*"]` see no difference; clients already stored keep their scope until you change it on the client's page.
 
 ### Added
 
@@ -10,8 +16,24 @@ The container starts from environment variables alone, which is what one-click c
 
 - **`deploy/portainer-template.json`**: a Portainer app template for the image (the three variables, the two ports, a volume for `/etc/zabbix-mcp`).
 
+### Security
+
+- **"Switch OAuth off" could leave the MCP endpoint without authentication.** The portal refuses to switch OAuth off while it is the only authentication, but it looked at the text of `config.toml`, not at what the server loads: a `[tokens.x]` without a usable hash, or `auth_token = "${VAR}"` with an empty variable (the shape of the shipped compose file), passed the check. It decides the way the server does at start now.
+- **`[oauth].default_scopes` was not a ceiling**, although the portal and the v1.47 changelog said so: a client could register with `*` and get it, and `/authorize` without `scope` offered every group. Registration is cut down to the list, and a missing `scope` means the scope the client is registered with. A portal user still had to sign in and press Allow, and the role ceiling held.
+
+### Fixed
+
+- **`graph_render` with `period = "1m"` drew the last minute, not a month**, and `6H` returned the frontend's error picture as a chart: the period went to the Zabbix frontend as written, where `m` is a minute and units are case-sensitive. Months are sent as 30 days each, as the description says. Older than v1.47.
+- **Settings: one value the page could not read made the sections after it show defaults, and Save wrote those defaults** (for example OAuth back to open registration with `*`, or the mail settings emptied). The page reads numbers the way the loader does, says which option it cannot read, and refuses to save only that form.
+- **A chart directory that cannot be created** made `graph_render` fail with a file system path instead of falling back to the picture, as it does for the other errors of the chart store.
+- **`problem_history_get` refused ISO 8601 and relative times** (`"2026-12-10T22:00:00"`, `"now-1h"`) that the other tools take; `time_from` / `time_till` take them now, read in the time zone of the call.
+- **`problem_history_get` with a `status` filter** could answer `count: 0, truncated: true` without saying that it had searched only the newest part of the range, and its hint always named `time_till`, which with `sortorder = "ASC"` returns the same rows again. The reason now says how many problems were searched and which parameter and value continue.
+- **Portal and loader, odd values**: the "disabled" badge of a user follows the same reading as the login (`disabled = "false"` showed the badge); a `request_timeout` that is no number is said on the server page instead of being shown as 0 and saved as 5; `request_timeout = inf` and `api_token = 12345` in one `[zabbix.<name>]` stopped the whole start with a traceback and now skip that server with a message.
+- **Client wizard**: LibreChat with the caller's Zabbix token and several Zabbix servers printed a header the server refuses (one variable per server now); the generic client in OAuth mode lacked the `X-Zabbix-Token` header the page promised; the "Quick test (curl)" caption expected `405` where a working server answers `400` / `401` (or `200` for SSE); a bearer snippet without a picked token shows `YOUR_TOKEN_HERE` instead of no header. `config.example.toml` said 75 tools without writes; it is 85.
+
 ### Changed
 
+- **The tool list follows what a token may call** for the extension tools, see Upgrading.
 - **The MCP Registry entry of v1.47.1 was published without the image** (the image could not be public at that moment); the README said otherwise. From this version the entry describes `ghcr.io/initmax/zabbix-mcp-server` as the README says.
 
 ## v1.47.1 - 2026-12-11
