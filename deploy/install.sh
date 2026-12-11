@@ -63,12 +63,28 @@ INSTALL_REPORTING=auto
 # --------------------------------------------------------------------------- #
 # Read port from config.toml (falls back to DEFAULT_PORT)
 # --------------------------------------------------------------------------- #
+# The lines of the [server] table only. "port" is a key of [admin] too: the
+# first "port =" of the whole file was the portal's 9090 whenever [server]
+# left its port at the default (or came after [admin]), and the health check,
+# the firewall hint and the printed MCP endpoint then used the wrong port.
+_server_section() {
+    if ! command -v awk >/dev/null 2>&1; then
+        cat "$1" 2>/dev/null    # no awk: the whole file, as before
+        return 0
+    fi
+    # [ \t], not [[:space:]]: mawk 1.3.3 (Ubuntu 20.04, Debian 10) has no character classes
+    awk '
+        /^[ \t]*\[/ { inside = ($0 ~ /^[ \t]*\[[ \t]*server[ \t]*\][ \t\r]*(#.*)?$/); next }
+        inside { print }
+    ' "$1" 2>/dev/null
+}
+
 get_configured_port() {
     local config_file="$CONFIG_DIR/config.toml"
     if [[ -f "$config_file" ]]; then
         local port
         # the value only: a comment after it ("port = 8443  # proxy") is not part of it
-        port=$(grep -E '^\s*port\s*=' "$config_file" | head -1 | sed -e 's/^[^=]*=//' -e 's/#.*$//' | tr -d ' \t"'\''')
+        port=$(_server_section "$config_file" | grep -E '^\s*port\s*=' | head -1 | sed -e 's/^[^=]*=//' -e 's/#.*$//' | tr -d ' \t"'\''')
         if [[ -n "$port" && "$port" =~ ^[0-9]+$ ]]; then
             echo "$port"
             return
@@ -81,7 +97,7 @@ get_configured_host() {
     local config_file="$CONFIG_DIR/config.toml"
     if [[ -f "$config_file" ]]; then
         local host
-        host=$(grep -E '^\s*host\s*=' "$config_file" | head -1 | sed -e 's/^[^=]*=//' -e 's/#.*$//' | tr -d ' \t"'\''')
+        host=$(_server_section "$config_file" | grep -E '^\s*host\s*=' | head -1 | sed -e 's/^[^=]*=//' -e 's/#.*$//' | tr -d ' \t"'\''')
         if [[ -n "$host" ]]; then
             echo "$host"
             return

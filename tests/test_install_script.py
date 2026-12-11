@@ -234,6 +234,50 @@ class TestConfiguredPortAndHost(InstallScriptCase):
         r = self.run_funcs("get_configured_port; get_configured_host")
         self.assertEqual(r.stdout.split(), ["8080", "127.0.0.1"])
 
+    # "port" is a key of [admin] as well: only the one of [server] is the MCP port
+
+    def read_file(self, text: str) -> list[str]:
+        self.config.write_text(text)
+        r = self.run_funcs("get_configured_port; get_configured_host")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.split()
+
+    def test_the_portal_port_is_not_the_server_port(self):
+        # [server] leaves the port at its default: the server listens on 8080
+        self.assertEqual(self.read_file('[server]\ntransport = "http"\n\n[admin]\nenabled = false\nport = 9090\n'),
+                         ["8080", "127.0.0.1"])
+
+    def test_the_server_table_after_the_portal_table(self):
+        self.assertEqual(self.read_file('[admin]\nport = 9090\n\n[server]\nhost = "0.0.0.0"\nport = 8443\n'),
+                         ["8443", "0.0.0.0"])
+
+    def test_a_table_header_with_a_comment_or_spaces(self):
+        self.assertEqual(self.read_file('[ server ]  # the MCP port\n  port = 8443\n  host = "10.0.0.5"\n[admin]\nport = 9090\n'),
+                         ["8443", "10.0.0.5"])
+
+    def test_subtables_and_lookalike_tables_are_not_the_server_table(self):
+        self.assertEqual(self.read_file('[server]\nport = 8443\n[server_extra]\nport = 1\nhost = "a"\n[zabbix.server]\nport = 2\n'),
+                         ["8443", "127.0.0.1"])
+
+    def test_without_awk_the_whole_file_is_read_as_before(self):
+        self.config.write_text('[server]\nhost = "0.0.0.0"\nport = 8443\n[admin]\nport = 9090\n')
+        tools = self.tmp / "tools"
+        tools.mkdir()
+        for name in ("grep", "head", "sed", "tr", "cat"):
+            os.symlink(shutil.which(name), tools / name)
+        r = subprocess.run([BASH, "-c", f'source "{self.funcs}"; set +e\nget_configured_port; get_configured_host'],
+                           env=dict(self.env, PATH=str(tools)), text=True, capture_output=True, timeout=60)
+        self.assertEqual(r.stdout.split(), ["8443", "0.0.0.0"], r.stderr)
+
+    def test_the_loader_agrees(self):
+        # what the server itself makes of the first of these files
+        from zabbix_mcp.config import load_config
+        self.config.write_text('[server]\ntransport = "http"\n\n[admin]\nenabled = false\nport = 9090\n\n'
+                               '[zabbix.a]\nurl = "http://127.0.0.1"\napi_token = "x"\n')
+        config = load_config(str(self.config))
+        r = self.run_funcs("get_configured_port; get_configured_host")
+        self.assertEqual(r.stdout.split(), [str(config.server.port), config.server.host])
+
 
 class TestReportingSurvivesVenvRecreation(InstallScriptCase):
     """install_package with pip and venv creation replaced by recorders: only
