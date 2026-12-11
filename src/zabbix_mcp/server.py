@@ -3720,6 +3720,21 @@ def _register_tools(
         if _raw_err:
             raise ToolError(_raw_err)
 
+        # A read-only token does not get this tool in tools/list (it can send
+        # any method, _WRITE_EXTENSION_TOOLS), and the list is what the token
+        # may call: the same rule holds for a call by name, for a read method
+        # too. A read-only *server* is another matter: there the tool stays
+        # callable for reads and check_write below refuses the rest.
+        from zabbix_mcp.token_store import current_token_info as _current_token
+        _token = _current_token.get()
+        if _token is not None and bool(getattr(_token, "read_only", False)):
+            _dedicated = next((t for t, m in _TOOL_TO_METHOD.items() if m.lower() == str(method).lower()), None)
+            raise ToolError(
+                f"Token '{getattr(_token, 'name', '')}' is read-only: zabbix_raw_api_call can send any Zabbix API "
+                "method and is not available to a read-only token"
+                + (f". Use {_dedicated} for {method}." if _dedicated and _dedicated.endswith("_get")
+                   else ". Use the dedicated get tools."))
+
         server_name = server or _default_server_for_caller(client_manager)
         if not server_name:
             raise ToolError("No Zabbix server configured.")

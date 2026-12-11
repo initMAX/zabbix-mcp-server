@@ -13,6 +13,7 @@ Collected for the next release; nothing here is published yet.
 - **`report_generate`: the `period` parameter says that `m` is minutes there** (as `docs/REPORTING.md` documents), while every other tool reads `m` as months of 30 days. Nothing changes in what the tool does; for a month pass `30d`.
 - **`host_create`, `host_update` and `host_massupdate` with `proxy_hostid` on Zabbix 7.0 and later** were answered with success by Zabbix and the host stayed without a proxy: the field was renamed in 7.0 and the old name is ignored there. The call is refused before it is sent, with the fields to use (`monitored_by` with `proxyid` or `proxy_groupid`). On 6.4 and earlier nothing changes.
 - **`host_status_get` answered `"available": ""` for every host on Zabbix 5.4 and later**, where availability is a property of each interface, not of the host. On those releases each entry of `interfaces` has `available`, `available_label` (`unknown`, `available`, `unavailable`), `error` and `type_label`, and the always empty `host.available` is gone. On 5.0 and 5.2 the answer is as before.
+- **`zabbix_raw_api_call` was hidden from a read-only token and still callable by name for read methods.** The tool list is what a token may call, so the call is refused now, for every method, with the dedicated tool to use (`host_get` for `host.get`). Nothing changes for a token that may write, for a caller without a token, or on a `read_only` server reached without a read-only token: reads through the raw call work there as before and writes are refused as before.
 
 ### Changed
 

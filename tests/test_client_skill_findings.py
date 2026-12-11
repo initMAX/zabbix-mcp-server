@@ -313,3 +313,71 @@ class TestHostStatusAvailability(unittest.TestCase):
         self.assertEqual(answer["interfaces"], [{
             "ip": "192.0.2.10", "dns": "", "port": "10050", "type": "1", "main": 1, "useip": 1}])
         self.assertNotIn("available", self.zabbix.asked[0][1]["selectInterfaces"])
+
+
+class TestTheRawCallAndAReadOnlyToken(unittest.TestCase):
+    """tools/list leaves zabbix_raw_api_call out for a read-only token, and a
+    call by name went through for a read method: listed and callable were two
+    different rules. A call is refused the way the list implies."""
+
+    def setUp(self):
+        self.server(read_only=False)
+
+    def server(self, read_only):
+        cfg = AppConfig(server=ServerConfig(timezone="UTC"), zabbix_servers={"t": ZabbixServerConfig(
+            name="t", url="http://localhost", api_token="x", read_only=read_only)})
+        self.mgr = ClientManager(cfg)
+        self.mcp = MCPServer(name="test")
+        _register_tools(self.mcp, self.mgr)
+
+    def call(self, token, method="host.get"):
+        from mcp.server.mcpserver.exceptions import ToolError
+        from zabbix_mcp.token_store import current_token_info
+        sent = []
+        marker = current_token_info.set(token)
+        try:
+            with patch.object(self.mgr, "call", side_effect=lambda s, m, p, *a, **k: sent.append(m) or []), \
+                    patch.object(self.mgr, "get_version", return_value="7.0.5"), \
+                    patch.object(self.mgr, "get_zabbix_timezone", return_value="UTC"):
+                try:
+                    asyncio.run(self.mcp.call_tool("zabbix_raw_api_call", {"method": method, "params": {}}))
+                except ToolError as exc:
+                    return str(exc), sent
+            return None, sent
+        finally:
+            current_token_info.reset(marker)
+
+    def token(self, read_only):
+        from zabbix_mcp.token_store import TokenInfo
+        return TokenInfo(id="t", name="reader", token_hash="sha256:x", scopes=["*"], read_only=read_only)
+
+    def test_listed_and_callable_are_the_same_for_a_read_only_token(self):
+        from types import SimpleNamespace
+        from zabbix_mcp import server
+        from zabbix_mcp.token_store import current_token_info
+        server._ensure_write_tools_set()
+        marker = current_token_info.set(self.token(True))
+        try:
+            listed = {t.name for t in server._filter_tools_by_token(
+                [SimpleNamespace(name="zabbix_raw_api_call"), SimpleNamespace(name="host_get")])}
+        finally:
+            current_token_info.reset(marker)
+        self.assertEqual(listed, {"host_get"})
+        for method in ("host.get", "apiinfo.version", "host.create"):
+            with self.subTest(method=method):
+                refusal, sent = self.call(self.token(True), method)
+                self.assertIsNotNone(refusal, "hidden from the list and still callable")
+                self.assertIn("read-only", refusal)
+                self.assertEqual(sent, [])
+        self.assertIn("Use host_get for host.get", self.call(self.token(True))[0])
+
+    def test_a_token_that_may_write_and_a_caller_without_a_token_call_it_as_before(self):
+        self.assertEqual(self.call(self.token(False)), (None, ["host.get"]))
+        self.assertEqual(self.call(None), (None, ["host.get"]))
+
+    def test_a_read_only_server_still_takes_reads_through_it(self):
+        self.server(read_only=True)
+        self.assertEqual(self.call(None), (None, ["host.get"]))
+        refusal, sent = self.call(None, "host.create")
+        self.assertIsNotNone(refusal)
+        self.assertEqual(sent, [])
