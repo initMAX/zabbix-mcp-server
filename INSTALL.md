@@ -145,7 +145,6 @@ sudo ./deploy/install.sh [COMMAND] [OPTIONS]
 | `/etc/zabbix-mcp/templates/` | Custom report templates |
 | `/etc/zabbix-mcp/state/` | Update-check cache (`version-cache.json`), created on first use |
 | `/etc/logrotate.d/zabbix-mcp` | Logrotate config (`/etc/logrotate.d/zabbix-mcp-server` before v1.42; moved by the next install or update, because that path belongs to the Zabbix 8.0 package of the same name) |
-| `/etc/sudoers.d/zabbix-mcp-server` | Sudoers rule for admin portal restart |
 
 ### Data directory
 

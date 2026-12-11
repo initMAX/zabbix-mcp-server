@@ -236,7 +236,7 @@ python3 scripts/audit_write_roundtrip_live.py https://zabbix.example.com Admin <
 python3 scripts/roundtrip_fixtures.py https://zabbix.example.com Admin <password> [--keep | --purge]
 
 # merge the per-release files into the shipped contract
-python3 scripts/build_write_contracts.py scripts/write_contracts_src/write_roundtrip_observed_*.json
+python3 scripts/build_write_contracts.py scripts/write_contracts_src/*.json
 ```
 
 Measured so far on 6.0.48, 6.2.9, 6.4.21, 7.0.30, 7.2.15, 7.4.14 and 8.0.0

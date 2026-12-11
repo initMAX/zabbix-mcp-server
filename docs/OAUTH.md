@@ -36,9 +36,8 @@ instead of an OAuth round-trip per session.
 **Yes for production, no for localhost.**
 
 OAuth 2.1 (and RFC 8414) mandate HTTPS for the issuer URL. The MCP
-framework enforces this at startup - if `public_url` is not HTTPS and
-the host is not `localhost` / `127.0.0.1`, the server refuses to boot
-the OAuth routes.
+server enforces this at startup - if `public_url` is not HTTPS and
+the host is not `localhost` / `127.0.0.1`, the server does not start.
 
 | `public_url` | Allowed? | Use for |
 |---|---|---|
@@ -388,9 +387,9 @@ identity store. If you have an admin user `tomas`, that is the
 username they type into ChatGPT's login screen.
 
 Failed logins return HTTP 401 with the form re-rendered. The login
-view does not implement rate limiting on its own - the existing
-`[server].rate_limit` and the admin portal's POST rate limit cover
-brute-force at the transport layer.
+view has its own limit: 5 failed attempts per client address inside a
+rolling 5-minute window, then HTTP 429 until the oldest one leaves the
+window. (`[server].rate_limit` counts tool calls, not logins.)
 
 ## Token binding (RFC 8707)
 
@@ -528,9 +527,11 @@ The "Advanced OAuth settings" panel needs to reach
 `<public_url>/.well-known/oauth-protected-resource`. Hit both URLs
 from a browser; both must return JSON with HTTP 200.
 
-If `public_url` is not set, the metadata documents advertise the
-literal bind host (e.g. `http://0.0.0.0:8080`) which is not reachable
-from ChatGPT's side. Set `public_url` to the externally-visible URL.
+If `public_url` is not set and the server has no TLS of its own, the
+address OAuth would advertise is the plain-http bind host (e.g.
+`http://0.0.0.0:8080`). The server then does not start at all (the log
+says "OAuth needs https ... The server does not start."), static
+tokens included. Set `public_url` to the externally-visible https URL.
 
 **Login redirects to `/oauth/login` then says "expired"**
 

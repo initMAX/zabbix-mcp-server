@@ -48,9 +48,9 @@ Zabbix 5.0 and 5.2 have no API tokens (introduced in 5.4) and are out of upstrea
 
 ### Admin Portal Security
 
-- Session-based authentication with scrypt password hashing (n=16384, r=8, p=1)
+- Session-based authentication with scrypt password hashing (N=131072, r=8, p=1 for a password set in the portal; N=16384 for one set by the installer)
 - Session cookies: `HttpOnly`, `SameSite=Strict`, `Secure` (on HTTPS) - prevents XSS and CSRF
-- Login rate limiting: 5 attempts per 5 minutes per IP, 30-second lockout
+- Login rate limiting: 5 failed attempts per IP inside a rolling 5-minute window; further attempts are refused until the oldest one leaves the window
 - POST rate limiting: 30 requests per minute per client address (the TCP peer, or the address forwarded by a proxy; see Network Security for which proxy is believed)
 - Password policy: minimum 10 characters, at least one uppercase letter and one digit
 - Role-based access control: admin (full), operator (tokens/templates), viewer (read-only)

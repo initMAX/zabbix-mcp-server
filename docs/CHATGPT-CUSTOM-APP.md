@@ -291,11 +291,10 @@ Three security properties worth knowing:
   one MCP deployment cannot be replayed against another.
 - **Refresh-token rotation.** Each refresh-token use rotates both
   tokens and evicts the old access token in the same step. A
-  stolen-then-replayed refresh token at most pulls one fresh
-  access token before the legitimate client's next refresh
-  produces a different one (the AS will then mint two parallel
-  chains - operator-side detection of refresh reuse is on the
-  v1.29 backlog).
+  refresh token used a second time is taken as stolen: the answer
+  is `invalid_grant` and every token of that chain is revoked, the
+  legitimate client's included, so the user signs in again (see
+  [OAUTH.md](OAUTH.md)).
 
 ## Adding more OAuth-capable clients
 

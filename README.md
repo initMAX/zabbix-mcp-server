@@ -1047,7 +1047,7 @@ The AI chains multiple tools automatically when needed.
 
 ## Available Tools
 
-All tools accept an optional `server` parameter to target a specific Zabbix instance (defaults to the first configured server).
+All tools except `health_check` (it reports every server) and `action_confirm` (the server was named in `action_prepare`) accept an optional `server` parameter to target a specific Zabbix instance (defaults to the first configured server).
 
 <table>
 <tr><th width="160">Category</th><th width="340">Tool</th><th>Description</th></tr>
@@ -1191,7 +1191,7 @@ report_subtitle = "IT Monitoring Service"        # header subtitle
 | *"Create a capacity report for the Linux servers group, last 7 days"* | Calls `report_generate` with `report_type=capacity_host` |
 | *"Generate a backup report for the Database servers group for last month"* | Calls `report_generate` with `report_type=backup` |
 
-The tool returns the PDF as a base64-encoded data URI. Most clients (Claude Desktop, Claude Code) render or save the file automatically.
+By default the tool returns a link to the PDF (`report_uri`, and `download_url` over HTTP), see [PDF Reports](docs/REPORTING.md); `as_link=false` returns a small report inline as a base64-encoded data URI.
 
 **Custom templates** can be authored three ways - pick whichever fits your workflow:
 
@@ -1223,16 +1223,16 @@ All three paths write to the same template directory - `/etc/zabbix-mcp/template
 
 By default the server exposes all 256 tools (241 Zabbix API + 15 extension). Each tool's JSON schema (name, description, 20-40 optional parameters) adds roughly 400-500 tokens to the MCP tool catalog that is sent to the LLM at the start of every session. **With the default "all tools" configuration, the catalog alone costs ~100k tokens before your first prompt even reaches the model.** This is the single largest driver of token usage - far more than compact vs. extended response mode.
 
-**Read-only setups pay for nothing they cannot use.** When every server the caller can reach has `read_only = true` (the default), the 169 write tools are left out of `tools/list` for that caller (since v1.41, [#83](https://github.com/initMAX/zabbix-mcp-server/issues/83)); a read-only token never saw them. `[server].register_write_tools = false` does the same unconditionally at registration time, which also keeps the catalog under a client's tool limit (OpenAI's 128). The call-time checks are unchanged either way.
+**Read-only setups pay for nothing they cannot use.** When every server the caller can reach has `read_only = true` (the default), the 171 write tools are left out of `tools/list` for that caller (since v1.41, [#83](https://github.com/initMAX/zabbix-mcp-server/issues/83)); a read-only token never saw them. `[server].register_write_tools = false` does the same unconditionally at registration time, which also keeps the catalog under a client's tool limit (OpenAI's 128). The call-time checks are unchanged either way.
 
 **Fix:** add a `tools` allowlist in `[server]` to expose only what you need:
 
 ```toml
 [server]
-# Tight allowlist for problem triage / host inspection (~15 tools, ~7k tokens)
+# Tight allowlist for problem triage / host inspection (26 tools)
 tools = ["host", "hostgroup", "problem", "trigger", "event", "item"]
 
-# Broader set including templates and dashboards (~30 tools, ~15k tokens)
+# Broader set including templates and dashboards (41 tools)
 # tools = ["host", "hostgroup", "problem", "trigger", "event", "item",
 #          "template", "dashboard", "maintenance"]
 ```
@@ -1241,11 +1241,11 @@ Or use group names as shortcuts (pulls in more tools per group):
 
 | Group | Tools | Contains |
 |---|---|---|
-| `monitoring` | 97 | host, hostgroup, item, trigger, problem, event, history, trend, graph, sla, discovery, httptest, hostinterface, hostprototype, ... + the 6 pre-correlated views |
+| `monitoring` | 97 | host, hostgroup, item, trigger, problem, event, history, trend, graph, sla, service, discovery, httptest, hostinterface, hostprototype, hostdashboard, apmtrace / apmspan / apmlog / apmmetric (8.0), ... + the 6 pre-correlated views |
 | `data_collection` | 27 | template, templategroup, templatedashboard, valuemap, dashboard |
-| `alerts` | 21 | action, alert, mediatype, script |
+| `alerts` | 21 | action, alert, mediatype, script, ceprule (8.0) |
 | `users` | 39 | user, usergroup, userdirectory, usermacro, token, role, mfa |
-| `administration` | 63 | settings, housekeeping, authentication, maintenance, map, proxy, proxygroup, autoreg, regexp, ... |
+| `administration` | 63 | settings, housekeeping, authentication, maintenance, map, proxy, proxygroup, autoreg, regexp, apiinfo, serverinfo, device, ... |
 | `extensions` | 15 | graph_render, anomaly_detect, capacity_forecast, item_threshold_search, report_generate, action_prepare, action_confirm, problem_active_get, problem_history_get, host_status_get, hostgroup_overview_get, infrastructure_summary_get, item_history_summary_get, zabbix_raw_api_call, health_check |
 
 The same mechanism works per-token via `[tokens.*].scopes` - see [MCP Authentication](#mcp-authentication-optional).
@@ -1604,12 +1604,12 @@ sudo ./deploy/install.sh [COMMAND] [OPTIONS]
 | `install` | Fresh installation (default) |
 | `update` | Update existing installation, preserve config |
 | `uninstall` | Complete removal - service, config, logs, virtualenv, system user |
-| `test-config` (alias `-T`) | Validate `/etc/zabbix-mcp/config.toml` syntax + reachability without restarting the service |
+| `test-config` (alias `-T`) | Validate `/etc/zabbix-mcp/config.toml` (syntax and values; Zabbix is not contacted) without restarting the service |
 | `reload` | Apply `/etc/zabbix-mcp/config.toml` to the running server without a restart. Checks the file first (a file that does not load changes nothing) and prints what was applied and what waits for a restart. Same as `systemctl reload zabbix-mcp-server` |
 | `set-admin-password` | Reset the admin portal password |
 | `generate-token <name>` | Generate a new MCP bearer token and add it to `config.toml` |
 | `request-tls --hostname <host> [--email <addr>]` | Obtain a Let's Encrypt cert via certbot, wire it into `[server]`, install a renewal hook that reloads the service. See [TLS / HTTPS](#tls--https). |
-| `--with-reporting` | Force-install PDF reporting deps (Playwright + Chromium, ~250 MB) during install/update |
+| `--with-reporting` | Force-install PDF reporting deps (WeasyPrint) during install/update |
 | `--without-reporting` | Skip PDF reporting deps even when the prompt would default to install |
 | `--dry-run` | Check prerequisites (Python, firewall, SELinux) without installing |
 | `--install-python` | Automatically install Python 3.12 if no suitable version found |
@@ -1623,7 +1623,7 @@ The installer automatically detects the best available Python (>=3.10). If none 
 <tr><th width="220">Zabbix Version</th><th width="120">Status</th><th>Notes</th></tr>
 <tr><td>8.0 LTS</td><td>Fully supported</td><td>Verified against the 8.0.0 release three ways: the reference pages, the API classes of the released frontend (68 API objects, 233 methods, no difference from the tool catalog) and a live server. Covered: OpenTelemetry data (<code>apmtrace_get</code>, <code>apmspan_get</code>, <code>apmlog_get</code>, <code>apmmetric_get</code>), complex event processing (<code>ceprule_*</code>), <code>device_get</code> / <code>device_offboard</code>, <code>serverinfo_get</code>, telemetry query items, the push media type, maintenance by trigger and event name, proxy APM settings, user group permissions on proxies and APM data. Removed in 8.0 and refused with the replacement: the four <code>massupdate</code> methods and the whole write half of the host interface API (<code>hostinterface.create</code>, <code>.update</code>, <code>.delete</code>, <code>.massadd</code>, <code>.massremove</code>, <code>.replacehostinterfaces</code>); interfaces are edited through <code>host_update</code>. Deprecated in 8.0 and marked as such: event correlation (<code>correlation_*</code>), succeeded by CEP rules. The <code>zabbix-utils</code> library supports 8.0 from 2.0.5; with 2.0.4 (tested up to 7.4) the server connects anyway and logs a warning. <code>skip_version_check</code> is not needed either way</td></tr>
 <tr><td>7.0 LTS, 7.2, 7.4</td><td>Fully supported</td><td>All API methods match this version - complete feature coverage</td></tr>
-<tr><td>6.0 LTS, 6.2, 6.4</td><td>Supported</td><td>Everything the release has. Methods that arrived later (e.g. <code>proxygroup.*</code>, <code>mfa.*</code>, <code>connector.*</code> in 7.0; <code>templategroup.*</code>, <code>userdirectory.*</code> in 6.2) are marked in <code>tools/list</code> and refused with the release they need (see below)</td></tr>
+<tr><td>6.0 LTS, 6.2, 6.4</td><td>Supported</td><td>Everything the release has. Methods that arrived later (e.g. <code>proxygroup.*</code>, <code>mfa.*</code> in 7.0; <code>connector.*</code> in 6.4; <code>templategroup.*</code>, <code>userdirectory.*</code> in 6.2) are marked in <code>tools/list</code> and refused with the release they need (see below)</td></tr>
 <tr><td>5.4</td><td>Basic, untested</td><td>Has API tokens, so the normal configuration applies, plus <code>skip_version_check = true</code>: the <code>zabbix-utils</code> library refuses every release below 6.0 otherwise ("Version of Zabbix API [5.4.x] is not supported by the library"). Core monitoring and data collection should work; not in our test matrix</td></tr>
 <tr><td>5.0 LTS, 5.2</td><td>Legacy, best effort</td><td><strong>Out of upstream support, no API tokens.</strong> Reachable only through <code>legacy_auth = true</code> with a username and password - a security risk by design, see <a href="#legacy-auth-zabbix-50-and-52-only">Legacy auth</a>. Not in our test matrix; verified by a community contributor on 5.0.47</td></tr>
 </table>
