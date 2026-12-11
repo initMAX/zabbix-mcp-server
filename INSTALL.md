@@ -336,8 +336,9 @@ The admin portal provides a web-based interface for managing MCP tokens, users, 
 [admin]
 enabled = true
 port = 9090
-host = "127.0.0.1"
 ```
+
+The portal listens on the address of `[server].host` (it shares host and TLS with the MCP port); there is no `[admin].host`, and one written there is ignored. With `[server].host = "0.0.0.0"` the portal is reachable from the network on port 9090: limit it with a firewall rule on that port, or bind `[server].host` to one address.
 
 **First-time setup:**
 
