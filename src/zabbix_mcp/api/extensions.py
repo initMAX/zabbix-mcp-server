@@ -1172,6 +1172,9 @@ def problem_history_get(
         events: list[dict[str, Any]] = client_manager.call(server_name, "event.get", params)
         more = len(events) > fetch
         events = events[:fetch]
+        # The status filter below sees only these rows. Where the range holds
+        # more, the answer says how far it looked (the clock of the last one).
+        examined_to = events[-1].get("clock") if more and status != "all" and events else None
 
         def _resolved(event: dict[str, Any]) -> bool:
             return str(event.get("r_eventid") or "0") not in ("", "0")
@@ -1180,7 +1183,8 @@ def problem_history_get(
             events = [e for e in events if _resolved(e)]
         elif status == "unresolved":
             events = [e for e in events if not _resolved(e)]
-        if len(events) > limit:
+        cut_by_limit = len(events) > limit
+        if cut_by_limit:
             more = True
             events = events[:limit]
 
@@ -1269,10 +1273,22 @@ def problem_history_get(
             "severities_from": severities_from_,
             "truncated": more,
         }
+        # the end of the range that moves from page to page
+        page_with = "time_from" if sortorder == "ASC" else "time_till"
         if cut_by_size:
             answer["truncated_reason"] = (
                 f"{len(rows)} rows fit the server's response size limit; narrow the time range "
-                "or the filters, or page with time_till.")
+                f"or the filters, or page with {page_with}.")
+        if examined_to is not None:
+            # Rows left out by the limit or the size lie inside what was
+            # examined: the next page starts at the last row then. Otherwise
+            # it starts where the examined rows end, which no row may show.
+            go_on = "the clock of the last problem returned" if cut_by_limit or cut_by_size else examined_to
+            answer["truncated_reason"] = (
+                (answer["truncated_reason"] + " " if cut_by_size else "")
+                + f'status "{status}" was looked for only in the {"oldest" if sortorder == "ASC" else "newest"} '
+                f"{fetch} problems of the range, more may match beyond them: narrow the time range "
+                f"or the filters, or go on with {page_with} = {go_on}.")
         return json.dumps(answer, ensure_ascii=False)
 
     except (ValueError, TypeError) as exc:
