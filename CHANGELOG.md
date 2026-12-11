@@ -21,6 +21,7 @@ Collected for the next release; nothing here is published yet.
 - **`event_acknowledge` took an action without the value it needs.** An `action` that includes 8 (change severity) without `severity` set the severity to 0 (not classified), and one that includes 32 (suppress) without `suppress_until` was answered with success and suppressed nothing. Both are refused before the call, naming the missing parameter; `suppress_until: 0` (indefinitely) is a value and is sent.
 - **`infrastructure_summary_get` counted the items and triggers of templates** in `item_count` and `trigger_count` (9085 items where 196 are on hosts) and had no other figure. New keys: `monitored_item_count` / `monitored_trigger_count` (enabled, on enabled hosts) and `host_item_count` / `host_trigger_count` (on hosts, disabled ones included). `item_count` and `trigger_count` keep their meaning (everything, templates included), and `counts_note` in the answer says which is which. Four more count queries per call.
 - **The `filter` parameter of every get tool says what an empty string does**: `filter: {"vendor_name": ""}` does not match empty fields, Zabbix ignores it and returns everything; use `search` with `excludeSearch`, or a count. Nothing changes in what is sent.
+- **`map_get` named a parameter Zabbix does not have**: its description said `selectElements`; the parameter is `selectSelements` (in `extra_params`), and the description says so now.
 
 ### Changed
 

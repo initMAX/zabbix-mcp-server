@@ -704,3 +704,25 @@ class TestFilterSaysWhatAnEmptyStringDoes(unittest.TestCase):
             self.assertIn("An empty string as a value does not match empty fields", description, tool.name)
             self.assertIn("excludeSearch", description, tool.name)
         self.assertGreater(checked, 50)
+
+
+def _registered():
+    cfg = AppConfig(server=ServerConfig(), zabbix_servers={"t": ZabbixServerConfig(
+        name="t", url="http://localhost", api_token="x")})
+    mcp = MCPServer(name="test")
+    _register_tools(mcp, ClientManager(cfg))
+    return {tool.name: tool for tool in mcp._tool_manager.list_tools()}
+
+
+class TestMapGetNamesTheParameterZabbixHas(unittest.TestCase):
+    """The description said selectElements; the parameter is selectSelements,
+    and the other spelling is refused as unknown."""
+
+    def test_the_description_and_the_contract_agree(self):
+        from zabbix_mcp.api.contracts import contract_for
+        tool = _registered()["map_get"]
+        self.assertIn("'selectSelements'", tool.description)
+        self.assertNotIn("Use 'selectElements'", tool.description)
+        selects = contract_for("map.get").selects
+        self.assertIn("selectSelements", selects)
+        self.assertNotIn("selectElements", selects)

@@ -635,8 +635,9 @@ _MAP_GET = MethodDef(
         "of your infrastructure, showing hosts, host groups, triggers, and the "
         "connections between them. Maps can contain elements (hosts, groups, "
         "images, triggers) and links (connections with status indicators). "
-        "Use 'selectElements' and 'selectLinks' in the filter to include "
-        "map structure details."
+        "Use 'selectSelements' (the map elements; the Zabbix name has two "
+        "'s', it is not 'selectElements') and 'selectLinks' in extra_params "
+        "to include map structure details."
     ),
     read_only=True,
     compact_fields=("sysmapid", "name"),
