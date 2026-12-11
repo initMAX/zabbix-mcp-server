@@ -599,3 +599,41 @@ class TestGraphRenderOfAGraphThatDoesNotExist(unittest.TestCase):
             raise ConnectionError("no answer")
         answer = self.render(_GraphFrontend({"graph.get": down}), graphid="42")
         self.assertIn("image", answer)
+
+
+class TestEventAcknowledgeNeedsTheValueOfItsAction(unittest.TestCase):
+    """action 8 without severity set the severity to 0; action 32 without
+    suppress_until was answered with success and suppressed nothing."""
+
+    def call(self, **arguments):
+        return _call_write("event_acknowledge", {"eventids": ["15"], **arguments}, "7.0.5", {"eventids": ["15"]})
+
+    def test_change_severity_without_a_severity_is_refused(self):
+        for action in (8, 12, 14):
+            with self.subTest(action=action):
+                refusal, sent = self.call(action=action, message="x")
+                self.assertIn("'severity' is missing", refusal)
+                self.assertEqual(sent, [])
+
+    def test_suppress_without_suppress_until_is_refused(self):
+        refusal, sent = self.call(action=34)
+        self.assertIn("'suppress_until' is missing", refusal)
+        self.assertIn("0 to suppress indefinitely", refusal)
+        self.assertEqual(sent, [])
+
+    def test_both_are_named_when_both_are_missing(self):
+        refusal, _sent = self.call(action=40)
+        self.assertIn("'severity' is missing", refusal)
+        self.assertIn("'suppress_until' is missing", refusal)
+
+    def test_with_the_values_the_call_goes_out(self):
+        refusal, sent = self.call(action=8, severity=0)
+        self.assertIsNone(refusal)
+        self.assertEqual(sent[-1], ("event.acknowledge", {"eventids": ["15"], "action": 8, "severity": 0}))
+        # 0 = indefinitely is a value
+        refusal, sent = self.call(action=32, suppress_until=0)
+        self.assertIsNone(refusal)
+        self.assertEqual(sent[-1][1]["suppress_until"], 0)
+        refusal, sent = self.call(action=6, message="seen")
+        self.assertIsNone(refusal)
+        self.assertEqual(sent[-1][1], {"eventids": ["15"], "action": 6, "message": "seen"})
