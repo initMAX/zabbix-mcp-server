@@ -550,3 +550,52 @@ class TestItemHistoryStatsSayWhatTheyCover(unittest.TestCase):
         tool = mcp._tool_manager.get_tool("item_history_summary_get")
         self.assertIn("not necessarily the whole period", tool.description)
         self.assertIn("computed on these points only", tool.parameters["properties"]["limit"]["description"])
+
+
+class _GraphFrontend(_Scripted):
+    """A Zabbix whose frontend draws a picture for any graph ID, as chart2.php does."""
+
+    def get_server_config(self, server_name):
+        from types import SimpleNamespace
+        return SimpleNamespace(url="https://zabbix.example.com", api_token="t", verify_ssl=True,
+                               frontend_username="", frontend_password="")
+
+    def _get_client(self, server_name):
+        return object()
+
+
+class TestGraphRenderOfAGraphThatDoesNotExist(unittest.TestCase):
+    """chart2.php answers a graph ID it does not know with a small empty PNG,
+    and that picture was the answer."""
+
+    def render(self, zabbix, graphid="999999"):
+        from types import SimpleNamespace
+        from unittest import mock
+        from zabbix_mcp.api import extensions
+        self.fetched = []
+
+        def frontend(request, timeout=None, context=None):
+            self.fetched.append(request.full_url)
+            return SimpleNamespace(read=lambda: b"\x89PNG\r\n\x1a\n" + b"\x00" * 733,
+                                   headers={"Content-Type": "image/png"})
+        with mock.patch.object(extensions.urllib.request, "urlopen", frontend):
+            return json.loads(extensions.graph_render(zabbix, "main", graphid=graphid))
+
+    def test_it_is_an_error_and_the_frontend_is_not_asked(self):
+        answer = self.render(_GraphFrontend({"graph.get": []}))
+        self.assertIn("Graph 999999 does not exist on server 'main'", answer["error"])
+        self.assertIn("graph_get", answer["error"])
+        self.assertNotIn("image", answer)
+        self.assertEqual(self.fetched, [])
+
+    def test_a_graph_that_exists_is_rendered(self):
+        zabbix = _GraphFrontend({"graph.get": [{"graphid": "42"}]})
+        answer = self.render(zabbix, graphid="42")
+        self.assertTrue(answer["image"].startswith("data:image/png;base64,"))
+        self.assertEqual(zabbix.params_of("graph.get"), [{"graphids": ["42"], "output": ["graphid"]}])
+
+    def test_a_lookup_that_cannot_be_made_does_not_stand_in_the_way(self):
+        def down(params):
+            raise ConnectionError("no answer")
+        answer = self.render(_GraphFrontend({"graph.get": down}), graphid="42")
+        self.assertIn("image", answer)

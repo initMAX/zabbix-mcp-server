@@ -702,7 +702,9 @@ class TestGraphRenderWithAStore(_StoreCase):
         answer = self.render(graphid="42")
         self.assertEqual(set(answer), {"image", "graphid", "period"})
         self.assertTrue(answer["image"].startswith("data:image/png;base64,"))
-        self.assertEqual(self.manager.asked, [], "no extra call to Zabbix")
+        # one question whether the graph exists (the frontend draws an empty
+        # picture for an ID it does not know), and nothing for the store
+        self.assertEqual(self.manager.asked, [("graph.get", {"graphids": ["42"], "output": ["graphid"]})])
         self.assertEqual(self.store.entries(), [])
 
     def test_with_a_store_the_answer_is_what_the_store_returns(self):

@@ -158,6 +158,23 @@ def graph_render(
             if not visible:
                 return _error_json(
                     f"Graph {graphid} does not exist or your Zabbix user has no permission to it.")
+        else:
+            # The frontend draws a small picture for a graph ID that does not
+            # exist (an empty PNG of some 700 bytes, with Content-Type
+            # image/png), so the graph is asked for first. An empty answer is
+            # "no such graph, or no permission"; a check that cannot be made
+            # (Zabbix does not answer) does not stand in the way of the
+            # picture, which then fails or not on its own.
+            try:
+                exists = client_manager.call(
+                    server_name, "graph.get", {"graphids": [graphid], "output": ["graphid"]})
+            except Exception:  # noqa: BLE001
+                logger.debug("graph_render: graph %s could not be looked up before rendering", graphid, exc_info=True)
+                exists = True
+            if not exists:
+                return _error_json(
+                    f"Graph {graphid} does not exist on server '{server_name}', or the Zabbix user of the MCP "
+                    "server has no permission to it. Find graph IDs with graph_get (hostids, or search on name).")
 
         # --- Resolve Zabbix frontend URL ---
         srv_config = client_manager.get_server_config(server_name)

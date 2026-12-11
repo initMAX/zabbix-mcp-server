@@ -32,7 +32,8 @@ class _Manager:
     config = None
 
     def call(self, server_name, method, params):
-        return []
+        # the graph exists (graph_render asks before it renders)
+        return [{"graphid": "42", "name": "CPU", "hosts": []}] if method == "graph.get" else []
 
     def caller_token(self, server_name):
         return None
