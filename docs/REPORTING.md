@@ -41,7 +41,7 @@ LLM call -> report_generate tool
        WeasyPrint -> PDF bytes
               |
               v
-       base64 data URI returned to client
+       link to the PDF returned to client (zabbix://reports/<id>, download URL)
 ```
 
 Key files in the source tree:
@@ -89,21 +89,26 @@ report_generate(
     company: str | None = None, # overrides report_company from config
     server: str | None = None,  # multi-server: target Zabbix instance
     template: str | None = None, # a [report_templates.<name>] to render the data with
+    as_link: bool = True,       # false: the PDF inline as a base64 data URI (small reports only)
+    save_to_file: bool = False, # write the PDF into [reporting].output_dir
+    email_to: str | None = None, # mail it; recipients must match [reporting.email].allowed_recipients
 )
 ```
 
-**Returns** a JSON document:
+**Returns** a link to the PDF, not the PDF (the default since v1.36): a JSON document and, after it, an MCP resource link to the same `report_uri`.
 
 ```json
 {
-  "report": "data:application/pdf;base64,JVBERi0xLj...",
   "report_type": "availability",
   "pages": 4,
-  "size_kb": 38.2
+  "size_kb": 38.2,
+  "report_uri": "zabbix://reports/0f3c...",
+  "download_url": "https://mcp.example.com/reports/0f3c....pdf",
+  "note": "Delivered as a link so the PDF stays out of the conversation context. Expires in 60 minutes. ..."
 }
 ```
 
-The base64 payload can be saved as a `.pdf` file by the client. Most LLM frontends will offer a download link automatically when they see a PDF data URI in the tool output.
+`download_url` is there when the server knows its public address (`[server].public_url`); without it the answer carries `download_url_unavailable` with the reason, and the `report_uri` resource still holds the file. Links expire after `[reporting].link_ttl`. With `as_link: false` the answer has `"report": "data:application/pdf;base64,..."` instead - when the encoded PDF fits under `response_max_chars`, otherwise it is a link again. `save_to_file` and `email_to` answer with `saved_to` / `emailed_to` and no PDF.
 
 **Authorization:** the call requires the same scope as `host_get` (the underlying API calls fetch hosts, items, events, and trends; a token without monitoring read access cannot generate reports).
 
@@ -120,7 +125,7 @@ report_company  = "ACME Corp"                    # appears in <h1>: "ACME Corp /
 report_subtitle = "IT Monitoring Service"        # small subtitle in the header
 ```
 
-**Logo handling:** the engine reads the file at startup, base64-encodes it, and embeds it as a data URI - so the file path does not need to be readable by WeasyPrint at render time. Symlinks are rejected (TOCTOU protection) and the extension allowlist is `.png`, `.jpg`, `.jpeg`, `.svg`.
+**Logo handling:** the engine reads the file when a report is rendered, base64-encodes it, and embeds it as a data URI - so the file path does not need to be readable by WeasyPrint at render time. Symlinks are rejected (TOCTOU protection) and the extension allowlist is `.png`, `.jpg`, `.jpeg`, `.svg`.
 
 The `company` value can be overridden per-call by passing the `company` argument to `report_generate`.
 
@@ -179,7 +184,8 @@ Every template (built-in and custom) receives a common context plus the per-repo
 | `company` | str | From `report_company` config or `company` tool argument |
 | `subtitle` | str | From `report_subtitle` config |
 | `logo_base64` | str or None | Data URI for the configured logo, or None if not set |
-| `generated_at` | str | Render timestamp, formatted `YYYY-MM-DD HH:MM UTC` |
+| `generated_at` | str | Render timestamp in the report zone, formatted `YYYY-MM-DD HH:MM <zone>` (e.g. `2026-10-01 00:00 Europe/Prague`; UTC without a configured zone) |
+| `timezone` | str | Name of the zone the report is rendered in |
 | `page_label` | str | Localizable "Page" label used in the footer |
 
 **Per-report context:**
@@ -308,7 +314,7 @@ After the update, verify your templates show up in the admin portal and that `re
 - The `period` argument is limited to a single suffix (`"30d"`, `"7d"`, `"24h"`); explicit `period_from` / `period_to` cannot be passed from the LLM.
 - The `backup` fetcher uses heuristic key/trigger matching - works for common backup tools but may need a `backup_item_key` override for unusual setups (currently only settable from a Python call, not the MCP tool).
 - The visual editor (GrapesJS) covers a fixed set of blocks; complex layouts still require switching to the HTML tab.
-- Internationalization is limited - templates are English-only and date formats are fixed UTC.
+- Internationalization is limited - templates are English-only and the date format is fixed (`YYYY-MM-DD HH:MM`, in the resolved time zone).
 
 **Planned improvements:**
 
