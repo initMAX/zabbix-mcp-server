@@ -1115,7 +1115,11 @@ In the portal: Settings - MCP Server - "Default Problem Severity", and "Default 
 
 ## Charts behind a link
 
-`graph_render` returns the picture as MCP image content, next to a short text with the graph, the period and the size (since v1.48; before that it was a base64 data URI inside the text, which a model cannot look at; `raw_json=true` still returns that form). A picture still travels through the conversation, and some clients do not show image content. Since v1.47 the tool can store the PNG on the MCP server and answer with a link instead:
+`graph_render` returns the picture as MCP image content, next to a short text with the graph, the period and the size (since v1.48; before that it was a base64 data URI inside the text, which a model cannot look at; `raw_json=true` still returns that form). A picture still travels through the conversation, and some clients do not show image content.
+
+**What `graph_render` needs on Zabbix 6.0 and later.** The picture comes from the frontend (`chart2.php`), which takes no API token since 6.0, so the tool logs in to the frontend: set `frontend_username` and `frontend_password` in the `[zabbix.<name>]` entry (a dedicated low-privilege user that may read the graphs, see `config.example.toml`) and give that entry an `https://` URL, because the password is never sent over plain HTTP and is left unused on an `http://` URL. Without them, or with a login the frontend refuses, the tool answers `Zabbix frontend did not return an image`.
+
+Since v1.47 the tool can store the PNG on the MCP server and answer with a link instead:
 
 ```toml
 [charts]
