@@ -256,9 +256,16 @@ class TokenStore:
         new_by_id: dict[str, TokenInfo] = {}
 
         for token_id, cfg in tokens_config.items():
-            token_hash = cfg.get("token_hash", "")
+            token_hash = cfg.get("token_hash", "") if isinstance(cfg, dict) else ""
             if not token_hash:
                 logger.warning("Token '%s' has no token_hash, skipping", token_id)
+                continue
+            if not isinstance(token_hash, str):
+                # token_hash = 0x1234 / 1234 / true: one entry like that raised
+                # here and dropped every token - at start the server then ran
+                # without authentication, a reload kept a revoked token valid
+                logger.warning("Token '%s' has token_hash=%r, which is not a string; skipping",
+                               token_id, token_hash)
                 continue
 
             # Parse allowed_ips: accept string (newline/comma separated) or list
