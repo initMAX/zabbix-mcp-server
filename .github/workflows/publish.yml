@@ -56,6 +56,7 @@ jobs:
           [ "$(jq -r '.packages[0].identifier' server.json)" = "${IMAGE}:${version}" ] \
             || { echo "server.json does not point at ${IMAGE}:${version}"; exit 1; }
           echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -76,6 +77,9 @@ jobs:
           tags: |
             ${{ env.IMAGE }}:${{ steps.version.outputs.version }}
             ${{ env.IMAGE }}:latest
+          # Artifact Hub lists an image tag only when it says when it was built.
+          labels: |
+            org.opencontainers.image.created=${{ steps.version.outputs.created }}
 
   pypi:
     # Off until the maintainer has set up PyPI trusted publishing for this
