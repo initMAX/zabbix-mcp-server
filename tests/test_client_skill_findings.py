@@ -194,3 +194,58 @@ class TestReportGenerateSaysWhatMMeans(unittest.TestCase):
         # and the documented reading is still the one the code has
         self.assertIn('{"d": 86400, "h": 3600, "m": 60}[_unit]', source)
         self.assertIn("days, hours, or minutes", (root / "docs" / "REPORTING.md").read_text())
+
+
+def _write_server():
+    from zabbix_mcp.server import ZabbixMCPServer
+    cfg = AppConfig(server=ServerConfig(timezone="UTC"), zabbix_servers={"t": ZabbixServerConfig(
+        name="t", url="http://localhost", api_token="x", read_only=False)})
+    mgr = ClientManager(cfg)
+    mcp = ZabbixMCPServer(name="test")
+    _register_tools(mcp, mgr)
+    return mgr, mcp
+
+
+def _call_write(tool, arguments, release, answer=None):
+    """(the refusal or None, what reached Zabbix) of a write through the registered tool."""
+    from mcp.server.mcpserver.exceptions import ToolError
+    mgr, mcp = _write_server()
+    sent = []
+    with patch.object(mgr, "call", side_effect=lambda s, m, p, *a, **k: sent.append((m, p)) or (answer or {})), \
+            patch.object(mgr, "get_version", return_value=release):
+        try:
+            asyncio.run(mcp.call_tool(tool, arguments))
+        except ToolError as exc:
+            return str(exc), sent
+    return None, sent
+
+
+class TestProxyHostidOnZabbix7(unittest.TestCase):
+    """host_create / host_update with proxy_hostid on 7.0: Zabbix answers with
+    success and the host has no proxy. The field is monitored_by + proxyid there."""
+
+    def test_refused_before_the_call_with_the_fields_of_7_0(self):
+        for tool, params in (
+            ("host_create", {"host": "h1", "groups": [{"groupid": "2"}], "proxy_hostid": "10500"}),
+            ("host_update", {"hostid": "10084", "proxy_hostid": "10500"}),
+            ("host_massupdate", {"hosts": [{"hostid": "10084"}], "proxy_hostid": "10500"}),
+        ):
+            for release in ("7.0.5", "7.4.14"):
+                with self.subTest(tool=tool, release=release):
+                    refusal, sent = _call_write(tool, {"params": params}, release, {"hostids": ["1"]})
+                    self.assertIsNotNone(refusal, "the call went out")
+                    self.assertEqual(sent, [])
+                    for word in ("proxy_hostid", "monitored_by", "proxyid", "proxy_groupid", release):
+                        self.assertIn(word, refusal)
+
+    def test_before_7_0_it_is_the_field_and_goes_out(self):
+        refusal, sent = _call_write(
+            "host_update", {"params": {"hostid": "10084", "proxy_hostid": "10500"}}, "6.4.21", {"hostids": ["1"]})
+        self.assertIsNone(refusal)
+        self.assertEqual(sent, [("host.update", {"hostid": "10084", "proxy_hostid": "10500"})])
+
+    def test_the_fields_of_7_0_go_out(self):
+        params = {"hostid": "10084", "monitored_by": 1, "proxyid": "10500"}
+        refusal, sent = _call_write("host_update", {"params": dict(params)}, "7.0.5", {"hostids": ["1"]})
+        self.assertIsNone(refusal)
+        self.assertEqual(sent, [("host.update", params)])
