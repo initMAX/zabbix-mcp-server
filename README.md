@@ -19,6 +19,7 @@
     <br>
     <a href="https://github.com/initMAX/zabbix-mcp-server/releases"><img alt="Version" src="https://img.shields.io/github/v/release/initMAX/zabbix-mcp-server?color=%231f65f4&label=version"></a>&nbsp;
     <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-AGPL--3.0-blue"></a>&nbsp;
+    <a href="https://github.com/initMAX/zabbix-mcp-server/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/initMAX/zabbix-mcp-server/actions/workflows/tests.yml/badge.svg?branch=main"></a>&nbsp;
     <img alt="Python" src="https://img.shields.io/badge/python-3.10%2B-blue">&nbsp;
     <img alt="Tools" src="https://img.shields.io/badge/tools-256-green">&nbsp;
     <img alt="Zabbix" src="https://img.shields.io/badge/zabbix-5.0--8.0-red">&nbsp;
