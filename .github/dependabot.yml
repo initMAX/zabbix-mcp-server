@@ -1,0 +1,8 @@
+# The actions in .github/workflows are pinned to a commit; this keeps the pins current.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

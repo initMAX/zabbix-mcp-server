@@ -1,0 +1,103 @@
+#
+# Zabbix MCP Server
+# Copyright (C) 2026 initMAX s.r.o.
+#
+# What a release is checked with by hand, run on every push and pull request:
+#   1. the test suite on every Python version pyproject.toml allows,
+#   2. the suite once more with the oldest MCP SDK the project accepts,
+#   3. the Docker image: it builds, starts and passes the suite inside,
+#   4. the installer on every supported distribution (pushes only: it builds
+#      twenty images).
+# Nothing is published from here and no secret is used.
+#
+name: Tests
+
+on:
+  push:
+    branches: [main, "release/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suite:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: python -m pip install -e .
+      - name: Test suite
+        run: python -m unittest discover -s tests -p "test_*.py"
+
+  oldest-sdk:
+    name: Oldest MCP SDK (2.0.0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install with the lower bound of pyproject.toml
+        run: |
+          python -m pip install -e .
+          python -m pip install "mcp==2.0.0"
+          python -m pip show mcp | grep -x "Version: 2.0.0"
+      - name: Test suite
+        run: python -m unittest discover -s tests -p "test_*.py"
+
+  image:
+    name: Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: docker build -t zabbix-mcp-server:ci .
+      - name: The image reports the version of pyproject.toml
+        run: |
+          set -euo pipefail
+          version="$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)"
+          docker run --rm zabbix-mcp-server:ci --version | grep -x "zabbix-mcp-server ${version}"
+      - name: Test suite inside the image
+        run: |
+          docker run --rm -u 0 -v "$PWD:/src:ro" --entrypoint sh zabbix-mcp-server:ci -c \
+            'cp -r /src /w && cd /w && python -m unittest discover -s tests -p "test_*.py"'
+
+  installer-list:
+    name: Installer cases
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      cases: ${{ steps.list.outputs.cases }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: list
+        run: |
+          cases="$(ls tests/installer | sed -n 's/^Dockerfile\.//p' | jq -R . | jq -sc .)"
+          echo "cases=${cases}" >> "$GITHUB_OUTPUT"
+
+  installer:
+    name: Installer on ${{ matrix.case }}
+    needs: installer-list
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        case: ${{ fromJSON(needs.installer-list.outputs.cases) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install and verify in a clean ${{ matrix.case }} image
+        run: docker build -f "tests/installer/Dockerfile.${{ matrix.case }}" -t "installer-${{ matrix.case }}" .

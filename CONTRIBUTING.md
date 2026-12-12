@@ -20,6 +20,8 @@ The suite is plain `unittest` (no pytest in the repository or the venv); new tes
 python -m unittest discover -s tests -p "test_*.py"
 ```
 
+GitHub runs the same suite on every push and pull request (`.github/workflows/tests.yml`): on Python 3.10 to 3.14, once more with the oldest MCP SDK the project accepts, and inside the Docker image. On a push it also runs the installer on every supported distribution (`tests/installer`).
+
 ## Project Structure
 
 ```
