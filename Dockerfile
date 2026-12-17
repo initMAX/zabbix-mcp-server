@@ -20,7 +20,7 @@ FROM python:3.13.5-slim AS builder
 WORKDIR /build
 COPY . .
 RUN python -m venv /opt/zabbix-mcp/venv \
-    && /opt/zabbix-mcp/venv/bin/pip install --no-cache-dir --quiet ".[reporting]"
+    && /opt/zabbix-mcp/venv/bin/pip install --no-cache-dir --quiet ".[reporting,otel]"
 
 FROM python:3.13.5-slim
 

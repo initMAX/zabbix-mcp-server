@@ -857,6 +857,127 @@
     </form>
 </div>
 
+<!-- Section 4d: OpenTelemetry export (issue #128) -->
+<div class="settings-section" id="telemetry">
+    <h2 class="settings-section-title"><span aria-hidden="true">&#x1F4E1;</span> Telemetry</h2>
+    <div class="form-hint apply-hint" style="margin-bottom:12px;"></div>
+    <div class="form-hint" style="margin-bottom:16px;">
+        Sends traces (each tool call with its Zabbix API requests) and metrics to an OpenTelemetry collector over OTLP.
+        <strong>Off by default.</strong> Sent are names, durations and error texts without argument values; never
+        arguments, answers or token values. Needs the optional packages of the <code>otel</code> extra (part of the
+        Docker image). A field left empty takes the standard <code>OTEL_EXPORTER_OTLP_*</code> environment variable.
+        For metrics read by a scraper instead, see <strong>Allow reading /metrics</strong> of an <a href="/tokens">MCP token</a>.
+    </div>
+
+    <form method="post" action="/settings/telemetry">
+        {% if not (current_user_role == 'admin') %}<div class="form-hint" role="note" style="margin-bottom:8px;">Read only: only an administrator can change these settings.</div>{% endif %}
+        <fieldset class="plain-fieldset"{% if not (current_user_role == 'admin') %} disabled{% endif %}>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="_cfg_mtime" value="{{ config_mtime | default('') }}">
+        <div class="settings-row">
+            <div class="settings-label"><span id="set-telemetry-enabled-label">OpenTelemetry export</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Switches the export on. Data is sent in the background; a collector that does not answer never delays a tool call, the data is dropped.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['enabled']) }}</div>
+            <div>
+                <label class="toggle-label">
+                    <span class="toggle">
+                        <input id="set-telemetry-enabled" aria-labelledby="set-telemetry-enabled-label set-telemetry-enabled-text" type="checkbox" name="enabled" {% if settings.otel_enabled %}checked{% endif %} {% if current_user_role != 'admin' %}disabled{% endif %}>
+                        <span class="toggle-slider"></span>
+                    </span>
+                    <span id="set-telemetry-enabled-text">Send telemetry to a collector</span>
+                </label>
+                <div class="form-hint">When the packages are not installed, the server runs without telemetry and the log names the command that installs them.</div>
+            </div>
+        </div>
+        <div class="settings-row">
+            <div class="settings-label"><label for="set-telemetry-protocol">Protocol</label> <span class="tooltip-icon" tabindex="0" data-tooltip="OTLP over HTTP (usual port 4318) or over gRPC (usual port 4317). Whether the connection is encrypted is decided by the address, for both.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['protocol']) }}</div>
+            <div>
+                {% set otel_protocol = (settings.otel_protocol | default('')) | string | lower %}
+                <select id="set-telemetry-protocol" name="protocol" class="form-select" style="max-width:320px;">
+                    <option value="" {% if otel_protocol not in ('http/protobuf', 'grpc') %}selected{% endif %}>Not set (HTTP, or the environment variable)</option>
+                    <option value="http/protobuf" {% if otel_protocol == 'http/protobuf' %}selected{% endif %}>HTTP (http/protobuf)</option>
+                    <option value="grpc" {% if otel_protocol == 'grpc' %}selected{% endif %}>gRPC</option>
+                </select>
+            </div>
+        </div>
+        <div class="settings-row">
+            <div class="settings-label"><label for="set-telemetry-otlp-endpoint">Collector address</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Base address of the collector, with http:// or https:// also for gRPC. /v1/traces and /v1/metrics are added for HTTP.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['otlp_endpoint']) }}</div>
+            <div>
+                <input id="set-telemetry-otlp-endpoint" autocomplete="off" spellcheck="false" type="text" name="otlp_endpoint" class="form-input" value="{{ settings.otel_otlp_endpoint | default('') }}" placeholder="https://otel-collector.example.com:4318…">
+                <div class="form-hint"><code>http://</code> is plain text, <code>https://</code> is TLS, for both protocols.</div>
+            </div>
+        </div>
+        <div class="settings-row">
+            <div class="settings-label"><label for="set-telemetry-certificate-file">CA certificate</label> <span class="tooltip-icon" tabindex="0" data-tooltip="PEM file of the certificate authority that signed the collector's certificate. Only needed for a private CA.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['certificate_file']) }}</div>
+            <div>
+                <input id="set-telemetry-certificate-file" autocomplete="off" spellcheck="false" type="text" name="certificate_file" class="form-input" value="{{ settings.otel_certificate_file | default('') }}" placeholder="/etc/zabbix-mcp/tls/collector-ca.pem…">
+                <div class="form-hint">Absolute path on this server. Empty = the public certificate authorities.</div>
+            </div>
+        </div>
+        <div class="settings-row">
+            <div class="settings-label"><label for="set-telemetry-headers">Headers</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Sent with every export, usually for authentication (gRPC: metadata). Stored in config.toml and never sent back to this page. A value may refer to an environment variable: ${OTLP_TOKEN}.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['headers']) }}</div>
+            <div>
+                <textarea id="set-telemetry-headers" name="headers" class="form-textarea" rows="2" spellcheck="false" autocomplete="off" placeholder="Authorization: Bearer ${OTLP_TOKEN}"></textarea>
+                <div class="form-hint">
+                    One <code>Name: value</code> per line; what you type replaces all stored headers. Leave blank to keep them.
+                    {% if settings.otel_header_names %}<span class="badge badge-success">Stored: {{ settings.otel_header_names | join(', ') }}</span>{% endif %}
+                </div>
+                {% if settings.otel_header_names %}
+                <label class="toggle-label" style="margin-top:8px;">
+                    <span class="toggle">
+                        <input id="set-telemetry-headers-clear" type="checkbox" name="headers_clear" value="1">
+                        <span class="toggle-slider"></span>
+                    </span>
+                    Remove the stored headers
+                </label>
+                {% endif %}
+            </div>
+        </div>
+        <div class="settings-row">
+            <div class="settings-label"><span id="set-telemetry-traces-label">Traces</span> <span class="tooltip-icon" tabindex="0" data-tooltip="One trace per message of a client: the tool call, who made it, and each request to the Zabbix API with its duration and error.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['traces']) }}</div>
+            <div>
+                <label class="toggle-label">
+                    <span class="toggle">
+                        <input id="set-telemetry-traces" aria-labelledby="set-telemetry-traces-label set-telemetry-traces-text" type="checkbox" name="traces" {% if settings.otel_traces %}checked{% endif %} {% if current_user_role != 'admin' %}disabled{% endif %}>
+                        <span class="toggle-slider"></span>
+                    </span>
+                    <span id="set-telemetry-traces-text">Send traces</span>
+                </label>
+            </div>
+        </div>
+        <div class="settings-row">
+            <div class="settings-label"><span id="set-telemetry-metrics-label">Metrics</span> <span class="tooltip-icon" tabindex="0" data-tooltip="The same counters GET /metrics shows, sent every 60 seconds.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['metrics']) }}</div>
+            <div>
+                <label class="toggle-label">
+                    <span class="toggle">
+                        <input id="set-telemetry-metrics" aria-labelledby="set-telemetry-metrics-label set-telemetry-metrics-text" type="checkbox" name="metrics" {% if settings.otel_metrics %}checked{% endif %} {% if current_user_role != 'admin' %}disabled{% endif %}>
+                        <span class="toggle-slider"></span>
+                    </span>
+                    <span id="set-telemetry-metrics-text">Send metrics</span>
+                </label>
+            </div>
+        </div>
+        <div class="settings-row">
+            <div class="settings-label"><label for="set-telemetry-sample-ratio">Trace sample ratio</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Share of the traces that is sent. 1 = all, 0.1 = every tenth. Metrics always count every call.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['sample_ratio']) }}</div>
+            <div>
+                <input id="set-telemetry-sample-ratio" autocomplete="off" spellcheck="false" type="text" name="sample_ratio" class="form-input" value="{{ settings.otel_sample_ratio | default('') }}" placeholder="1" inputmode="decimal" style="max-width:160px;">
+                <div class="form-hint">0 to 1 (default 1). A trace the client began follows the client's decision.</div>
+            </div>
+        </div>
+        <div class="settings-row">
+            <div class="settings-label"><label for="set-telemetry-service-name">Service name</label> <span class="tooltip-icon" tabindex="0" data-tooltip="service.name of the traces and metrics: how this server is called in the collector.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['service_name']) }}</div>
+            <div>
+                <input id="set-telemetry-service-name" autocomplete="off" spellcheck="false" type="text" name="service_name" class="form-input" value="{{ settings.otel_service_name | default('') }}" placeholder="zabbix-mcp-server">
+                <div class="form-hint">Empty = <code>zabbix-mcp-server</code>.</div>
+            </div>
+        </div>
+        {% if current_user_role == 'admin' %}
+        <div style="margin-top:16px;">
+            <button type="submit" class="btn btn-primary btn-sm">Save Telemetry Settings</button>
+        </div>
+        {% endif %}
+        </fieldset>
+    </form>
+</div>
+
 <!-- Section 5: Admin Portal -->
 <div class="settings-section">
     <h2 class="settings-section-title"><span aria-hidden="true">&#x2699;&#xFE0F;</span> Admin Portal</h2>

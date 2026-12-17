@@ -169,6 +169,11 @@
                           tabindex="0"
                           data-tooltip="Report e-mail - token may send generated reports to the allowed recipients, without any other write.">@</span>
                     {% endif %}
+                    {% if token.allow_metrics %}
+                    <span class="badge badge-muted"
+                          tabindex="0"
+                          data-tooltip="Metrics - token may read GET /metrics, with the names of all tokens and what they call.">metrics</span>
+                    {% endif %}
                     {% if not token.allow_report %}
                     <span class="badge badge-muted"
                           tabindex="0"

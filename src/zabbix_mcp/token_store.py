@@ -58,6 +58,9 @@ current_request_base: contextvars.ContextVar[str | None] = contextvars.ContextVa
 # without a server name.
 current_zabbix_tokens: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
     "current_zabbix_tokens", default=None)
+# True while a route looks at a token the endpoint has checked already: a
+# refused one is counted once per request (TokenStore.rejected).
+rejection_counted: contextvars.ContextVar[bool] = contextvars.ContextVar("rejection_counted", default=False)
 
 ZABBIX_TOKEN_HEADER = "X-Zabbix-Token"
 # What Zabbix issues is 64 hex characters; anything that could not be one is
@@ -195,6 +198,9 @@ class TokenInfo:
     # read-only token may do only when allowed here, without any other write.
     allow_report: bool = True
     allow_report_email: bool = False
+    # GET /metrics (#127): what this server counted, with the names of all
+    # tokens and OAuth clients in it. Only for a token an admin opts in.
+    allow_metrics: bool = False
     # When the portal created the token (ISO 8601, UTC); None for a token
     # written by hand. Shown on the token's page, nothing else reads it.
     created_at: str | None = None
@@ -241,6 +247,16 @@ class TokenStore:
     def __init__(self) -> None:
         self._tokens: dict[str, TokenInfo] = {}  # hash -> TokenInfo
         self._by_id: dict[str, TokenInfo] = {}  # id -> TokenInfo
+        #: called after the tokens were loaded again (server._Watch)
+        self.on_loaded: Any = None
+        #: called with the reason when a token is refused; None while nobody
+        #: counts (zabbix_mcp.observability)
+        self.on_rejected: Any = None
+
+    def rejected(self, reason: str) -> None:
+        """A request came with a token that is refused, for the metrics."""
+        if self.on_rejected is not None and not rejection_counted.get():
+            self.on_rejected(reason)
 
     def load_from_config(self, tokens_config: dict[str, dict]) -> None:
         """Load/reload tokens from the [tokens.*] config sections.
@@ -327,6 +343,7 @@ class TokenStore:
                 return default
             allow_report_val = _strict_bool("allow_report", True)
             allow_report_email_val = _strict_bool("allow_report_email", False)
+            allow_metrics_val = _strict_bool("allow_metrics", False)
 
             # read_only / is_active / is_legacy: a quoted "false" means false
             # (``not "false"`` kept a token the operator revoked by hand
@@ -375,6 +392,7 @@ class TokenStore:
                 allow_raw_json=allow_raw_json_val,
                 allow_report=allow_report_val,
                 allow_report_email=allow_report_email_val,
+                allow_metrics=allow_metrics_val,
                 created_at=(str(cfg.get("created_at")) if cfg.get("created_at") else None),
                 timezone=tz_val,
             )
@@ -392,6 +410,8 @@ class TokenStore:
         self._tokens = new_tokens
         self._by_id = new_by_id
         logger.info("Loaded %d tokens from config", len(new_tokens))
+        if self.on_loaded is not None:
+            self.on_loaded()
 
     def load_legacy_token(self, auth_token: str) -> None:
         """Import a legacy auth_token (raw value) as a token entry.
@@ -433,6 +453,7 @@ class TokenStore:
         # Look up by hash in dict (O(1) lookup, no timing leak on key presence)
         info = self._tokens.get(computed_hash)
         if info is None:
+            self.rejected("invalid_token")
             return None
 
         # Constant-time comparison as an extra safety layer
@@ -442,6 +463,7 @@ class TokenStore:
         # Check revoked
         if info.revoked:
             logger.warning("Token '%s' is revoked", info.id)
+            self.rejected("revoked")
             return None
 
         # Check expiration
@@ -452,9 +474,11 @@ class TokenStore:
                 # Fail closed. An expiry the server cannot read is not
                 # the same as no expiry - the operator set one.
                 logger.warning("Token '%s' has an unreadable expires_at (%r); refusing it", info.id, info.expires_at)
+                self.rejected("expired")
                 return None
             if datetime.now(timezone.utc) > expires:
                 logger.warning("Token '%s' has expired (at %s)", info.id, info.expires_at)
+                self.rejected("expired")
                 return None
 
         # Check allowed IPs. A token limited to addresses is refused when
@@ -470,6 +494,7 @@ class TokenStore:
                     "Token '%s' rejected: it is limited to allowed_ips and the client address %r is not an IP address",
                     info.id, client_ip,
                 )
+                self.rejected("ip_not_allowed")
                 return None
             allowed = False
             for cidr in info.allowed_ips:
@@ -483,6 +508,7 @@ class TokenStore:
                 logger.warning(
                     "Token '%s' rejected: IP %s not in allowed_ips", info.id, client_ip
                 )
+                self.rejected("ip_not_allowed")
                 return None
 
         # Update runtime stats

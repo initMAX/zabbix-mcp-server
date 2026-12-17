@@ -36,7 +36,7 @@
   <b>Install:</b> <a href="#quick-start">Quick Start</a> · <a href="#installation">Installation</a> · <a href="#upgrade">Upgrade</a> · <a href="#first-time-admin-portal-access">First-time admin access</a><br>
   <b>Configure:</b> <a href="#configuration-reference">Reference</a> · <a href="#oauth-21-authorization-server">OAuth 2.1</a> · <a href="#calls-under-the-callers-own-zabbix-user-optional">Per-user Zabbix token</a> · <a href="#changing-the-configuration-without-a-restart">Reload without restart</a> · <a href="#public-url-and-reverse-proxy-deployments">Public URL</a> · <a href="#tls--https">TLS / HTTPS</a> · <a href="#token-budget">Token Budget</a><br>
   <b>Use:</b> <a href="#client-mcp-wizard-beta">Client Wizard</a> · <a href="#connecting-ai-clients">AI Clients</a> · <a href="#example-prompts">Prompts</a> · <a href="#available-tools">Tools</a> · <a href="#common-parameters-get-methods">Parameters</a> · <a href="#read-it-change-one-thing-write-it-back">Round trip</a> · <a href="#time-zones">Time zones</a> · <a href="#pdf-reports-beta">PDF Reports</a><br>
-  <b>Operate:</b> <a href="#health-check">Health check</a> · <a href="#usage-statistics">Usage statistics</a> · <a href="#audit-log">Audit log</a> · <a href="#installer-cli">Installer CLI</a> · <a href="#update-notifications">Update notifications</a> · <a href="#zabbix-compatibility">Compatibility</a> · <a href="#the-mcp-server-shipped-with-zabbix-80">Zabbix 8.0 MCP server</a> · <a href="#development">Development</a> · <a href="#related-projects">Related Projects</a> · <a href="#license">License</a>
+  <b>Operate:</b> <a href="#health-check">Health check</a> · <a href="#usage-statistics">Usage statistics</a> · <a href="#metrics-and-opentelemetry">Metrics</a> · <a href="#audit-log">Audit log</a> · <a href="#installer-cli">Installer CLI</a> · <a href="#update-notifications">Update notifications</a> · <a href="#zabbix-compatibility">Compatibility</a> · <a href="#the-mcp-server-shipped-with-zabbix-80">Zabbix 8.0 MCP server</a> · <a href="#development">Development</a> · <a href="#related-projects">Related Projects</a> · <a href="#license">License</a>
 </p>
 
 <br>
@@ -67,6 +67,7 @@ The server runs as a standalone HTTP service. AI clients connect to it over the 
 - **Configuration without a restart** - A change saved in the portal, or `systemctl reload` after editing `config.toml`, is applied to the running server without dropping a client; the few settings that need a restart are named (see [Changing the configuration without a restart](#changing-the-configuration-without-a-restart))
 - **Health of the Zabbix servers** - A background check of every configured Zabbix server (reachability, credentials, response time, API token expiry), on the Dashboard, on `/health` for a token and on `/health/ready` for a readiness probe (see [Health Check](#health-check))
 - **Usage statistics** - Requests per MCP token and tool with failures, durations and a trend, in the portal and as CSV (see [Usage statistics](#usage-statistics))
+- **Metrics and traces** (optional, off by default) - `GET /metrics` in the Prometheus format for a token that may read it, and an OpenTelemetry export over HTTP or gRPC (see [Metrics and OpenTelemetry](#metrics-and-opentelemetry))
 - **Auto-reconnect** - Transparent re-authentication on session expiry; a read whose answer was lost is asked again, a write is never sent twice
 - **Production-ready** - systemd service, logrotate, Docker support, security hardening
 - **Generic fallback** - `zabbix_raw_api_call` tool for any API method not explicitly defined
@@ -503,6 +504,22 @@ Every tool call is counted for the caller it came from and the tool it went to: 
 - **Switches**: `[server].usage_stats` (default `true`) and `usage_retention_days`, both in Settings and both applied without a restart.
 - **For monitoring**: `GET /api/usage?period=24h` on the portal port returns the same numbers as JSON for a logged-in session (`period` = `1h`, `24h`, `7d`, `30d`, `90d`, or `from` / `to` as dates; `token` and `tool` filter). The token's own page shows its last 30 days and links to its breakdown.
 
+### Metrics and OpenTelemetry
+
+Both off by default; nothing is counted or sent until one of them is switched on, and neither needs a restart.
+
+- **`GET /metrics`** on the MCP port answers a token with `allow_metrics = true` (`[tokens.<id>]`, or the switch on the token's page in the portal) with counters in the Prometheus text format: calls, errors and durations per token, OAuth client and tool, refused tokens, rate limit, sessions, expiry dates of the tokens, Zabbix API requests per server. Zabbix reads it with one HTTP agent item, Prometheus with a scrape job. Without a token 401, with a token that lacks the switch 403.
+- **`[telemetry]`** sends the same counters, and a trace of every tool call with its requests to the Zabbix API, to an OpenTelemetry collector: OTLP over HTTP or gRPC, plain or with TLS. Never the arguments, the answers or a token value. A collector that is away delays no tool call. The packages are part of the Docker image; elsewhere `pip install "zabbix-mcp-server[otel]"`.
+
+```toml
+[telemetry]
+enabled = true
+otlp_endpoint = "https://otel-collector.example.com:4318"
+headers = { Authorization = "Bearer ${OTLP_TOKEN}" }
+```
+
+The series, the span attributes, a Zabbix item, a Prometheus job and the configuration for each protocol are in [docs/TELEMETRY.md](docs/TELEMETRY.md).
+
 ### Logs
 
 The application writes to the log file configured in `config.toml` (`log_file`). Startup errors before logging initialization go to the systemd journal.
@@ -690,7 +707,7 @@ If you prefer to install manually without the deploy script:
 
 ```bash
 python3 -m venv /opt/zabbix-mcp/venv
-# from PyPI (since v1.48; add [reporting] for PDF reports: "zabbix-mcp-server[reporting]")
+# from PyPI (since v1.48; add [reporting] for PDF reports, [otel] for the OpenTelemetry export: "zabbix-mcp-server[reporting,otel]")
 /opt/zabbix-mcp/venv/bin/pip install zabbix-mcp-server
 # or from a checkout of this repository
 /opt/zabbix-mcp/venv/bin/pip install /path/to/zabbix-mcp-server
@@ -1415,6 +1432,15 @@ All available options with detailed descriptions are in [`config.example.toml`](
 <tr><td><code>link_ttl</code></td><td>Seconds a stored chart and its link exist (default: <code>86400</code>, 60 to 31536000). <code>0</code> = kept until an administrator deletes it</td></tr>
 <tr><td><code>max_charts</code></td><td>Ceiling on stored charts (default: <code>200</code>, 1 to 5000). The oldest chart that expires makes room; kept charts are never dropped automatically</td></tr>
 <tr><td><code>default_output</code></td><td>What <code>graph_render</code> answers with when the call does not say: <code>"image"</code> (default) or <code>"url"</code></td></tr>
+<tr><td rowspan="9"><code>[telemetry]</code></td><td><code>enabled</code></td><td>Send traces and metrics to an OpenTelemetry collector (default: <code>false</code>). Needs the <code>otel</code> extra, which the Docker image has. See <a href="#metrics-and-opentelemetry">Metrics and OpenTelemetry</a></td></tr>
+<tr><td><code>otlp_endpoint</code></td><td>Base address of the collector. <code>http://</code> is plain text, <code>https://</code> is TLS, for both protocols (default: <code>OTEL_EXPORTER_OTLP_ENDPOINT</code>, else <code>http://localhost:4318</code>, for gRPC <code>:4317</code>)</td></tr>
+<tr><td><code>protocol</code></td><td><code>"http/protobuf"</code> (default) or <code>"grpc"</code></td></tr>
+<tr><td><code>certificate_file</code></td><td>PEM file of the CA that signed the collector's certificate, for a private CA</td></tr>
+<tr><td><code>headers</code></td><td>Sent with every export, for authentication (values support <code>${ENV_VAR}</code>)</td></tr>
+<tr><td><code>traces</code></td><td>Send traces (default: <code>true</code>)</td></tr>
+<tr><td><code>metrics</code></td><td>Send metrics (default: <code>true</code>)</td></tr>
+<tr><td><code>sample_ratio</code></td><td>Share of the traces that is sent, 0.0 to 1.0 (default: <code>1.0</code>)</td></tr>
+<tr><td><code>service_name</code></td><td><code>service.name</code> of what is sent (default: <code>"zabbix-mcp-server"</code>)</td></tr>
 <tr><td rowspan="5"><code>[oauth]</code></td><td><code>enabled</code></td><td>Turn the embedded OAuth 2.1 authorization server on (default: <code>false</code>). Required by ChatGPT custom apps and Claude Desktop remote connectors. Login uses <code>[admin.users.*]</code>; needs <code>[server].public_url</code>. See <a href="#oauth-21-authorization-server">OAuth 2.1 Authorization Server</a></td></tr>
 <tr><td><code>auth_code_ttl_seconds</code></td><td>Lifetime of single-use authorization codes (default: <code>600</code> = 10 min)</td></tr>
 <tr><td><code>access_token_ttl_seconds</code></td><td>Default access-token lifetime (default: <code>3600</code> = 1 h). Per-client override via <code>[oauth_clients.&lt;id&gt;].access_token_ttl_seconds</code></td></tr>
@@ -1458,6 +1484,7 @@ Since v1.45 a change of `config.toml` is taken over by the running server. MCP s
 | Logging | `log_level`, `log_file` |
 | TLS | a new certificate and key for a server that already runs with TLS: a renewed certificate under the same path, or other paths. New connections get it; the certbot hook of `install.sh request-tls` does this on every renewal |
 | Health check, usage statistics | `health_check_interval`, `health_check_timeout`, `usage_stats`, `usage_retention_days` |
+| Metrics, OpenTelemetry | `allow_metrics` of each token; all of `[telemetry]` |
 | Reporting | branding, `[reporting]`, `[reporting.email]`, `[report_templates.*]` |
 | Portal | users (`[admin.users.*]`), `[admin.ai]`, the update check |
 | OAuth | the three lifetimes (for tokens issued from then on), the registered clients (`[oauth_clients.*]`) |

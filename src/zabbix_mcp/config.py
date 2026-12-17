@@ -563,6 +563,39 @@ class ChartsConfig:
     default_output: str = "image"
 
 
+TELEMETRY_PROTOCOLS = ("http/protobuf", "grpc")
+
+
+@dataclass(frozen=True)
+class TelemetryConfig:
+    """Traces and metrics sent to an OpenTelemetry collector (issue #128).
+
+    Off by default; needs the optional packages of the ``otel`` extra. What an
+    option leaves empty is taken from the standard ``OTEL_EXPORTER_OTLP_*``
+    environment variables, then from their defaults (docs/TELEMETRY.md).
+    """
+
+    enabled: bool = False
+    # "http/protobuf" or "grpc"; empty = OTEL_EXPORTER_OTLP_PROTOCOL, else http/protobuf
+    protocol: str = ""
+    # The base address of the collector. Its scheme decides about TLS for
+    # both protocols: http:// is plain text, https:// is TLS.
+    otlp_endpoint: str = ""
+    # PEM file of the CA that signed the collector's certificate, when it is
+    # not one of the public ones.
+    certificate_file: str = ""
+    # Sent with every export (gRPC: metadata). Credentials: never logged,
+    # never shown in the portal, ${ENV_VAR} is resolved in the values.
+    headers: dict[str, str] = field(default_factory=dict, repr=False)
+    traces: bool = True
+    metrics: bool = True
+    # Share of the traces that is kept, 0.0 to 1.0. A trace the client began
+    # follows the client's decision.
+    sample_ratio: float = 1.0
+    # service.name; empty = OTEL_SERVICE_NAME, else "zabbix-mcp-server"
+    service_name: str = ""
+
+
 @dataclass(frozen=True)
 class AdminAIConfig:
     """Admin portal AI assistant (report template generator).
@@ -639,6 +672,7 @@ class AppConfig:
     oauth: OAuthConfig = field(default_factory=OAuthConfig)
     reporting: ReportingConfig = field(default_factory=ReportingConfig)
     charts: ChartsConfig = field(default_factory=ChartsConfig)
+    telemetry: TelemetryConfig = field(default_factory=TelemetryConfig)
     # [zabbix.X] sections that failed validation at load time and were
     # skipped (name -> human-readable reason). The admin portal shows
     # these as "config error" instead of the misleading "needs restart"
@@ -1084,6 +1118,97 @@ def _expand_tool_groups(tools: list[str]) -> list[str]:
         else:
             expanded.append(entry)
     return list(dict.fromkeys(expanded))  # deduplicate, preserve order
+
+
+def _telemetry_config(raw: object) -> TelemetryConfig:
+    """The ``[telemetry]`` section, validated whether it is switched on or not."""
+    if raw is None:
+        return TelemetryConfig()
+    if not isinstance(raw, dict):
+        raise ConfigError("'[telemetry]' must be a table")
+
+    def text(key: str) -> str:
+        value = raw.get(key, "")
+        if value is None or value == "":
+            return ""
+        if not isinstance(value, str):
+            raise ConfigError(f"'[telemetry].{key}' must be text in quotes, got {value!r}")
+        return value.strip()
+
+    enabled = _bool_setting(raw, "enabled", False, "[telemetry]")
+    protocol = text("protocol").lower()
+    if protocol and protocol not in TELEMETRY_PROTOCOLS:
+        raise ConfigError(f"'[telemetry].protocol' must be \"http/protobuf\" or \"grpc\", got {protocol!r}")
+    ratio = raw.get("sample_ratio", 1.0)
+    if isinstance(ratio, bool) or not isinstance(ratio, (int, float)) or not 0 <= ratio <= 1:
+        raise ConfigError("'[telemetry].sample_ratio' must be a number from 0.0 to 1.0")
+    certificate = text("certificate_file")
+    if certificate and not os.path.isabs(certificate):
+        raise ConfigError(f"'[telemetry].certificate_file' must be an absolute path, got {certificate!r}")
+    endpoint = text("otlp_endpoint")
+    if enabled:
+        endpoint = _resolve_env_vars(endpoint)
+    if endpoint and not _ENV_VAR_RE.search(endpoint):
+        _check_otlp_endpoint(endpoint, protocol)
+    return TelemetryConfig(
+        enabled=enabled, protocol=protocol, otlp_endpoint=endpoint, certificate_file=certificate,
+        headers=parse_telemetry_headers(raw.get("headers"), resolve=enabled),
+        traces=_bool_setting(raw, "traces", True, "[telemetry]"),
+        metrics=_bool_setting(raw, "metrics", True, "[telemetry]"),
+        sample_ratio=float(ratio), service_name=text("service_name"))
+
+
+def _check_otlp_endpoint(endpoint: str, protocol: str) -> None:
+    """Raise ConfigError for an address nothing could be sent to. The value is
+    quoted only where it cannot hold a credential."""
+    from urllib.parse import urlsplit
+    where = "'[telemetry].otlp_endpoint'"
+    try:
+        parts = urlsplit(endpoint)
+        host, _port = parts.hostname, parts.port
+    except ValueError as e:
+        raise ConfigError(f"{where} is not a valid address: {e}") from None
+    if parts.scheme not in ("http", "https") or not host or any(c.isspace() for c in endpoint):
+        raise ConfigError(f"{where} must be an address that starts with http:// (plain text) or https:// (TLS), "
+                          "for both protocols, e.g. \"http://otel-collector.example.com:4318\"")
+    if "@" in parts.netloc:
+        raise ConfigError(f"{where} must not hold a user name or password; send credentials in [telemetry].headers")
+    if parts.query or parts.fragment:
+        raise ConfigError(f"{where} must not have a query string or fragment")
+    path = parts.path.rstrip("/")
+    if path.endswith(("/v1/traces", "/v1/metrics")):
+        raise ConfigError(f"{where} is the base address of the collector: leave out {path[path.rindex('/v1/'):]}, "
+                          "it is added for each signal")
+    if protocol == "grpc" and path:
+        raise ConfigError(f"{where} cannot have a path with protocol = \"grpc\" (got {path!r})")
+
+
+_HEADER_NAME_RE = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}")
+
+
+def parse_telemetry_headers(value: object, *, resolve: bool) -> dict[str, str]:
+    """``[telemetry].headers`` as a mapping; *resolve* replaces ``${VAR}``.
+    A message names the header, never its value: that is a credential."""
+    if value is None or value == "":
+        return {}
+    if not isinstance(value, dict):
+        raise ConfigError("'[telemetry].headers' must be a table of names and values, "
+                          "e.g. { Authorization = \"Bearer ${OTLP_TOKEN}\" }")
+    headers: dict[str, str] = {}
+    for name, content in value.items():
+        if not _HEADER_NAME_RE.fullmatch(str(name)):
+            raise ConfigError(f"'[telemetry].headers': {str(name)[:40]!r} is not a header name")
+        if str(name).lower() in (other.lower() for other in headers):
+            raise ConfigError(f"'[telemetry].headers' has {name} twice (letter case does not count)")
+        if not isinstance(content, str):
+            raise ConfigError(f"'[telemetry].headers': the value of {name} must be text in quotes")
+        content = (_resolve_env_vars(content) if resolve else content).strip()
+        if not all(" " <= ch <= "~" for ch in content):
+            raise ConfigError(f"'[telemetry].headers': the value of {name} may hold printable ASCII characters only")
+        if not content:
+            raise ConfigError(f"'[telemetry].headers': the value of {name} is empty")
+        headers[str(name)] = content
+    return headers
 
 
 class ConfigError(Exception):
@@ -1572,4 +1697,5 @@ def load_config(path: str | Path) -> AppConfig:
         skipped_zabbix_servers=dict(skipped_servers),
         reporting=reporting_cfg,
         charts=charts_cfg,
+        telemetry=_telemetry_config(raw.get("telemetry")),
     )

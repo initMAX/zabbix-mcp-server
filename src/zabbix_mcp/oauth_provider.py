@@ -728,12 +728,19 @@ class ZmcpOAuthProvider:
             refresh_ttl_override=self._client_refresh_ttl(client),
         )
 
+    def _note_rejected(self, reason: str) -> None:
+        """For the metrics, where the refusals of both kinds of token are counted."""
+        note = getattr(self._token_store, "rejected", None)
+        if note is not None:
+            note(reason)
+
     async def load_access_token(self, token: str) -> AccessToken | None:
         # 1. OAuth-issued tokens
         at = self._access_tokens.get(token)
         if at is not None:
             if at.expires_at and at.expires_at < int(time.time()):
                 self._access_tokens.pop(token, None)
+                self._note_rejected("expired")
                 return None
             # Audience binding (RFC 8707 §2): refuse a token issued for
             # a different MCP deployment.
@@ -742,9 +749,11 @@ class ZmcpOAuthProvider:
                     "Rejected access token: aud=%s does not match this MCP server (%s)",
                     at.resource, self._public_url,
                 )
+                self._note_rejected("invalid_token")
                 return None
             if not self._subject_still_valid(at):
                 self._access_tokens.pop(token, None)
+                self._note_rejected("revoked")
                 return None
             client = self._clients.get(at.client_id)
             if client is not None:
@@ -752,6 +761,7 @@ class ZmcpOAuthProvider:
                     self._enforce_client_ip_allowlist(client)
                 except TokenError as exc:
                     logger.warning("Rejected access token of client %s: %s", at.client_id, exc.error_description)
+                    self._note_rejected("ip_not_allowed")
                     return None
             # Portal role -> write permission. Before v1.37.3 every
             # OAuth token was published writable, so a viewer with the

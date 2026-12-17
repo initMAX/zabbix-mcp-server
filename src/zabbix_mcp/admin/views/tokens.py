@@ -295,6 +295,7 @@ async def token_create(request: Request) -> Response:
                 ctx["form_allow_raw_json"] = bool(getattr(src, "allow_raw_json", False))
                 ctx["form_allow_report"] = bool(getattr(src, "allow_report", True))
                 ctx["form_allow_report_email"] = bool(getattr(src, "allow_report_email", False))
+                ctx["form_allow_metrics"] = bool(getattr(src, "allow_metrics", False))
                 ctx["form_timezone"] = getattr(src, "timezone", None) or ""
                 ctx["duplicated_from_name"] = src.name
         ctx.update(_get_global_context(admin_app))
@@ -323,6 +324,7 @@ async def token_create(request: Request) -> Response:
             "form_allow_raw_json": "allow_raw_json" in form,
             "form_allow_report": "allow_report" in form,
             "form_allow_report_email": "allow_report_email" in form,
+            "form_allow_metrics": "allow_metrics" in form,
             "form_scopes": str(form.get("scopes", "") or ""),
             "form_allowed_servers": str(form.get("allowed_servers", "") or ""),
             "form_timezone": str(form.get("timezone", "") or ""),
@@ -364,6 +366,7 @@ async def token_create(request: Request) -> Response:
     allow_raw_json = "allow_raw_json" in form
     allow_report = "allow_report" in form
     allow_report_email = "allow_report_email" in form
+    allow_metrics = "allow_metrics" in form
     allowed_ips_raw = str(form.get("ip_allowlist", "")).strip()
     allowed_ips = [ip.strip() for ip in allowed_ips_raw.split("\n") if ip.strip()] if allowed_ips_raw else None
     # Validate every IP / CIDR before write so a typo cannot park a
@@ -464,6 +467,8 @@ async def token_create(request: Request) -> Response:
         token_data["allow_report"] = False
     if allow_report_email:
         token_data["allow_report_email"] = True
+    if allow_metrics:
+        token_data["allow_metrics"] = True
     if timezone_name:
         token_data["timezone"] = timezone_name
 
@@ -579,6 +584,9 @@ async def token_detail(request: Request) -> Response:
         if "_report_fields" in form:
             updates["allow_report"] = "allow_report" in form
             updates["allow_report_email"] = "allow_report_email" in form
+        # GET /metrics (#127), by the same rule
+        if "_metrics_field" in form:
+            updates["allow_metrics"] = "allow_metrics" in form
 
         allowed_ips_raw = str(form.get("ip_allowlist", "")).strip()
         if allowed_ips_raw:
@@ -701,6 +709,8 @@ def _render_detail(admin_app, request: Request, session, token, form=None, error
         if "_report_fields" in form:
             typed.allow_report = "allow_report" in form
             typed.allow_report_email = "allow_report_email" in form
+        if "_metrics_field" in form:
+            typed.allow_metrics = "allow_metrics" in form
         if "allowed_servers" in form:
             # an empty selection stays empty: that is what was refused
             typed.allowed_servers = [s.strip() for s in str(form.get("allowed_servers", "") or "").split(",") if s.strip()]

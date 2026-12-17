@@ -3077,6 +3077,9 @@ class ZabbixMCPServer(MCPServer):
     #: ([server].audit_tool_calls); None over stdio and in tests
     audit_config: Any = None
     audit_clients: Any = None
+    #: zabbix_mcp.observability.Observer while /metrics (issue #127) or
+    #: [telemetry] (issue #128) is in use, else None
+    observer: Any = None
 
     def _audit_tool_call(self, name: str, arguments: dict[str, Any], ok: bool, error: BaseException | None,
                          seconds: float, record: dict | None = None, result: Any = None) -> None:
@@ -3160,6 +3163,8 @@ class ZabbixMCPServer(MCPServer):
         call_record: dict = {}
         current_call_record.set(call_record)
         answer: Any = None
+        observer = self.observer
+        watched = observer.tool_begin(name) if observer is not None else None
         try:
             if self.reject_unknown_arguments:
                 tool = self._tool_manager.get_tool(name)
@@ -3176,6 +3181,8 @@ class ZabbixMCPServer(MCPServer):
             failure = exc
             raise
         finally:
+            if observer is not None:
+                observer.tool_end(watched, name, arguments, ok, failure, time.monotonic() - started, call_record)
             try:
                 self._audit_tool_call(name, arguments, ok, failure, time.monotonic() - started, call_record,
                                       result=answer)
@@ -5876,10 +5883,128 @@ _REPORT_KEYS = frozenset({
 })
 
 
+class _Watch:
+    """Switches the counters of ``/metrics`` (issue #127) and the export of
+    ``[telemetry]`` (issue #128) on and off, at start and on a reload.
+
+    Either is wanted only when an operator says so. Until then nothing is
+    imported and nothing is put into the places the calls come through.
+    """
+
+    def __init__(self, config: AppConfig, mcp: Any, client_manager: ClientManager, token_store: Any, *,
+                 host: str, port: int) -> None:
+        self._config = config
+        self._mcp = mcp
+        self._clients = client_manager
+        self._tokens = token_store
+        self._at = (host, port)
+        self._lock = threading.RLock()
+        self._observer: Any = None
+        self._export: Any = None        # zabbix_mcp.telemetry.Telemetry
+        token_store.on_loaded = self.tokens_loaded
+
+    @property
+    def scraped(self) -> bool:
+        """Whether any token may read ``/metrics``."""
+        return any(token.allow_metrics and not token.revoked for token in self._tokens.list_tokens())
+
+    @property
+    def metrics(self) -> Any:
+        """The counters for ``/metrics``, or None while no token may read them."""
+        observer = self._observer
+        return observer.metrics if observer is not None and self.scraped else None
+
+    def tokens_loaded(self) -> None:
+        try:
+            self._apply()
+        except Exception:  # noqa: BLE001 - a token must load whatever becomes of the metrics
+            logger.exception("The metrics could not be switched on")
+
+    def configure(self) -> str:
+        """Take ``[telemetry]`` over as it is now. Returns why that failed, or ""."""
+        with self._lock:
+            self._apply()
+            telemetry = self._config.telemetry
+            old, self._export, problem = self._export, None, ""
+            if telemetry.enabled and (telemetry.traces or telemetry.metrics):
+                try:
+                    from zabbix_mcp import __version__
+                    from zabbix_mcp.observability import instance_id
+                    from zabbix_mcp.telemetry import Telemetry
+                    self._export = Telemetry(
+                        telemetry, self._observer.metrics, version=__version__,
+                        instance_id=instance_id(*self._at, getattr(self._config, "_config_path", "")),
+                        known_tool=lambda name: self._parameters(name) is not None,
+                        server_names=lambda: self._clients.server_names)
+                except Exception as e:  # noqa: BLE001 - the server works without telemetry
+                    problem = f"Telemetry is off: {e}"
+                    logger.error("%s", problem)
+            if self._observer is not None:
+                self._observer.traces = self._export if self._export is not None and self._export.traces else None
+            if old is not None:
+                # in the background: a save in the portal does not wait for the old collector
+                threading.Thread(target=old.close, name="zabbix-mcp-otlp-close", daemon=True).start()
+            return problem
+
+    def stop(self) -> None:
+        """The server stops. Takes at most ``telemetry.STOP_WAIT``."""
+        with self._lock:
+            export, self._export = self._export, None
+            if self._observer is not None:
+                self._observer.traces = None
+        if export is not None:
+            export.close()
+
+    def _parameters(self, name: str) -> set[str] | None:
+        """The parameters tool *name* declares, None when there is no such tool."""
+        tool = self._mcp._tool_manager.get_tool(name)
+        if tool is None:
+            return None
+        schema = getattr(tool, "parameters", None)
+        return set((schema.get("properties") or {}) if isinstance(schema, dict) else ())
+
+    def _sessions(self) -> int | None:
+        # only the streamable HTTP transport of the library can be asked; over
+        # SSE and stdio the series is left out
+        manager = getattr(self._mcp._lowlevel_server, "_session_manager", None)
+        sessions = getattr(manager, "_server_instances", None)
+        return len(sessions) if sessions is not None else None
+
+    def _apply(self) -> None:
+        """Put the observer in place, or take it out."""
+        with self._lock:
+            telemetry = self._config.telemetry
+            count = self.scraped or (telemetry.enabled and telemetry.metrics)
+            if not count and not telemetry.enabled:
+                # what was counted is dropped: counting again begins at 0,
+                # which a monitoring system takes for a restart
+                self._observer = None
+            else:
+                if self._observer is None:
+                    from zabbix_mcp.observability import Observer
+                    self._observer = Observer(
+                        self._parameters, lambda: self._clients.server_names,
+                        lambda name: self._clients.get_server_config(name).url)
+                if not count:
+                    self._observer.metrics = None
+                elif self._observer.metrics is None:
+                    from zabbix_mcp import __version__
+                    from zabbix_mcp.metrics import Metrics
+                    self._observer.metrics = Metrics(
+                        version=__version__, servers=lambda: self._clients.server_names,
+                        tokens=self._tokens.list_tokens, sessions=self._sessions)
+            observer = self._observer
+            self._mcp.observer = observer
+            self._clients.observer = observer
+            self._clients._rate_limiter.on_limited = observer.rate_limited if observer is not None else None
+            self._tokens.on_rejected = observer.auth_rejected if observer is not None else None
+
+
 def _wire_reload(
     reloader: Any, *, config: AppConfig, mcp: Any, client_manager: ClientManager, token_store: Any,
     oauth_provider: Any, health_monitor: Any, transport: str, host: str, port: int,
     sdk_security: TransportSecuritySettings, access_layers: dict[str, Any], auth_at_start: bool,
+    watch: "_Watch | None" = None,
 ) -> None:
     """Tell the reloader how each part of the running server takes a change over.
 
@@ -6027,6 +6152,12 @@ def _wire_reload(
         if stats is not None and info["changed"] & {"server.usage_stats", "server.usage_retention_days"}:
             stats.configure(enabled=config.server.usage_stats, retention_days=config.server.usage_retention_days)
 
+    def _telemetry(result: Any, info: dict) -> None:
+        if watch is not None and any(key.startswith("telemetry.") for key in info["changed"]):
+            problem = watch.configure()
+            if problem:
+                result.warnings.append(problem + ".")
+
     def _tls_on_failure() -> None:
         """config.toml does not load, so nothing of it is applied; a certificate
         renewed under the paths the server runs with is loaded all the same
@@ -6049,7 +6180,7 @@ def _wire_reload(
     for name, hook in (("Logging", _logging), ("The rate limit", _limits), ("The access checks", _access),
                        ("TLS", _tls), ("The Zabbix connections", _zabbix), ("The token store", _tokens),
                        ("OAuth", _oauth), ("Reporting", _reports), ("The health check", _health),
-                       ("The usage statistics", _usage)):
+                       ("The usage statistics", _usage), ("Telemetry", _telemetry)):
         reloader.on_apply(name, hook)
 
     def _auth_wiring() -> list[Any]:
@@ -6070,7 +6201,7 @@ def _wire_reload(
 
 
 def _register_health_routes(mcp: Any, client_manager: ClientManager, health_monitor: Any, *,
-                            auth_at_start: bool, verifier: Any) -> None:
+                            auth_at_start: bool, verifier: Any, watch: "_Watch | None" = None) -> None:
     """``/health`` and ``/health/ready`` on the MCP port (issue #117).
 
     ``/health`` is the liveness probe: without a token it answers
@@ -6082,6 +6213,12 @@ def _register_health_routes(mcp: Any, client_manager: ClientManager, health_moni
     ``/health/ready`` is the readiness probe and is for whoever may call a
     tool: a token where authentication is configured, anybody where it is
     not. 200 while at least one Zabbix server works, 503 when none does.
+
+    ``/metrics`` (issue #127) takes the same token check and then the token's
+    own ``allow_metrics``. It is never open: without a token it answers 401
+    also on a server that has no authentication at all, because the names of
+    the callers are in it. While no token has ``allow_metrics`` the path does
+    not exist (404), as before there was one.
     """
     from starlette.requests import Request
     from starlette.responses import JSONResponse
@@ -6097,11 +6234,16 @@ def _register_health_routes(mcp: Any, client_manager: ClientManager, health_moni
         raw = header[7:].strip()
         access = None
         if verifier is not None and raw:
+            from zabbix_mcp.token_store import rejection_counted
             check = getattr(verifier, "load_access_token", None) or verifier.verify_token
+            # the authentication layer has looked at this token already, and counted a refusal
+            counted = rejection_counted.set(True)
             try:
                 access = await check(raw)
             except Exception:  # noqa: BLE001
                 logger.debug("Health: token check failed", exc_info=True)
+            finally:
+                rejection_counted.reset(counted)
         if access is None:
             return ("open", list(client_manager.server_names)) if not auth_at_start else ("invalid", [])
         return "valid", _servers_for_caller(client_manager)
@@ -6149,6 +6291,29 @@ def _register_health_routes(mcp: Any, client_manager: ClientManager, health_moni
         ready = body["health"] not in (UNHEALTHY, UNKNOWN)
         body["status"] = "ready" if ready else "not ready"
         return JSONResponse(body, status_code=200 if ready else 503, headers={"Cache-Control": "no-store"})
+
+    if watch is None:
+        return
+    from starlette.responses import PlainTextResponse, Response
+
+    @mcp.custom_route("/metrics", methods=["GET"])
+    async def http_metrics(request: Request) -> Response:
+        metrics = watch.metrics
+        if metrics is None:
+            return PlainTextResponse("Not Found", status_code=404)
+        who, _names = await _caller(request)
+        if who != "valid":
+            return JSONResponse(
+                {"error": "invalid_token" if who == "invalid" else "token_required"},
+                status_code=401, headers=_unauthorized if who == "invalid" else {"WWW-Authenticate": "Bearer"})
+        from zabbix_mcp.token_store import current_token_info
+        # an OAuth access token never has it: the flag is one of [tokens.<id>]
+        if getattr(current_token_info.get(), "allow_metrics", False) is not True:
+            return JSONResponse({"error": "metrics_not_allowed",
+                                 "message": "This token may not read the metrics (allow_metrics)."}, status_code=403)
+        from zabbix_mcp.metrics import CONTENT_TYPE, render
+        text = await asyncio.to_thread(lambda: render(metrics.families()))
+        return Response(text, headers={"Content-Type": CONTENT_TYPE, "Cache-Control": "no-store"})
 
 
 def run_server(
@@ -6726,12 +6891,18 @@ def run_server(
 
     _register_resources(mcp, client_manager)
 
+    watch = _Watch(config, mcp, client_manager, token_store, host=host, port=port)
+    watch.configure()
+    if watch.scraped and transport in ("http", "sse"):
+        logger.info("Metrics: %s://%s:%d/metrics, for tokens with allow_metrics: %s", scheme, _url_host(host), port,
+                    ", ".join(sorted(t.id for t in token_store.list_tokens() if t.allow_metrics)))
+
     access_layers: dict[str, Any] = {}      # "layers": the _AccessLayers, once the app is built
     _wire_reload(
         reloader, config=config, mcp=mcp, client_manager=client_manager, token_store=token_store,
         oauth_provider=oauth_provider, health_monitor=health_monitor, transport=transport,
         host=host, port=port, sdk_security=sdk_security, access_layers=access_layers,
-        auth_at_start=bool(has_auth) and transport in ("http", "sse"),
+        auth_at_start=bool(has_auth) and transport in ("http", "sse"), watch=watch,
     )
 
     # HTTP health endpoints. /health without a token says "ok" and nothing
@@ -6744,6 +6915,7 @@ def run_server(
             mcp, client_manager, health_monitor,
             auth_at_start=bool(has_auth),
             verifier=auth_kwargs.get("auth_server_provider") or auth_kwargs.get("token_verifier"),
+            watch=watch,
         )
 
         # Human-clickable download for a generated report. The MCP
@@ -6921,6 +7093,7 @@ def run_server(
                             # this is the last place to write what was counted
                             if usage_stats is not None:
                                 await asyncio.to_thread(usage_stats.flush)
+                            await asyncio.to_thread(watch.stop)
                             cleanup_task.cancel()
                             try:
                                 await cleanup_task
@@ -7028,4 +7201,5 @@ def run_server(
     finally:
         if usage_stats is not None:
             usage_stats.flush()         # what was counted since the last write
+        watch.stop()
         client_manager.close()

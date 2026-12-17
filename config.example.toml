@@ -738,6 +738,48 @@ compact_output = true
 # allowed_recipients = ["ops@example.com", "*@example.com"]
 
 # ---------------------------------------------------------------------------
+# OpenTelemetry (optional)
+# ---------------------------------------------------------------------------
+# Sends traces and metrics to an OpenTelemetry collector over OTLP: a span for
+# each tool call with who made it, a child span for each request to the Zabbix
+# API with its duration and error code, and the counters GET /metrics shows.
+# Never the arguments, the answers or a token value. docs/TELEMETRY.md has the
+# list of what is sent, and an example for each protocol.
+#
+# OFF by default. Needs the optional packages (part of the Docker image):
+#   pip install "zabbix-mcp-server[otel]"
+# Without them the server runs, says so in the log and sends nothing.
+#
+# A collector that is slow or away never delays a tool call: the data is
+# dropped, and the log says so once every five minutes.
+#
+# An option that is not set is taken from the standard environment variable
+# (OTEL_EXPORTER_OTLP_ENDPOINT, _PROTOCOL, _HEADERS, _CERTIFICATE, ...), then
+# from its default. All of them are applied without a restart.
+
+# [telemetry]
+# enabled = false
+#
+# The base address of the collector. http:// is plain text, https:// is TLS,
+# for BOTH protocols. Over HTTP, /v1/traces and /v1/metrics are added.
+# otlp_endpoint = "http://otel-collector.example.com:4318"
+#
+# protocol = "http/protobuf"         # or "grpc" (usual port 4317)
+#
+# PEM file of the CA that signed the collector's certificate. Only for a
+# private CA; empty = the public ones.
+# certificate_file = "/etc/zabbix-mcp/tls/collector-ca.pem"
+#
+# Sent with every export, for authentication (gRPC: metadata). The values are
+# never logged or shown in the portal. ${ENV_VAR} expansion supported.
+# headers = { Authorization = "Bearer ${OTLP_TOKEN}" }
+#
+# traces = true
+# metrics = true                     # every 60 seconds
+# sample_ratio = 1.0                 # share of the traces that is sent (0.0 - 1.0)
+# service_name = "zabbix-mcp-server"
+
+# ---------------------------------------------------------------------------
 # Admin Portal
 # ---------------------------------------------------------------------------
 # Web-based administration portal for managing MCP tokens, users, report
@@ -837,6 +879,13 @@ update_check_enabled = true
 # allow_report_email = false       # report_generate email_to for this token, to
 #                                  # [reporting.email].allowed_recipients only, without
 #                                  # any other write (a read-only token stays read-only)
+# allow_metrics = false            # GET /metrics for this token: the counters of this
+#                                  # server in the Prometheus text format, with the names
+#                                  # of ALL tokens and what they call. For the token of a
+#                                  # monitoring system (Zabbix, Prometheus); a token
+#                                  # without it is answered 403. No other right is given.
+#                                  # While no token has it, the path does not exist.
+#                                  # Applied without a restart. docs/TELEMETRY.md
 
 # ---------------------------------------------------------------------------
 # Zabbix servers

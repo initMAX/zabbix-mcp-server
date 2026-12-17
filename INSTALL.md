@@ -260,7 +260,7 @@ For advanced users who want full control:
 # Create venv
 python3 -m venv /opt/zabbix-mcp/venv
 
-# Install from PyPI (since v1.48; "zabbix-mcp-server[reporting]" adds PDF reports)
+# Install from PyPI (since v1.48; "zabbix-mcp-server[reporting]" adds PDF reports, "[otel]" the OpenTelemetry export)
 /opt/zabbix-mcp/venv/bin/pip install zabbix-mcp-server
 # ... or from a checkout of the repository
 /opt/zabbix-mcp/venv/bin/pip install /path/to/zabbix-mcp-server
@@ -427,6 +427,16 @@ The Zabbix servers are checked in the background every `health_check_interval` s
 ### Usage statistics
 
 The admin portal's **Usage** page shows requests per MCP token and tool (how many, how many failed, how long, a trend, CSV export). The counts are kept in `/var/log/zabbix-mcp/usage/` for 30 days (`usage_retention_days`); `usage_stats = false` switches the counting off. No token value and no request content is stored. See [Usage statistics](README.md#usage-statistics).
+
+### Metrics and OpenTelemetry
+
+Off by default. `GET /metrics` on the MCP port (Prometheus text format) answers an MCP token with `allow_metrics = true`; `[telemetry]` sends traces and metrics to an OpenTelemetry collector over HTTP or gRPC. The packages the export needs are part of the Docker image. On a native install add them to the server's environment, then restart:
+
+```bash
+sudo /opt/zabbix-mcp/venv/bin/pip install "zabbix-mcp-server[otel]"
+```
+
+See [docs/TELEMETRY.md](docs/TELEMETRY.md).
 
 ### Changing the configuration
 

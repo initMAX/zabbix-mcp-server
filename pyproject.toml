@@ -37,6 +37,12 @@ dependencies = [
 
 [project.optional-dependencies]
 reporting = ["weasyprint>=62.0"]
+# [telemetry]: traces and metrics for an OpenTelemetry collector, over HTTP and gRPC
+otel = [
+    "opentelemetry-sdk>=1.45.1,<2",
+    "opentelemetry-exporter-otlp-proto-http>=1.45.1,<2",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.45.1,<2",
+]
 
 [project.scripts]
 zabbix-mcp-server = "zabbix_mcp.__main__:run"

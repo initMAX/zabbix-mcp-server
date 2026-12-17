@@ -130,6 +130,16 @@ SETTINGS: dict[str, tuple[str, str, str]] = {
     "reporting.email.verify_tls": (LIVE, "SMTP certificate check", ""),
     "reporting.email.timeout": (LIVE, "SMTP timeout", ""),
     "reporting.email.allowed_recipients": (LIVE, "Allowed recipients", ""),
+    # [telemetry]
+    "telemetry.enabled": (LIVE, "OpenTelemetry export", ""),
+    "telemetry.protocol": (LIVE, "OTLP protocol", ""),
+    "telemetry.otlp_endpoint": (LIVE, "OTLP endpoint", ""),
+    "telemetry.certificate_file": (LIVE, "OTLP CA certificate", ""),
+    "telemetry.headers": (LIVE, "OTLP headers", ""),
+    "telemetry.traces": (LIVE, "OTLP traces", ""),
+    "telemetry.metrics": (LIVE, "OTLP metrics", ""),
+    "telemetry.sample_ratio": (LIVE, "Trace sample ratio", ""),
+    "telemetry.service_name": (LIVE, "Telemetry service name", ""),
     # [admin.ai]
     "admin.ai.enabled": (LIVE, "AI template generator", ""),
     "admin.ai.provider": (LIVE, "AI provider", ""),
@@ -161,7 +171,7 @@ LIVE_SECTIONS: dict[str, str] = {
     "report_templates": "Report templates",
 }
 
-_SECRET_WORDS = ("password", "token", "api_key", "secret")
+_SECRET_WORDS = ("password", "token", "api_key", "secret", "headers")
 
 
 def mode_of(key: str) -> str:
@@ -307,6 +317,7 @@ class ConfigReloader:
             "reporting": copy.deepcopy(config.reporting),
             "reporting.email": copy.deepcopy(config.reporting.email),
             "charts": copy.deepcopy(config.charts),
+            "telemetry": copy.deepcopy(config.telemetry),
             "admin.ai": copy.deepcopy(config.admin_ai),
             "oauth": copy.deepcopy(config.oauth),
         }
@@ -481,6 +492,7 @@ class ConfigReloader:
             ("reporting", self.config.reporting, new.reporting),
             ("reporting.email", self.config.reporting.email, new.reporting.email),
             ("charts", self.config.charts, new.charts),
+            ("telemetry", self.config.telemetry, new.telemetry),
             ("admin.ai", self.config.admin_ai, new.admin_ai),
             ("oauth", self.config.oauth, new.oauth),
         ]

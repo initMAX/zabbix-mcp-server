@@ -48,7 +48,7 @@ LIST_KEYS = {"cors_origins", "allowed_hosts", "allowed_origins", "additional_hos
 
 # Boolean fields — checkbox present = True, absent = False
 BOOL_KEYS = {"compact_output", "enabled", "update_check_enabled", "use_starttls", "usage_stats", "allow_user_token",
-             "mask_secrets",
+             "mask_secrets", "traces", "metrics",
              "use_ssl", "download_urls", "links", "dynamic_registration_enabled", "register_write_tools", "strip_write_params",
              "validate_get_params", "schema_constraints", "reject_unknown_arguments", "verify_tls", "require_auth"}
 
@@ -95,6 +95,14 @@ SECTION_CONFIG = {
     "charts": {
         "toml_section": "charts",
         "allowed_keys": {"links", "link_ttl", "max_charts", "default_output"},
+        "min_role": "admin",
+    },
+    # [telemetry] - traces and metrics for an OpenTelemetry collector (issue
+    # #128). Admin-only: it names where data goes, and holds credentials.
+    "telemetry": {
+        "toml_section": "telemetry",
+        "allowed_keys": {"enabled", "protocol", "otlp_endpoint", "certificate_file", "headers", "traces",
+                         "metrics", "sample_ratio", "service_name"},
         "min_role": "admin",
     },
     # [oauth] - what the embedded authorization server hands out. Switching it
@@ -153,7 +161,7 @@ def _restart_marks() -> dict[str, dict[str, dict[str, str]]]:
 # Keys that must not be cleared when the submitted value is empty.
 # The settings UI sends "" for api_key when the operator does not want
 # to rotate the stored secret; treat that as "keep current value".
-SECRET_KEEP_EMPTY = {"api_key", "smtp_password"}
+SECRET_KEEP_EMPTY = {"api_key", "smtp_password", "headers"}
 
 
 def _normalize_ip_entry(entry: str) -> str:
@@ -305,6 +313,7 @@ TEXT_KEYS = {"host", "log_file", "log_level", "transport", "public_url", "timezo
              "problem_min_severity", "default_output",
              "tls_cert_file", "tls_key_file", "report_company", "report_subtitle", "output_dir",
              "smtp_host", "smtp_user", "smtp_password", "from_address",
+             "protocol", "otlp_endpoint", "certificate_file", "service_name",
              "provider", "api_key", "model", "api_base"}
 
 
@@ -337,11 +346,39 @@ _TEMPLATE_KEYS = {
     "oauth": {"dynamic_registration_enabled": "oauth_dcr", "default_scopes": "oauth_default_scopes",
               "auth_code_ttl_seconds": "oauth_code_ttl", "access_token_ttl_seconds": "oauth_access_ttl",
               "refresh_token_ttl_seconds": "oauth_refresh_ttl"},
+    "telemetry": {key: f"otel_{key}" for key in (
+        "enabled", "protocol", "otlp_endpoint", "certificate_file", "traces", "metrics", "sample_ratio",
+        "service_name")},
     "admin": {"port": "admin_port"},
     "admin_ai": {key: f"ai_{key}" for key in ("enabled", "provider", "model", "api_base", "timeout", "max_tokens")},
 }
 
-_SECRET_LABELS = {"api_key": "API key", "smtp_password": "SMTP password"}
+_SECRET_LABELS = {"api_key": "API key", "smtp_password": "SMTP password", "headers": "headers"}
+
+
+def _typed_headers(text: str) -> dict[str, str]:
+    """The headers field of [telemetry]: one ``Name: value`` per line.
+
+    Raises ValueError with a message that does not quote what was typed."""
+    from zabbix_mcp.config import ConfigError, parse_telemetry_headers
+    headers: dict[str, str] = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        name, colon, value = line.partition(":")
+        name = name.strip()
+        if not colon or not value.strip():
+            raise ValueError(f"Headers: line {number} is not \"Name: value\".")
+        try:
+            # alone: which name is wrong is said without any of the values
+            parse_telemetry_headers({name: value}, resolve=False)
+        except ConfigError:
+            raise ValueError(f"Headers: line {number} is not a valid header (a name of letters, digits and "
+                             "hyphens, and a value of printable ASCII characters).") from None
+        if name.lower() in (other.lower() for other in headers):
+            raise ValueError(f"Headers: line {number} repeats a name.")
+        headers[name] = value.strip()
+    return headers
 
 
 def _typed_settings(section: str, allowed_keys, form) -> tuple[dict, list[str]]:
@@ -465,6 +502,16 @@ def _stored_settings(config_path) -> tuple[dict, bool, dict[str, list[str]]]:
             settings["chart_link_ttl"] = _number("charts", charts_cfg, "link_ttl", 86400, "[charts]", empty_is_default=False)
             settings["chart_max"] = _number("charts", charts_cfg, "max_charts", 200, "[charts]")
             settings["chart_default_output"] = str(charts_cfg.get("default_output") or "image").strip().lower()
+            # [telemetry] - of the headers only the names: the values are credentials
+            otel_cfg = dict(doc.get("telemetry", {})) if isinstance(doc.get("telemetry"), dict) else {}
+            settings["otel_enabled"] = _parse_bool(otel_cfg.get("enabled"), False) is True
+            settings["otel_traces"] = _parse_bool(otel_cfg.get("traces"), True) is not False
+            settings["otel_metrics"] = _parse_bool(otel_cfg.get("metrics"), True) is not False
+            for key in ("protocol", "otlp_endpoint", "certificate_file", "service_name"):
+                settings[f"otel_{key}"] = str(otel_cfg.get(key, "") or "")
+            settings["otel_sample_ratio"] = otel_cfg.get("sample_ratio", 1.0)
+            _headers = otel_cfg.get("headers")
+            settings["otel_header_names"] = [str(name) for name in _headers] if isinstance(_headers, dict) else []
             settings["mail_enabled"] = _parse_bool(mail_cfg.get("enabled"), False) is True
             settings["mail_smtp_host"] = mail_cfg.get("smtp_host", "")
             settings["mail_smtp_port"] = _number("report_email", mail_cfg, "smtp_port", 587, "[reporting.email]")
@@ -662,6 +709,29 @@ async def settings_update(request: Request) -> Response:
         if str(form.get("default_output", "image") or "image").strip().lower() not in ("image", "url"):
             return await _invalid("Default chart output must be image or url.")
 
+    otel_headers: dict[str, str] = {}
+    if section == "telemetry":
+        ratio_raw = str(form.get("sample_ratio", "") or "").strip()
+        try:
+            in_range = not ratio_raw or 0 <= float(ratio_raw) <= 1
+        except ValueError:
+            in_range = False
+        if not in_range:
+            return await _invalid("Trace sample ratio must be a number from 0 to 1.")
+        certificate = str(form.get("certificate_file", "") or "").strip()
+        if certificate:
+            import os as _os
+            if not _os.path.isabs(certificate):
+                return await _invalid("CA certificate must be an absolute path.")
+            if not _os.access(certificate, _os.R_OK) or _os.path.isdir(certificate):
+                return await _invalid(f"CA certificate: {certificate} does not exist or the service cannot read it.")
+        try:
+            otel_headers = _typed_headers(str(form.get("headers", "") or ""))
+        except ValueError as exc:
+            return await _invalid(str(exc))
+        if otel_headers and "headers_clear" in form:
+            return await _invalid("Either type new headers or tick \"Remove the stored headers\", not both.")
+
     if "problem_min_severity" in allowed_keys and "problem_min_severity" in form:
         from zabbix_mcp.config import SEVERITY_NAMES
         floor = str(form.get("problem_min_severity", "") or "").strip().lower()
@@ -742,7 +812,23 @@ async def settings_update(request: Request) -> Response:
             config_section = config_section[part]
 
         for key in allowed_keys:
-            if key in BOOL_KEYS:
+            if section == "telemetry" and key in ("headers", "sample_ratio"):
+                # the two that are neither text, a whole number nor a switch
+                if key == "headers":
+                    if otel_headers:
+                        table = tomlkit.inline_table()
+                        table.update(otel_headers)
+                        config_section[key] = table
+                    elif "headers_clear" in form and key in config_section:
+                        del config_section[key]
+                elif str(form.get(key, "") or "").strip():
+                    ratio = float(str(form.get(key)).strip())
+                    # an untouched "1" stays as it is written in the file
+                    if key not in config_section or config_section[key] != ratio:
+                        config_section[key] = ratio
+                elif key in form and key in config_section:
+                    del config_section[key]
+            elif key in BOOL_KEYS:
                 config_section[key] = key in form
             elif key in LIST_KEYS:
                 raw = str(form.get(key, "")).strip()

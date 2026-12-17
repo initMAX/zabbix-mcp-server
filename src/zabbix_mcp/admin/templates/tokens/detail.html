@@ -129,6 +129,18 @@
             <div class="form-group">
                 <span class="label-with-help"><label class="toggle-label">
                     <span class="toggle">
+                        <input type="hidden" name="_metrics_field" value="1">
+                        <input type="checkbox" id="allow_metrics_edit" name="allow_metrics" value="1" {% if f.allow_metrics %}checked{% endif %}>
+                        <span class="toggle-slider"></span>
+                    </span>
+                    Allow reading /metrics
+                </label> <span class="tooltip-icon" tabindex="0" data-tooltip="GET /metrics on the MCP port answers this token with the counters of this server in the Prometheus text format: calls, errors and durations per token, OAuth client and tool, expiry dates of the tokens, refused requests. The names of all tokens are in it, whatever scopes this token has; no token values. It gives no other right. Off by default.">&#x1F6C8;</span></span>
+                <div class="form-hint">Off by default. For the token of a monitoring system (Zabbix, Prometheus). It then sees the names of all other tokens and what they call.</div>
+            </div>
+
+            <div class="form-group">
+                <span class="label-with-help"><label class="toggle-label">
+                    <span class="toggle">
                         <input type="checkbox" id="allow_raw_json_edit" name="allow_raw_json" value="1" {% if f.allow_raw_json %}checked{% endif %} onchange="toggleRawJsonWarningEdit(this)">
                         <span class="toggle-slider"></span>
                     </span>

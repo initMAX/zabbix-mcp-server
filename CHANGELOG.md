@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+Two ways to watch the MCP server itself with a monitoring system, both proposed by @marekrysavy and both off: nothing changes until one of them is switched on.
+
+### Upgrading
+
+- **Nothing to change in `config.toml`.** Until a token gets `allow_metrics` or `[telemetry]` is switched on, nothing is counted, imported or sent, and `/metrics` answers 404 as before.
+
+### Added
+
+- **`GET /metrics` on the MCP port, readable with an MCP token** ([#127](https://github.com/initMAX/zabbix-mcp-server/issues/127), @marekrysavy). Counters in the Prometheus text format: tool calls and errors per token, OAuth client and tool, durations per tool, the last call of each caller, refused tokens, rate limit, open sessions, expiry dates of the MCP tokens and Zabbix API requests per server. Zabbix reads it with one HTTP agent item, without a portal login. Only a token with `allow_metrics = true` in `[tokens.<id>]` (a switch in the portal, off by default) gets an answer, because the names of the other tokens are in it; other tokens get 403, a request without a token 401, also on a server that has no authentication.
+- **OpenTelemetry export** ([#128](https://github.com/initMAX/zabbix-mcp-server/issues/128), @marekrysavy). `[telemetry].enabled = true` sends traces and the same counters to a collector: OTLP over HTTP or gRPC, the scheme of `otlp_endpoint` (`http://` or `https://`) decides about TLS for both, with an optional private CA and headers for authentication. A trace shows a tool call, who made it and every request to the Zabbix API with its duration and error code. Never sent: arguments, answers, token values. A collector that is slow or away delays neither a tool call nor a restart. The standard `OTEL_EXPORTER_OTLP_*` variables work for what the section leaves open. The packages are in the Docker image; elsewhere `pip install "zabbix-mcp-server[otel]"`. All settings are in the portal (Settings - Telemetry) and applied without a restart.
+- **docs/TELEMETRY.md**: the series and the span attributes, what is and is not sent, a Zabbix HTTP agent item, a Prometheus job, and the configuration for HTTP, HTTPS and gRPC.
+
 ### Fixed
 
 - **A container started with an empty `ZABBIX_URL`** (a Portainer or Dokploy form sent as it is) stopped with `Config file not found`. The message names the three variables to set now.
@@ -1090,7 +1102,6 @@ Two operator-visible bug fixes plus a reporting feature for deployments where a 
 - CRUD smoke against live Zabbix 7.4: 255/261, exactly the pre-upgrade baseline
 - Real AI clients against a real deployment: Claude Code CLI (read and write round trips) and the claude.ai connector (OAuth reconnect, consent screen, live chat answering from `infrastructure_summary_get`)
 - New-protocol path verified on the same deployment: stateless `tools/list`, `server/discover`, a live tool call, and the full task lifecycle
-
 
 ## v1.33 - 2026-07-31
 

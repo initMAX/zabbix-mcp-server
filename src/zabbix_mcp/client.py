@@ -167,6 +167,8 @@ class _RateLimiter:
     """
 
     _MAX_BUCKETS = 1000
+    #: called when a call is refused; None while nobody counts (zabbix_mcp.observability)
+    on_limited: Any = None
 
     def __init__(self, max_calls: int) -> None:
         self._max_calls = max_calls
@@ -194,6 +196,8 @@ class _RateLimiter:
             calls = self._buckets.get(key, [])
             calls = [t for t in calls if now - t < 60.0]
             if len(calls) >= self._max_calls:
+                if self.on_limited is not None:
+                    self.on_limited()
                 raise RateLimitError(
                     f"Rate limit exceeded ({self._max_calls} calls/minute). "
                     f"Try again shortly or increase rate_limit in config."
@@ -251,6 +255,9 @@ class ClientManager:
     the underlying dicts are only mutated behind the lock and Python's
     GIL makes single reads atomic.
     """
+
+    #: zabbix_mcp.observability.Observer while /metrics or [telemetry] is in use, else None
+    observer: Any = None
 
     def __init__(self, config: AppConfig) -> None:
         self._config = config
@@ -597,6 +604,14 @@ class ClientManager:
             from zabbix_mcp import secret_mask
             return secret_mask.guarded(
                 method, params, lambda: self.call_with_session(server, method, params, sessionid))
+        if self.observer is not None:
+            return self.observer.request(
+                server, method, [params, sessionid],
+                lambda: self._send_with_session(server, method, params, sessionid))
+        return self._send_with_session(server, method, params, sessionid)
+
+    def _send_with_session(self, server: str, method: str, params: Any, sessionid: str) -> Any:
+        """The request of ``call_with_session``."""
         import json as _json
         import urllib.request as _urllib_request
         srv = self.get_server_config(server)
@@ -731,7 +746,6 @@ class ClientManager:
             # marked as its own, so the second time it runs the lines below.
             from zabbix_mcp import secret_mask
             return secret_mask.guarded(method, params, lambda: self.call(server, method, params))
-        import ssl
         if str(method).lower() == "user.logout":
             # This path signs every call with the server's own credentials, so
             # user.logout here ends the one Zabbix session all other calls use
@@ -753,6 +767,14 @@ class ClientManager:
             record["identity"] = "caller's token" if caller_token is not None else "shared token"
         if caller_token is not None:
             return self._call_as_caller(server, method, params, caller_token)
+        if self.observer is not None:
+            return self.observer.request(
+                server, method, params, lambda: self._call_shared(server, method, params))
+        return self._call_shared(server, method, params)
+
+    def _call_shared(self, server: str, method: str, params: Any) -> Any:
+        """One call over the shared connection, connecting and reconnecting
+        as ``call`` describes."""
         client = self._get_client(server)
         try:
             return self._do_call(client, method, params)
