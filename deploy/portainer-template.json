@@ -47,8 +47,7 @@
       "name": "ZABBIX_VERIFY_SSL",
       "label": "Verify the certificate of Zabbix",
       "description": "Set to false only for a self-signed certificate of your Zabbix.",
-      "default": "true",
-      "preset": true
+      "default": "true"
     }
   ],
   "note": "The MCP endpoint is <code>http://&lt;your-host&gt;:8080/mcp</code> (Streamable HTTP); a client sends the token for MCP clients from the form as <code>Authorization: Bearer ...</code>. The admin portal is at <code>http://&lt;your-host&gt;:9090</code>: user <code>admin</code>, and its first password is printed once in the container log, so read the log before signing in. The configuration (<code>config.toml</code>), the portal's users and tokens live in <code>/etc/zabbix-mcp</code>, which the volume covers. The three required values have no default: without them the container keeps restarting. They are read only on the first start; after that the file in the volume is the configuration. Both ports are plain HTTP: keep them on a trusted network or put a reverse proxy with HTTPS in front. AGPL-3.0, no paid tier. Docs: <a href=\"https://github.com/initMAX/zabbix-mcp-server/blob/main/INSTALL.md\">INSTALL.md</a>"
