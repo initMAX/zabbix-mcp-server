@@ -213,6 +213,8 @@ certificate_file = "/etc/zabbix-mcp/tls/collector-ca.pem"   # only for a private
 headers = { Authorization = "Bearer ${OTLP_TOKEN}" }
 ```
 
+**A private CA needs the extension "key usage".** Python 3.13 and later (the Docker image) refuse a CA certificate without it, also when `curl` and other programs accept it; the log then says `CA cert does not include key usage extension`. With OpenSSL: `-addext "keyUsage=critical,keyCertSign,cRLSign"`.
+
 A minimal OpenTelemetry Collector that takes all of it and prints it:
 
 ```yaml
