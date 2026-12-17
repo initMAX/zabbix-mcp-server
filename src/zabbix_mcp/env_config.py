@@ -191,13 +191,21 @@ def write_if_missing(path: str | os.PathLike[str], env: Mapping[str, str] | None
     """Write the first config.toml when there is none and ZABBIX_URL is set.
 
     Returns True when a file was written. Raises ConfigError when the
-    variables are there but make no valid configuration, or the file cannot
+    variables are there but make no valid configuration (an empty ZABBIX_URL
+    included), or the file cannot
     be written; nothing is left behind then.
     """
     env = os.environ if env is None else env
     target = Path(path)
     # lexists: a dangling symlink is somebody's decision too
-    if os.path.lexists(target) or not env.get("ZABBIX_URL", "").strip():
+    if os.path.lexists(target):
+        return False
+    if not env.get("ZABBIX_URL", "").strip():
+        if "ZABBIX_URL" in env:
+            # a form (Portainer, Dokploy) was sent with the field left empty
+            raise ConfigError(
+                f"ZABBIX_URL is empty and there is no {target}: set ZABBIX_URL, ZABBIX_API_TOKEN and "
+                "MCP_AUTH_TOKEN to start from environment variables, or mount your own config.toml")
         return False
     text = render(env, transport)
     try:

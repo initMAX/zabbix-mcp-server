@@ -57,6 +57,17 @@ class TestWhenItWrites(_Case):
         self.assertFalse(self.write(ZABBIX_URL=None))
         self.assertFalse(os.path.exists(self.path))
 
+    def test_an_empty_zabbix_url_says_what_to_set(self):
+        for value in ("", "  "):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ConfigError, "ZABBIX_URL is empty.*ZABBIX_API_TOKEN.*MCP_AUTH_TOKEN"):
+                    self.write(ZABBIX_URL=value)
+                self.assertFalse(os.path.exists(self.path))
+
+    def test_an_empty_zabbix_url_does_not_matter_when_there_is_a_file(self):
+        Path(self.path).write_text("# mine\n")
+        self.assertFalse(self.write(ZABBIX_URL=""))
+
     def test_the_file_is_for_its_owner_only(self):
         self.write()
         self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)

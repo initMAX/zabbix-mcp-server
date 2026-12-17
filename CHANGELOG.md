@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A container started with an empty `ZABBIX_URL`** (a Portainer or Dokploy form sent as it is) stopped with `Config file not found`. The message names the three variables to set now.
+
 ## v1.50 - 2026-12-12
 
 One addition, off until switched on: credentials stored in Zabbix can be kept out of what the tools return. And the Docker image carries the date it was built, which Artifact Hub requires before it lists an image.
