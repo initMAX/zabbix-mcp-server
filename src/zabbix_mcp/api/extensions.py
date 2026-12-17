@@ -299,6 +299,7 @@ def graph_render(
                 "Graph fetch returned non-image Content-Type '%s': %s",
                 content_type,
                 snippet,
+                extra={"not_sent": (1,)},       # an answer: in the log file, not in [telemetry].logs
             )
             return _error_json(
                 f"Zabbix frontend did not return an image (Content-Type: {content_type}). "

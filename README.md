@@ -509,7 +509,7 @@ Every tool call is counted for the caller it came from and the tool it went to: 
 Both off by default; nothing is counted or sent until one of them is switched on, and neither needs a restart.
 
 - **`GET /metrics`** on the MCP port answers a token with `allow_metrics = true` (`[tokens.<id>]`, or the switch on the token's page in the portal) with counters in the Prometheus text format: calls, errors and durations per token, OAuth client and tool, refused tokens, rate limit, sessions, expiry dates of the tokens, Zabbix API requests per server. Zabbix reads it with one HTTP agent item, Prometheus with a scrape job. Without a token 401, with a token that lacks the switch 403.
-- **`[telemetry]`** sends the same counters, and a trace of every tool call with its requests to the Zabbix API, to an OpenTelemetry collector: OTLP over HTTP or gRPC, plain or with TLS. Never the arguments, the answers or a token value. A collector that is away delays no tool call. The packages are part of the Docker image; elsewhere `pip install "zabbix-mcp-server[otel]"`.
+- **`[telemetry]`** sends the same counters, a trace of every tool call with its requests to the Zabbix API, and the server's log to an OpenTelemetry collector (or a Zabbix 8.0 proxy): OTLP over HTTP or gRPC, plain or with TLS, also with a client certificate. Never the arguments, the answers or a token value. A single token or OAuth client can be left out of each of the three. A collector that is away delays no tool call. The packages are part of the Docker image; elsewhere `pip install "zabbix-mcp-server[otel]"`.
 
 ```toml
 [telemetry]
@@ -1432,13 +1432,15 @@ All available options with detailed descriptions are in [`config.example.toml`](
 <tr><td><code>link_ttl</code></td><td>Seconds a stored chart and its link exist (default: <code>86400</code>, 60 to 31536000). <code>0</code> = kept until an administrator deletes it</td></tr>
 <tr><td><code>max_charts</code></td><td>Ceiling on stored charts (default: <code>200</code>, 1 to 5000). The oldest chart that expires makes room; kept charts are never dropped automatically</td></tr>
 <tr><td><code>default_output</code></td><td>What <code>graph_render</code> answers with when the call does not say: <code>"image"</code> (default) or <code>"url"</code></td></tr>
-<tr><td rowspan="9"><code>[telemetry]</code></td><td><code>enabled</code></td><td>Send traces and metrics to an OpenTelemetry collector (default: <code>false</code>). Needs the <code>otel</code> extra, which the Docker image has. See <a href="#metrics-and-opentelemetry">Metrics and OpenTelemetry</a></td></tr>
+<tr><td rowspan="11"><code>[telemetry]</code></td><td><code>enabled</code></td><td>Send traces, metrics and logs to an OpenTelemetry collector (default: <code>false</code>). Needs the <code>otel</code> extra, which the Docker image has. See <a href="#metrics-and-opentelemetry">Metrics and OpenTelemetry</a></td></tr>
 <tr><td><code>otlp_endpoint</code></td><td>Base address of the collector. <code>http://</code> is plain text, <code>https://</code> is TLS, for both protocols (default: <code>OTEL_EXPORTER_OTLP_ENDPOINT</code>, else <code>http://localhost:4318</code>, for gRPC <code>:4317</code>)</td></tr>
 <tr><td><code>protocol</code></td><td><code>"http/protobuf"</code> (default) or <code>"grpc"</code></td></tr>
 <tr><td><code>certificate_file</code></td><td>PEM file of the CA that signed the collector's certificate, for a private CA</td></tr>
+<tr><td><code>client_certificate_file</code> / <code>client_key_file</code></td><td>PEM files this server identifies itself with, for a receiver that asks for a certificate. Both or none</td></tr>
 <tr><td><code>headers</code></td><td>Sent with every export, for authentication (values support <code>${ENV_VAR}</code>)</td></tr>
 <tr><td><code>traces</code></td><td>Send traces (default: <code>true</code>)</td></tr>
 <tr><td><code>metrics</code></td><td>Send metrics (default: <code>true</code>)</td></tr>
+<tr><td><code>logs</code></td><td>Send the server's own log, INFO and above (default: <code>true</code>)</td></tr>
 <tr><td><code>sample_ratio</code></td><td>Share of the traces that is sent, 0.0 to 1.0 (default: <code>1.0</code>)</td></tr>
 <tr><td><code>service_name</code></td><td><code>service.name</code> of what is sent (default: <code>"zabbix-mcp-server"</code>)</td></tr>
 <tr><td rowspan="5"><code>[oauth]</code></td><td><code>enabled</code></td><td>Turn the embedded OAuth 2.1 authorization server on (default: <code>false</code>). Required by ChatGPT custom apps and Claude Desktop remote connectors. Login uses <code>[admin.users.*]</code>; needs <code>[server].public_url</code>. See <a href="#oauth-21-authorization-server">OAuth 2.1 Authorization Server</a></td></tr>
@@ -1484,7 +1486,7 @@ Since v1.45 a change of `config.toml` is taken over by the running server. MCP s
 | Logging | `log_level`, `log_file` |
 | TLS | a new certificate and key for a server that already runs with TLS: a renewed certificate under the same path, or other paths. New connections get it; the certbot hook of `install.sh request-tls` does this on every renewal |
 | Health check, usage statistics | `health_check_interval`, `health_check_timeout`, `usage_stats`, `usage_retention_days` |
-| Metrics, OpenTelemetry | `allow_metrics` of each token; all of `[telemetry]` |
+| Metrics, OpenTelemetry | `allow_metrics` of each token; all of `[telemetry]`; `telemetry_traces`, `telemetry_metrics`, `telemetry_logs` of each token and OAuth client |
 | Reporting | branding, `[reporting]`, `[reporting.email]`, `[report_templates.*]` |
 | Portal | users (`[admin.users.*]`), `[admin.ai]`, the update check |
 | OAuth | the three lifetimes (for tokens issued from then on), the registered clients (`[oauth_clients.*]`) |

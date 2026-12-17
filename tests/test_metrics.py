@@ -342,6 +342,110 @@ class TestCounting(unittest.TestCase):
                                         ("tool", "host_get"), ("result", "ok"))], 4000)
 
 
+class TestLeftOutOfTheExport(unittest.TestCase):
+
+    def test_one_count_with_two_views(self):
+        tokens = [SimpleNamespace(name=n, expires_at="2027-01-01", revoked=False, telemetry_metrics=n == "in")
+                  for n in ("in", "out")]
+        m = Metrics(version="1", servers=lambda: ["a"], tokens=lambda: tokens)
+        for caller, sent in (("in", True), ("out", False)):
+            m.tool_call(caller, "token", "host_get", True, 0.1, sent)
+            m.zabbix_request("a", True, sent)
+            m.rate_limited(caller, "token", sent)
+        full = parse(render(m.families()))[1]
+        sent = parse(render(m.families(only_sent=True)))[1]
+        self.assertIn("out", repr(full))
+        self.assertNotIn("'out'", repr(sent))
+        for key, (both, one) in {
+            ("zabbix_mcp_tool_duration_seconds_count", ("tool", "host_get")): (2, 1),
+            ("zabbix_mcp_zabbix_api_requests_total", ("server", "a"), ("result", "ok")): (2, 1),
+        }.items():
+            self.assertEqual((full[key], sent[key]), (both, one))
+        self.assertAlmostEqual(full[("zabbix_mcp_tool_duration_seconds_sum", ("tool", "host_get"))], 0.2)
+        # switched on and off again: what was counted while it was off never goes out later
+        m.tool_call("out", "token", "host_get", True, 0.1, True)
+        key = ("zabbix_mcp_tool_calls_total", ("caller", "out"), ("kind", "token"), ("tool", "host_get"), ("result", "ok"))
+        self.assertEqual(parse(render(m.families()))[1][key], 2)
+        self.assertEqual(parse(render(m.families(only_sent=True)))[1][key], 1)
+
+
+class TestAZabbixServerThatFails(unittest.TestCase):
+    """The request a tool call could not even make is counted as a failed one."""
+
+    @staticmethod
+    def _server(url: str, token: str = "good-token", timeout: int = 1):
+        return ZabbixServerConfig("x", url, token, request_timeout=timeout)
+
+    def _failed_call(self, entry, calls: int = 1) -> dict:
+        """What two kinds of tool calls to server x leave in the counters."""
+        from zabbix_mcp.server import _register_tools
+        parts = _Parts({"a": _token(allow_metrics=True)})
+        object.__setattr__(parts.config, "zabbix_servers", {"x": entry})
+        parts.watch.configure()
+        _register_tools(parts.mcp, parts.clients, None, None, config=parts.config)
+        for _ in range(calls):
+            with self.assertRaises(Exception):
+                _run(parts.mcp.call_tool("hostgroup_get", {"server": "x"}))
+        parts.clients.warm_versions().join(10)          # the server's own: not counted
+        with self.assertRaises(Exception):
+            parts.clients.get_version("x")
+        return parse(render(parts.watch.metrics.families()))[1]
+
+    def _requests(self, s: dict) -> tuple[float, float]:
+        return tuple(s[("zabbix_mcp_zabbix_api_requests_total", ("server", "x"), ("result", r))] for r in ("ok", "error"))
+
+    def test_nothing_listens(self):
+        s = self._failed_call(self._server("http://127.0.0.1:1"), calls=3)
+        self.assertEqual(self._requests(s), (0, 3), "once per tool call")
+
+    def test_it_does_not_answer_in_time(self):
+        import socket
+        with socket.socket() as hole:
+            hole.bind(("127.0.0.1", 0))
+            hole.listen(5)
+            s = self._failed_call(self._server(f"http://127.0.0.1:{hole.getsockname()[1]}"))
+        self.assertEqual(self._requests(s), (0, 1))
+
+    def test_it_refuses_the_credentials(self):
+        zabbix = FakeZabbix()
+        self.addCleanup(zabbix.stop)
+        from zabbix_mcp.server import _register_tools
+        parts = _Parts({"a": _token(allow_metrics=True)})
+        object.__setattr__(parts.config, "zabbix_servers", {"x": self._server(zabbix.url, "bad")})
+        parts.watch.configure()
+        _register_tools(parts.mcp, parts.clients, None, None, config=parts.config)
+        with self.assertRaises(Exception):
+            _run(parts.mcp.call_tool("hostgroup_get", {"server": "x"}))
+        self.assertEqual(self._requests(parse(render(parts.watch.metrics.families()))[1]), (0, 1))
+
+    def test_it_goes_away_after_it_worked(self):
+        zabbix = FakeZabbix()
+        from zabbix_mcp.server import _register_tools
+        parts = _Parts({"a": _token(allow_metrics=True)})
+        object.__setattr__(parts.config, "zabbix_servers", {"x": self._server(zabbix.url)})
+        parts.watch.configure()
+        _register_tools(parts.mcp, parts.clients, None, None, config=parts.config)
+        _run(parts.mcp.call_tool("hostgroup_get", {"server": "x"}))
+        zabbix.stop()
+        for _ in range(2):      # the first one tries to reconnect, the second finds no connection
+            with self.assertRaises(Exception):
+                _run(parts.mcp.call_tool("hostgroup_get", {"server": "x"}))
+        self.assertEqual(self._requests(parse(render(parts.watch.metrics.families()))[1]), (1, 2))
+
+    def test_a_tool_that_goes_on_without_the_version_counts_once(self):
+        from zabbix_mcp.server import _register_tools
+        parts = _Parts({"a": _token(allow_metrics=True)})
+        object.__setattr__(parts.config, "zabbix_servers", {"x": self._server("http://127.0.0.1:1")})
+        parts.watch.configure()
+        _register_tools(parts.mcp, parts.clients, None, None, config=parts.config)
+        with self.assertRaises(Exception):
+            _run(parts.mcp.call_tool("host_status_get", {"server": "x", "host": "web"}))
+        self.assertEqual(self._requests(parse(render(parts.watch.metrics.families()))[1]), (0, 1))
+        with self.assertRaises(Exception):      # it looks the graph up with a request of its own first
+            _run(parts.mcp.call_tool("graph_render", {"server": "x", "graphid": "1"}))
+        self.assertEqual(self._requests(parse(render(parts.watch.metrics.families()))[1]), (0, 2))
+
+
 class TestTheTokenOption(unittest.TestCase):
 
     def _load(self, value) -> TokenInfo:

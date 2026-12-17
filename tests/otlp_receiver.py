@@ -32,6 +32,8 @@ try:
     import grpc
     import opentelemetry.exporter.otlp.proto.http.trace_exporter  # noqa: F401
     import opentelemetry.sdk.trace  # noqa: F401
+    import opentelemetry.sdk.logs  # noqa: F401
+    from opentelemetry.proto.collector.logs.v1 import logs_service_pb2, logs_service_pb2_grpc
     from opentelemetry.proto.collector.metrics.v1 import metrics_service_pb2, metrics_service_pb2_grpc
     from opentelemetry.proto.collector.trace.v1 import trace_service_pb2, trace_service_pb2_grpc
     AVAILABLE = True
@@ -40,7 +42,10 @@ except ImportError:
 
 
 def make_certificate(directory: Path) -> tuple[Path, Path, Path]:
-    """(CA, certificate, key): a private CA and a certificate for 127.0.0.1 signed by it."""
+    """(CA, certificate, key): a private CA and a certificate for 127.0.0.1 signed by it.
+
+    ``client.pem`` / ``client.key`` next to them is a client certificate of the same CA.
+    """
     def openssl(*args: str) -> None:
         subprocess.run(["openssl", *args], check=True, capture_output=True, cwd=directory)
     (directory / "ext.cnf").write_text("subjectAltName=IP:127.0.0.1,DNS:localhost\n"
@@ -54,6 +59,11 @@ def make_certificate(directory: Path) -> tuple[Path, Path, Path]:
     openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=127.0.0.1", "-keyout", "srv.key", "-out", "srv.csr")
     openssl("x509", "-req", "-in", "srv.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-set_serial", "1",
             "-days", "2", "-extfile", "ext.cnf", "-out", "srv.pem")
+    (directory / "client.cnf").write_text("basicConstraints=CA:FALSE\nextendedKeyUsage=clientAuth\n")
+    openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=zabbix-mcp", "-keyout", "client.key",
+            "-out", "client.csr")
+    openssl("x509", "-req", "-in", "client.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-set_serial", "2",
+            "-days", "2", "-extfile", "client.cnf", "-out", "client.pem")
     return directory / "ca.pem", directory / "srv.pem", directory / "srv.key"
 
 
@@ -66,12 +76,16 @@ def _attributes(pairs) -> dict:
 
 
 class Receiver:
-    def __init__(self, protocol: str = "http", certificate: tuple[Path, Path] | None = None) -> None:
+    def __init__(self, protocol: str = "http", certificate: tuple[Path, Path] | None = None,
+                 client_ca: Path | None = None) -> None:
+        """With *client_ca* only a client that shows a certificate of that CA gets in."""
         self.mode = "ok"
+        self._client_ca = client_ca
         self.lock = threading.Lock()
         #: the raw ExportTraceServiceRequest / ExportMetricsServiceRequest messages
         self.trace_requests: list = []
         self.metric_requests: list = []
+        self.log_requests: list = []
         #: headers (gRPC: metadata) of every request, names in lower case
         self.headers: list[dict[str, str]] = []
         self.paths: list[str] = []
@@ -84,7 +98,8 @@ class Receiver:
     def _take(self, kind: str, message, headers: dict[str, str]) -> None:
         with self.lock:
             self.headers.append(headers)
-            (self.trace_requests if kind == "traces" else self.metric_requests).append(message)
+            {"traces": self.trace_requests, "metrics": self.metric_requests,
+             "logs": self.log_requests}[kind].append(message)
 
     # -- transports --------------------------------------------------------
 
@@ -109,6 +124,9 @@ class Receiver:
                 elif self.path == "/v1/metrics":
                     message = metrics_service_pb2.ExportMetricsServiceRequest.FromString(body)
                     outer._take("metrics", message, {k.lower(): v for k, v in self.headers.items()})
+                elif self.path == "/v1/logs":
+                    message = logs_service_pb2.ExportLogsServiceRequest.FromString(body)
+                    outer._take("logs", message, {k.lower(): v for k, v in self.headers.items()})
                 else:
                     status = 404
                 self.send_response(status)
@@ -123,6 +141,9 @@ class Receiver:
         if certificate:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.load_cert_chain(*certificate)
+            if self._client_ca:
+                context.verify_mode = ssl.CERT_REQUIRED
+                context.load_verify_locations(self._client_ca)
             server.socket = context.wrap_socket(server.socket, server_side=True)
         self.port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -149,12 +170,18 @@ class Receiver:
             def Export(self, request, context):  # noqa: N802
                 return take("metrics", request, context, metrics_service_pb2.ExportMetricsServiceResponse())
 
+        class Logs(logs_service_pb2_grpc.LogsServiceServicer):
+            def Export(self, request, context):  # noqa: N802
+                return take("logs", request, context, logs_service_pb2.ExportLogsServiceResponse())
+
         server = grpc.server(ThreadPoolExecutor(max_workers=4))
         trace_service_pb2_grpc.add_TraceServiceServicer_to_server(Traces(), server)
         metrics_service_pb2_grpc.add_MetricsServiceServicer_to_server(Metrics(), server)
+        logs_service_pb2_grpc.add_LogsServiceServicer_to_server(Logs(), server)
         if certificate:
             cert, key = (path.read_bytes() for path in certificate)
-            self.port = server.add_secure_port("127.0.0.1:0", grpc.ssl_server_credentials([(key, cert)]))
+            self.port = server.add_secure_port("127.0.0.1:0", grpc.ssl_server_credentials(
+                [(key, cert)], self._client_ca.read_bytes() if self._client_ca else None, bool(self._client_ca)))
         else:
             self.port = server.add_insecure_port("127.0.0.1:0")
         server.start()
@@ -165,7 +192,7 @@ class Receiver:
     def raw(self) -> bytes:
         """Every byte that arrived, for "this is nowhere in it"."""
         with self.lock:
-            return b"".join(m.SerializeToString() for m in self.trace_requests + self.metric_requests)
+            return b"".join(m.SerializeToString() for m in self.trace_requests + self.metric_requests + self.log_requests)
 
     def spans(self) -> list[dict]:
         out = []
@@ -181,6 +208,33 @@ class Receiver:
                                 "status": s.status.code, "message": s.status.message, "events": len(s.events),
                                 "state": s.trace_state, "attributes": _attributes(s.attributes),
                                 "resource": _attributes(resource.resource.attributes)})
+        return out
+
+    def logs(self) -> list[dict]:
+        out = []
+        with self.lock:
+            for request in self.log_requests:
+                for resource in request.resource_logs:
+                    for scope in resource.scope_logs:
+                        for r in scope.log_records:
+                            out.append({
+                                "body": _value(r.body), "severity": r.severity_text, "number": r.severity_number,
+                                "logger": scope.scope.name, "trace": r.trace_id.hex() if any(r.trace_id) else "", "span": r.span_id.hex() if any(r.span_id) else "",
+                                "time": r.time_unix_nano / 1e9, "attributes": _attributes(r.attributes),
+                                "resource": _attributes(resource.resource.attributes)})
+        return out
+
+    def metric_types(self) -> dict[str, tuple]:
+        """name -> (kind of the points, unit, monotonic, temporality) as the last export says it."""
+        out = {}
+        with self.lock:
+            for resource in self.metric_requests[-1].resource_metrics:
+                for scope in resource.scope_metrics:
+                    for metric in scope.metrics:
+                        kind = metric.WhichOneof("data")
+                        data = getattr(metric, kind)
+                        out[metric.name] = (kind, metric.unit, getattr(data, "is_monotonic", None),
+                                            getattr(data, "aggregation_temporality", None))
         return out
 
     def metrics(self) -> dict[tuple, float]:

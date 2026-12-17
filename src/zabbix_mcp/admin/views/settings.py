@@ -48,7 +48,7 @@ LIST_KEYS = {"cors_origins", "allowed_hosts", "allowed_origins", "additional_hos
 
 # Boolean fields — checkbox present = True, absent = False
 BOOL_KEYS = {"compact_output", "enabled", "update_check_enabled", "use_starttls", "usage_stats", "allow_user_token",
-             "mask_secrets", "traces", "metrics",
+             "mask_secrets", "traces", "metrics", "logs",
              "use_ssl", "download_urls", "links", "dynamic_registration_enabled", "register_write_tools", "strip_write_params",
              "validate_get_params", "schema_constraints", "reject_unknown_arguments", "verify_tls", "require_auth"}
 
@@ -101,8 +101,9 @@ SECTION_CONFIG = {
     # #128). Admin-only: it names where data goes, and holds credentials.
     "telemetry": {
         "toml_section": "telemetry",
-        "allowed_keys": {"enabled", "protocol", "otlp_endpoint", "certificate_file", "headers", "traces",
-                         "metrics", "sample_ratio", "service_name"},
+        "allowed_keys": {"enabled", "protocol", "otlp_endpoint", "certificate_file",
+                         "client_certificate_file", "client_key_file", "headers", "traces", "metrics", "logs",
+                         "sample_ratio", "service_name"},
         "min_role": "admin",
     },
     # [oauth] - what the embedded authorization server hands out. Switching it
@@ -313,7 +314,7 @@ TEXT_KEYS = {"host", "log_file", "log_level", "transport", "public_url", "timezo
              "problem_min_severity", "default_output",
              "tls_cert_file", "tls_key_file", "report_company", "report_subtitle", "output_dir",
              "smtp_host", "smtp_user", "smtp_password", "from_address",
-             "protocol", "otlp_endpoint", "certificate_file", "service_name",
+             "protocol", "otlp_endpoint", "certificate_file", "client_certificate_file", "client_key_file", "service_name",
              "provider", "api_key", "model", "api_base"}
 
 
@@ -347,7 +348,8 @@ _TEMPLATE_KEYS = {
               "auth_code_ttl_seconds": "oauth_code_ttl", "access_token_ttl_seconds": "oauth_access_ttl",
               "refresh_token_ttl_seconds": "oauth_refresh_ttl"},
     "telemetry": {key: f"otel_{key}" for key in (
-        "enabled", "protocol", "otlp_endpoint", "certificate_file", "traces", "metrics", "sample_ratio",
+        "enabled", "protocol", "otlp_endpoint", "certificate_file", "client_certificate_file",
+        "client_key_file", "traces", "metrics", "logs", "sample_ratio",
         "service_name")},
     "admin": {"port": "admin_port"},
     "admin_ai": {key: f"ai_{key}" for key in ("enabled", "provider", "model", "api_base", "timeout", "max_tokens")},
@@ -507,7 +509,9 @@ def _stored_settings(config_path) -> tuple[dict, bool, dict[str, list[str]]]:
             settings["otel_enabled"] = _parse_bool(otel_cfg.get("enabled"), False) is True
             settings["otel_traces"] = _parse_bool(otel_cfg.get("traces"), True) is not False
             settings["otel_metrics"] = _parse_bool(otel_cfg.get("metrics"), True) is not False
-            for key in ("protocol", "otlp_endpoint", "certificate_file", "service_name"):
+            settings["otel_logs"] = _parse_bool(otel_cfg.get("logs"), True) is not False
+            for key in ("protocol", "otlp_endpoint", "certificate_file", "client_certificate_file",
+                        "client_key_file", "service_name"):
                 settings[f"otel_{key}"] = str(otel_cfg.get(key, "") or "")
             settings["otel_sample_ratio"] = otel_cfg.get("sample_ratio", 1.0)
             _headers = otel_cfg.get("headers")
@@ -718,13 +722,19 @@ async def settings_update(request: Request) -> Response:
             in_range = False
         if not in_range:
             return await _invalid("Trace sample ratio must be a number from 0 to 1.")
-        certificate = str(form.get("certificate_file", "") or "").strip()
-        if certificate:
+        # used over https:// only; without JavaScript the fields are there for http:// too
+        if not str(form.get("otlp_endpoint", "") or "").strip().startswith("http://"):
             import os as _os
-            if not _os.path.isabs(certificate):
-                return await _invalid("CA certificate must be an absolute path.")
-            if not _os.access(certificate, _os.R_OK) or _os.path.isdir(certificate):
-                return await _invalid(f"CA certificate: {certificate} does not exist or the service cannot read it.")
+            for key, label in (("certificate_file", "CA certificate"), ("client_certificate_file", "Client certificate"),
+                               ("client_key_file", "Client key")):
+                path = str(form.get(key, "") or "").strip()
+                if path and not _os.path.isabs(path):
+                    return await _invalid(f"{label} must be an absolute path.")
+                if path and not (_os.path.isfile(path) and _os.access(path, _os.R_OK)):
+                    return await _invalid(f"{label}: {path} does not exist or the service cannot read it.")
+            if "client_key_file" in form and (bool(str(form.get("client_certificate_file", "") or "").strip())
+                                              != bool(str(form.get("client_key_file", "") or "").strip())):
+                return await _invalid("Client certificate and Client key are only used together: fill in both or none.")
         try:
             otel_headers = _typed_headers(str(form.get("headers", "") or ""))
         except ValueError as exc:

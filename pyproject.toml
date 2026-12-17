@@ -37,11 +37,12 @@ dependencies = [
 
 [project.optional-dependencies]
 reporting = ["weasyprint>=62.0"]
-# [telemetry]: traces and metrics for an OpenTelemetry collector, over HTTP and gRPC
+# [telemetry]: traces, metrics and logs for an OpenTelemetry collector, over HTTP and gRPC
+# (1.46.0: the first release whose logs modules are not marked as experimental)
 otel = [
-    "opentelemetry-sdk>=1.45.1,<2",
-    "opentelemetry-exporter-otlp-proto-http>=1.45.1,<2",
-    "opentelemetry-exporter-otlp-proto-grpc>=1.45.1,<2",
+    "opentelemetry-sdk>=1.46.0,<2",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.0,<2",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.46.0,<2",
 ]
 
 [project.scripts]

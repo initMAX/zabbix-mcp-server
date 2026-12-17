@@ -430,7 +430,7 @@ The admin portal's **Usage** page shows requests per MCP token and tool (how man
 
 ### Metrics and OpenTelemetry
 
-Off by default. `GET /metrics` on the MCP port (Prometheus text format) answers an MCP token with `allow_metrics = true`; `[telemetry]` sends traces and metrics to an OpenTelemetry collector over HTTP or gRPC. The packages the export needs are part of the Docker image. On a native install add them to the server's environment, then restart:
+Off by default. `GET /metrics` on the MCP port (Prometheus text format) answers an MCP token with `allow_metrics = true`; `[telemetry]` sends traces, metrics and logs to an OpenTelemetry collector over HTTP or gRPC. The packages the export needs are part of the Docker image. On a native install add them to the server's environment, then restart:
 
 ```bash
 sudo /opt/zabbix-mcp/venv/bin/pip install "zabbix-mcp-server[otel]"

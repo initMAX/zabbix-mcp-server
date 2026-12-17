@@ -97,6 +97,32 @@ def parse_zabbix_token_header(value: str | None) -> dict[str, str]:
     return tokens
 
 
+#: what [telemetry] sends, and what a caller can be left out of one by one
+TELEMETRY_SIGNALS = ("traces", "metrics", "logs")
+
+
+def telemetry_switch(whose: str, table: Any, signal: str) -> bool:
+    """``telemetry_<signal>`` of a token or an OAuth client: on unless switched off.
+
+    A value that is no spelling of a switch leaves the caller out: somebody
+    wrote it there to keep something from being sent.
+    """
+    from zabbix_mcp.config import parse_bool
+    key = f"telemetry_{signal}"
+    value = parse_bool(table.get(key), True)
+    if value is None:
+        logger.warning("%s has %s=%r in config, which is not true or false; treating as False",
+                       whose, key, table.get(key))
+        return False
+    return value
+
+
+def telemetry_includes(signal: str) -> bool:
+    """Whether what is done for the caller of this request may be sent as
+    *signal*. A caller without a token follows ``[telemetry]`` alone."""
+    return getattr(current_token_info.get(), f"telemetry_{signal}", True) is not False
+
+
 def check_token_authorization(
     server_name: str,
     *,
@@ -201,6 +227,10 @@ class TokenInfo:
     # GET /metrics (#127): what this server counted, with the names of all
     # tokens and OAuth clients in it. Only for a token an admin opts in.
     allow_metrics: bool = False
+    # What [telemetry] sends of this token's calls, while it is switched on.
+    telemetry_traces: bool = True
+    telemetry_metrics: bool = True
+    telemetry_logs: bool = True
     # When the portal created the token (ISO 8601, UTC); None for a token
     # written by hand. Shown on the token's page, nothing else reads it.
     created_at: str | None = None
@@ -393,6 +423,8 @@ class TokenStore:
                 allow_report=allow_report_val,
                 allow_report_email=allow_report_email_val,
                 allow_metrics=allow_metrics_val,
+                **{f"telemetry_{signal}": telemetry_switch(f"Token '{token_id}'", cfg, signal)
+                   for signal in TELEMETRY_SIGNALS},
                 created_at=(str(cfg.get("created_at")) if cfg.get("created_at") else None),
                 timezone=tz_val,
             )

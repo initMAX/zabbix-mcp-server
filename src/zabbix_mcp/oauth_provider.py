@@ -841,6 +841,9 @@ class ZmcpOAuthProvider:
             timezone=timezone,
             timezone_implicit=bool(timezone) and bool(timezone_implicit),
         )
+        # [oauth_clients.<id>].telemetry_traces / _metrics / _logs
+        for signal, included in (getattr(self._clients.get(client_id), "_telemetry", None) or {}).items():
+            setattr(info, f"telemetry_{signal}", included)
         current_token_info.set(info)
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:

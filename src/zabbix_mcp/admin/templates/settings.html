@@ -862,11 +862,11 @@
     <h2 class="settings-section-title"><span aria-hidden="true">&#x1F4E1;</span> Telemetry</h2>
     <div class="form-hint apply-hint" style="margin-bottom:12px;"></div>
     <div class="form-hint" style="margin-bottom:16px;">
-        Sends traces (each tool call with its Zabbix API requests) and metrics to an OpenTelemetry collector over OTLP.
+        Sends traces (each tool call with its Zabbix API requests), metrics and the server's log to an OpenTelemetry collector over OTLP.
         <strong>Off by default.</strong> Sent are names, durations and error texts without argument values; never
         arguments, answers or token values. Needs the optional packages of the <code>otel</code> extra (part of the
         Docker image). A field left empty takes the standard <code>OTEL_EXPORTER_OTLP_*</code> environment variable.
-        For metrics read by a scraper instead, see <strong>Allow reading /metrics</strong> of an <a href="/tokens">MCP token</a>.
+        A single token or OAuth client can be left out on its own page. For metrics read by a scraper instead, see <strong>Allow reading /metrics</strong> of an <a href="/tokens">MCP token</a>.
     </div>
 
     <form method="post" action="/settings/telemetry">
@@ -899,7 +899,7 @@
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label"><label for="set-telemetry-otlp-endpoint">Collector address</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Base address of the collector, with http:// or https:// also for gRPC. /v1/traces and /v1/metrics are added for HTTP.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['otlp_endpoint']) }}</div>
+            <div class="settings-label"><label for="set-telemetry-otlp-endpoint">Collector address</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Base address of the collector, with http:// or https:// also for gRPC. /v1/traces, /v1/metrics and /v1/logs are added for HTTP.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['otlp_endpoint']) }}</div>
             <div>
                 <input id="set-telemetry-otlp-endpoint" autocomplete="off" spellcheck="false" type="text" name="otlp_endpoint" class="form-input" value="{{ settings.otel_otlp_endpoint | default('') }}" placeholder="https://otel-collector.example.com:4318…">
                 <div class="form-hint"><code>http://</code> is plain text, <code>https://</code> is TLS, for both protocols.</div>
@@ -908,8 +908,22 @@
         <div class="settings-row">
             <div class="settings-label"><label for="set-telemetry-certificate-file">CA certificate</label> <span class="tooltip-icon" tabindex="0" data-tooltip="PEM file of the certificate authority that signed the collector's certificate. Only needed for a private CA.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['certificate_file']) }}</div>
             <div>
-                <input id="set-telemetry-certificate-file" autocomplete="off" spellcheck="false" type="text" name="certificate_file" class="form-input" value="{{ settings.otel_certificate_file | default('') }}" placeholder="/etc/zabbix-mcp/tls/collector-ca.pem…">
-                <div class="form-hint">Absolute path on this server. Empty = the public certificate authorities.</div>
+                <input id="set-telemetry-certificate-file" aria-describedby="set-telemetry-certificate-file-hint" data-tls-only autocomplete="off" spellcheck="false" type="text" name="certificate_file" class="form-input" value="{{ settings.otel_certificate_file | default('') }}" placeholder="/etc/zabbix-mcp/tls/collector-ca.pem…">
+                <div class="form-hint" id="set-telemetry-certificate-file-hint">Absolute path on this server. Empty = the public certificate authorities.</div>
+            </div>
+        </div>
+        <div class="settings-row">
+            <div class="settings-label"><label for="set-telemetry-client-certificate-file">Client certificate</label> <span class="tooltip-icon" tabindex="0" data-tooltip="PEM file this server identifies itself with, for a collector that asks for a certificate (mutual TLS). A Zabbix 8.0 proxy with TLS always does.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['client_certificate_file']) }}</div>
+            <div>
+                <input id="set-telemetry-client-certificate-file" aria-describedby="set-telemetry-client-certificate-file-hint" data-tls-only autocomplete="off" spellcheck="false" type="text" name="client_certificate_file" class="form-input" value="{{ settings.otel_client_certificate_file | default('') }}" placeholder="/etc/zabbix-mcp/tls/otlp-client.pem…">
+                <div class="form-hint" id="set-telemetry-client-certificate-file-hint">Only together with the client key. Empty = none is shown.</div>
+            </div>
+        </div>
+        <div class="settings-row">
+            <div class="settings-label"><label for="set-telemetry-client-key-file">Client key</label> <span class="tooltip-icon" tabindex="0" data-tooltip="PEM file with the private key of the client certificate, readable by the service user and nobody else.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['client_key_file']) }}</div>
+            <div>
+                <input id="set-telemetry-client-key-file" aria-describedby="set-telemetry-client-key-file-hint" data-tls-only autocomplete="off" spellcheck="false" type="text" name="client_key_file" class="form-input" value="{{ settings.otel_client_key_file | default('') }}" placeholder="/etc/zabbix-mcp/tls/otlp-client.key…">
+                <div class="form-hint" id="set-telemetry-client-key-file-hint">The path only; the key itself is never shown.</div>
             </div>
         </div>
         <div class="settings-row">
@@ -956,6 +970,18 @@
             </div>
         </div>
         <div class="settings-row">
+            <div class="settings-label"><span id="set-telemetry-logs-label">Logs</span> <span class="tooltip-icon" tabindex="0" data-tooltip="The log of this server, INFO and above and not below the Log Level of the MCP Server section. Values of arguments, answers and credentials are taken out; the log file is not changed by that.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['logs']) }}</div>
+            <div>
+                <label class="toggle-label">
+                    <span class="toggle">
+                        <input id="set-telemetry-logs" aria-labelledby="set-telemetry-logs-label set-telemetry-logs-text" type="checkbox" name="logs" {% if settings.otel_logs %}checked{% endif %} {% if current_user_role != 'admin' %}disabled{% endif %}>
+                        <span class="toggle-slider"></span>
+                    </span>
+                    <span id="set-telemetry-logs-text">Send logs</span>
+                </label>
+            </div>
+        </div>
+        <div class="settings-row">
             <div class="settings-label"><label for="set-telemetry-sample-ratio">Trace sample ratio</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Share of the traces that is sent. 1 = all, 0.1 = every tenth. Metrics always count every call.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['sample_ratio']) }}</div>
             <div>
                 <input id="set-telemetry-sample-ratio" autocomplete="off" spellcheck="false" type="text" name="sample_ratio" class="form-input" value="{{ settings.otel_sample_ratio | default('') }}" placeholder="1" inputmode="decimal" style="max-width:160px;">
@@ -977,6 +1003,32 @@
         </fieldset>
     </form>
 </div>
+
+<script>
+// The TLS files are used over https:// only. With an http:// address they are
+// greyed out; a field that is off is not submitted, and the stored path stays.
+// Empty: the address may come from an environment variable.
+(function() {
+    var address = document.getElementById('set-telemetry-otlp-endpoint');
+    if (!address) return;
+    var fields = Array.prototype.map.call(document.querySelectorAll('[data-tls-only]'), function(field) {
+        var hint = document.getElementById(field.getAttribute('aria-describedby'));
+        return { field: field, hint: hint, text: hint.textContent };
+    });
+    function follow() {
+        var plain = /^\s*http:\/\//i.test(address.value);
+        fields.forEach(function(f) {
+            f.field.disabled = plain;
+            f.hint.textContent = plain ? 'Not needed for http://: the connection is not encrypted.' : f.text;
+        });
+    }
+    address.addEventListener('input', follow);
+    address.addEventListener('change', follow);
+    // back from another page: the browser may put another address into the field
+    window.addEventListener('pageshow', follow);
+    follow();
+})();
+</script>
 
 <!-- Section 5: Admin Portal -->
 <div class="settings-section">

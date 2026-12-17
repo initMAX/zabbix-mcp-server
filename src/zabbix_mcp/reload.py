@@ -135,9 +135,12 @@ SETTINGS: dict[str, tuple[str, str, str]] = {
     "telemetry.protocol": (LIVE, "OTLP protocol", ""),
     "telemetry.otlp_endpoint": (LIVE, "OTLP endpoint", ""),
     "telemetry.certificate_file": (LIVE, "OTLP CA certificate", ""),
+    "telemetry.client_certificate_file": (LIVE, "OTLP client certificate", ""),
+    "telemetry.client_key_file": (LIVE, "OTLP client key", ""),
     "telemetry.headers": (LIVE, "OTLP headers", ""),
     "telemetry.traces": (LIVE, "OTLP traces", ""),
     "telemetry.metrics": (LIVE, "OTLP metrics", ""),
+    "telemetry.logs": (LIVE, "OTLP logs", ""),
     "telemetry.sample_ratio": (LIVE, "Trace sample ratio", ""),
     "telemetry.service_name": (LIVE, "Telemetry service name", ""),
     # [admin.ai]

@@ -147,7 +147,7 @@ def _verify_admin_user(config: Any, username: str, password: str) -> tuple[bool,
             )
         return True, str(user.get("role", "viewer") or "viewer"), timezone
     except Exception as exc:  # pragma: no cover
-        logger.warning("Admin user verification failed for %s: %s", username, exc)
+        logger.warning("Admin user verification failed for %s: %s", username, exc, extra={"not_sent": (0,)})
         return False, "", None
 
 

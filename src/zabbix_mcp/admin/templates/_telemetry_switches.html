@@ -1,0 +1,40 @@
+{#
+  Zabbix MCP Server
+  Copyright (C) 2026 initMAX s.r.o.
+  Licensed under the GNU Affero General Public License v3.
+  See LICENSE for details.
+#}
+{# What [telemetry] sends of one token or OAuth client. Expects
+   telemetry_active (signal -> is it sent at all) and telemetry_values (signal ->
+   this caller's own switch). A signal that is off for everybody is greyed out
+   with the stored value in it; _telemetry_fields names the others, so that a
+   box the browser does not submit is not taken for one that was switched off. #}
+{% set _signals = [('traces', 'Traces', 'spans of its tool calls and their Zabbix API requests'),
+                   ('metrics', 'Metrics', 'its calls in the counters and durations'),
+                   ('logs', 'Logs', 'log records written while its calls are served')] %}
+{% set _off = _signals | rejectattr(0, 'in', telemetry_active.values_on) | map(attribute=1) | list %}
+<fieldset class="toggle-group form-group telemetry-switches" style="margin-bottom:16px;" aria-describedby="telemetry-switches-hint">
+    <legend class="form-label">Sent to the OpenTelemetry collector <span class="tooltip-icon" tabindex="0" data-tooltip="What [telemetry] sends of the calls made with this access. Everything is on by default. GET /metrics is separate: it always shows every caller.">&#x1F6C8;</span></legend>
+    <input type="hidden" name="_telemetry_fields" value="{{ telemetry_active.values_on | join(',') }}">
+    {% for signal, label, text in _signals %}
+    {% set active = signal in telemetry_active.values_on %}
+    <div style="margin-bottom:8px;">
+        <label class="toggle-label"{% if not active %} style="color:var(--text-muted);"{% endif %}>
+            <span class="toggle">
+                <input type="checkbox" id="telemetry_{{ signal }}" name="telemetry_{{ signal }}" value="1" aria-describedby="telemetry-switches-hint" {% if telemetry_values[signal] %}checked{% endif %} {% if not active %}disabled{% endif %}>
+                <span class="toggle-slider"></span>
+            </span>
+            <span>{{ label }} <span class="text-sm text-muted">- {{ text }}</span></span>
+        </label>
+    </div>
+    {% endfor %}
+    <div class="form-hint" id="telemetry-switches-hint">
+        {% if not telemetry_active.enabled %}
+        The export is switched off for this server, so nothing is sent whatever is set here. Switch it on in <a href="/settings#telemetry">Settings - Telemetry</a>; the values above are kept.
+        {% elif _off %}
+        {{ _off | join(' and ') }} are switched off for the whole server in <a href="/settings#telemetry">Settings - Telemetry</a>; the greyed out values are kept.
+        {% else %}
+        Switched off, nothing of that kind leaves for these calls. The collector is set in <a href="/settings#telemetry">Settings - Telemetry</a>.
+        {% endif %}
+    </div>
+</fieldset>

@@ -628,6 +628,11 @@ compact_output = true
 # # Lifetime overrides for this client only.
 # access_token_ttl_seconds = 1800
 # refresh_token_ttl_seconds = 604800
+#
+# # What [telemetry] sends of this client's calls, as for a token (default: all).
+# telemetry_traces = true
+# telemetry_metrics = true
+# telemetry_logs = true
 
 # =============================================================================
 # Charts behind a link (since v1.47, issue #121)
@@ -740,7 +745,7 @@ compact_output = true
 # ---------------------------------------------------------------------------
 # OpenTelemetry (optional)
 # ---------------------------------------------------------------------------
-# Sends traces and metrics to an OpenTelemetry collector over OTLP: a span for
+# Sends traces, metrics and logs to an OpenTelemetry collector over OTLP: a span for
 # each tool call with who made it, a child span for each request to the Zabbix
 # API with its duration and error code, and the counters GET /metrics shows.
 # Never the arguments, the answers or a token value. docs/TELEMETRY.md has the
@@ -770,12 +775,20 @@ compact_output = true
 # private CA; empty = the public ones.
 # certificate_file = "/etc/zabbix-mcp/tls/collector-ca.pem"
 #
+# PEM files of this server's own certificate and its key, for a receiver that
+# asks for one (mutual TLS; a Zabbix 8.0 proxy with TLS does). Both or none.
+# The three files are used over https:// and ignored over http://.
+# client_certificate_file = "/etc/zabbix-mcp/tls/otlp-client.pem"
+# client_key_file = "/etc/zabbix-mcp/tls/otlp-client.key"
+#
 # Sent with every export, for authentication (gRPC: metadata). The values are
 # never logged or shown in the portal. ${ENV_VAR} expansion supported.
 # headers = { Authorization = "Bearer ${OTLP_TOKEN}" }
 #
 # traces = true
 # metrics = true                     # every 60 seconds
+# logs = true                        # this server's log, INFO and above, as [server].log_level
+#                                    # allows; without arguments, answers and credentials
 # sample_ratio = 1.0                 # share of the traces that is sent (0.0 - 1.0)
 # service_name = "zabbix-mcp-server"
 
@@ -886,6 +899,10 @@ update_check_enabled = true
 #                                  # without it is answered 403. No other right is given.
 #                                  # While no token has it, the path does not exist.
 #                                  # Applied without a restart. docs/TELEMETRY.md
+# telemetry_traces = true          # what [telemetry] sends of this token's calls, while
+# telemetry_metrics = true         # it is switched on: false leaves the token out of the
+# telemetry_logs = true            # traces, the exported metrics, the exported log. GET
+#                                  # /metrics is separate and always shows every token.
 
 # ---------------------------------------------------------------------------
 # Zabbix servers

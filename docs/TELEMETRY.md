@@ -4,7 +4,7 @@ Two ways to watch the MCP server itself with a monitoring system. Both are off b
 
 | | `GET /metrics` | `[telemetry]` |
 |---|---|---|
-| What | counters: calls, errors, durations, refused requests | the same counters, and traces: each tool call with its requests to the Zabbix API |
+| What | counters: calls, errors, durations, refused requests | the same counters, traces (each tool call with its requests to the Zabbix API) and the server's log |
 | Direction | Zabbix, Prometheus or anything that reads the Prometheus text format asks the server | the server sends to an OpenTelemetry collector (OTLP) |
 | Switched on by | `allow_metrics = true` on an MCP token | `[telemetry].enabled = true` |
 | Needs | nothing | the optional packages of the `otel` extra (part of the Docker image) |
@@ -19,8 +19,11 @@ While both are off, nothing is counted, nothing is imported and `/metrics` does 
 - [Prometheus](#prometheus)
 - [OpenTelemetry export](#opentelemetry-export)
 - [Where it is sent: http, https and gRPC](#where-it-is-sent-http-https-and-grpc)
+- [Zabbix 8.0 as the receiver](#zabbix-80-as-the-receiver)
 - [Environment variables](#environment-variables)
+- [Leaving a token or a client out](#leaving-a-token-or-a-client-out)
 - [What is sent, and what is not](#what-is-sent-and-what-is-not)
+- [The log](#the-log)
 - [When the collector is away](#when-the-collector-is-away)
 
 ## GET /metrics
@@ -83,7 +86,7 @@ zabbix_mcp_zabbix_api_requests_total{server="production",result="error"} 4
 | `zabbix_mcp_rate_limited_total` | counter | Zabbix API requests not made because the caller had used up `rate_limit` |
 | `zabbix_mcp_sessions` | gauge | open MCP sessions (streamable HTTP transport; left out over SSE and stdio). A client of the 2026-07-28 protocol has no session |
 | `zabbix_mcp_token_expiry_timestamp_seconds` | gauge | when an MCP token expires, for tokens with `expires_at`; a token that expired stays in it, a revoked one does not |
-| `zabbix_mcp_zabbix_api_requests_total` | counter | requests to the Zabbix API made for callers, per Zabbix server. The server's own ones (connecting, health check, version, time zone) are not in it |
+| `zabbix_mcp_zabbix_api_requests_total` | counter | requests to the Zabbix API made for callers, per Zabbix server. A tool call that fails because the server cannot be reached, does not answer in time or refuses the credentials is an `error`, also when it did not get as far as its own request. The server's own ones (health check, version, time zone, a connection that works) are not in it |
 
 - **Counters start at 0** with the process, or when the first of the two features is switched on, and only grow until the next restart. They are not the numbers of the Usage page, which are kept per hour and survive a restart.
 - **`caller`** is the name of the MCP token or the id of the OAuth client (`kind` is `token` or `oauth`), and `(no authentication)` on a server without any. Renaming a token starts a new series.
@@ -163,9 +166,11 @@ otlp_endpoint = "http://otel-collector.example.com:4318"
 | `otlp_endpoint` | `OTEL_EXPORTER_OTLP_ENDPOINT`, else `http://localhost:4318` (gRPC: `:4317`) | base address of the collector, `http://` or `https://`. It has to be the final one: redirects are not followed |
 | `protocol` | `OTEL_EXPORTER_OTLP_PROTOCOL`, else `"http/protobuf"` | or `"grpc"` |
 | `certificate_file` | `OTEL_EXPORTER_OTLP_CERTIFICATE`, else the public CAs | PEM file of a private CA |
+| `client_certificate_file`, `client_key_file` | `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE`, `_CLIENT_KEY` | PEM files this server identifies itself with, for a receiver that asks for a certificate (mutual TLS). Only together |
 | `headers` | `OTEL_EXPORTER_OTLP_HEADERS` | sent with every export; gRPC: metadata. `${VAR}` in a value is resolved from the environment |
 | `traces` | `true` | |
 | `metrics` | `true` | sent every 60 seconds (`OTEL_METRIC_EXPORT_INTERVAL`, in milliseconds) |
+| `logs` | `true` | the server's own log, see [The log](#the-log) |
 | `sample_ratio` | `1.0` | share of the traces that is sent, 0.0 to 1.0. A trace the client began (`traceparent`) follows the client's decision. Metrics always count every call |
 | `service_name` | `OTEL_SERVICE_NAME`, else `"zabbix-mcp-server"` | `service.name` |
 
@@ -173,9 +178,9 @@ In the admin portal: Settings - Telemetry (administrators only). Everything is a
 
 ## Where it is sent: http, https and gRPC
 
-The scheme of `otlp_endpoint` decides whether the connection is encrypted, for both protocols: `http://` is plain text, `https://` is TLS.
+The scheme of `otlp_endpoint` decides whether the connection is encrypted, for both protocols: `http://` is plain text, `https://` is TLS. The three files (`certificate_file`, `client_certificate_file`, `client_key_file`) are used over `https://` only; with an `http://` address they are ignored, and greyed out in the portal.
 
-OTLP over HTTP. `/v1/traces` and `/v1/metrics` are added to the address, so it is given without them:
+OTLP over HTTP. `/v1/traces`, `/v1/metrics` and `/v1/logs` are added to the address, so it is given without them:
 
 ```toml
 [telemetry]
@@ -229,6 +234,24 @@ service:
   pipelines:
     traces: { receivers: [otlp], exporters: [debug] }
     metrics: { receivers: [otlp], exporters: [debug] }
+    logs: { receivers: [otlp], exporters: [debug] }
+```
+
+## Zabbix 8.0 as the receiver
+
+- Only a Zabbix **proxy** receives OTLP, with `StartAPMCollector=1` in its configuration; it listens on `APMListenPort` (4317).
+- It takes **gRPC only**, so `protocol = "grpc"`.
+- Plain text with an `http://` address. With `APMTLSCAFile`, `APMTLSCertFile` and `APMTLSKeyFile` set on the proxy the address is `https://`, and the proxy then demands a client certificate signed by that CA.
+- The server keeps the data in ClickHouse (`TelemetryProvider` in its configuration).
+
+```toml
+[telemetry]
+enabled = true
+protocol = "grpc"
+otlp_endpoint = "https://zabbix-proxy.example.com:4317"
+certificate_file = "/etc/zabbix-mcp/tls/zabbix-apm-ca.pem"
+client_certificate_file = "/etc/zabbix-mcp/tls/otlp-client.pem"
+client_key_file = "/etc/zabbix-mcp/tls/otlp-client.key"
 ```
 
 ## Environment variables
@@ -237,8 +260,32 @@ For a container it can be enough to set `enabled = true` and leave the rest to t
 
 - Over HTTP, headers from the variables are sent next to those of `[telemetry].headers`, which win for the same name. Over gRPC the option replaces the variable.
 - `OTEL_EXPORTER_OTLP_TIMEOUT` (seconds) replaces the 5 seconds an export may take, repeats included.
-- `OTEL_EXPORTER_OTLP_COMPRESSION`, `_CLIENT_CERTIFICATE`, `_CLIENT_KEY`, `OTEL_BSP_*` (the queue of the spans) and `OTEL_RESOURCE_ATTRIBUTES` work as OpenTelemetry describes them.
+- `OTEL_EXPORTER_OTLP_COMPRESSION`, `OTEL_BSP_*` (the queue of the spans), `OTEL_BLRP_*` (the queue of the log records) and `OTEL_RESOURCE_ATTRIBUTES` work as OpenTelemetry describes them.
 - The variables do not switch the export on by themselves; `OTEL_SDK_DISABLED=true` keeps it off.
+
+## Leaving a token or a client out
+
+Everything is sent for every caller unless a token or an OAuth client says otherwise:
+
+```toml
+[tokens.payroll]
+# ...
+telemetry_traces = false
+telemetry_metrics = false
+telemetry_logs = false
+```
+
+The same three options work in `[oauth_clients.<id>]`. Each is `true` by default and matters only while `[telemetry]` is enabled and that signal is on. Switched off:
+
+| | |
+|---|---|
+| `telemetry_traces` | no span of its messages leaves, also when the client sends a `traceparent` that asks for it |
+| `telemetry_metrics` | its calls are in none of the numbers sent: the counters per caller, the durations, the requests to Zabbix, the rate limit, its expiry date. What was counted while it was off is not sent later either |
+| `telemetry_logs` | no log record written while one of its requests is served leaves |
+
+`GET /metrics` is separate and always shows every caller, and the log file is not changed. `zabbix_mcp_auth_rejected_total` and `zabbix_mcp_sessions` name no caller and count everybody. A value that is not true or false leaves the caller out.
+
+In the admin portal: the three switches on the page of a token and of an OAuth client. While the export, or one signal of it, is off for the whole server they are greyed out and keep their values. They are applied at once. A server without authentication, and stdio, follow `[telemetry]` alone.
 
 ## What is sent, and what is not
 
@@ -261,17 +308,37 @@ A request to the Zabbix API includes a reconnect, when one was needed. A client 
 
 **Resource**: `service.name`, `service.version`, `service.instance.id` (stays the same after a restart; made from the host name, address, port and the path of `config.toml`, none of which can be read from it).
 
-**Never sent**: the arguments of a call, the answer, a token value (MCP, Zabbix or OAuth), a Zabbix session, the client's address, the stack trace of an error. A span is put together from the attributes in the table and nothing else, whatever a library recorded:
+**Never sent**: the arguments of a call, the answer, a token value (MCP, Zabbix or OAuth), a Zabbix session, a password of the configuration, the stack trace as Python prints it. A span is put together from the attributes in the table and nothing else, whatever a library recorded:
 
 - the name of a tool or method that does not exist is sent as `(unknown tool)` / `(unknown method)`, because it is text of the client;
-- `error.message` follows the rules of the audit log (every value of an argument is replaced by `[argument]`), and then everything that looks like a credential is replaced by `********`, whether or not `[server].mask_secrets` is on;
+- `error.message` follows the rules of the audit log (every value of an argument is replaced by `[argument]`), and then everything that looks like a credential is replaced by `********`, whether or not `[server].mask_secrets` is on, and so are the credentials in `config.toml` wherever one turns up;
 - the `tracestate` of a client is not passed on.
 
 What does leave the server are names: of the tokens, the OAuth clients, the Zabbix servers and their host names, and what Zabbix says when it refuses a request. Send it to a collector that may know them, and over `https://` when it is not on the same machine or network; with `http://` the headers (a token of the collector) travel in clear text, which the log points out.
 
+## The log
+
+The records of this server's own loggers (`zabbix_mcp.*`), INFO and above and not below `[server].log_level`. Records of the libraries it uses are not sent, nor those about the export itself. The log file stays as it is. Sending begins once the export has started, so the first lines of a start (the security status) are in the log file only.
+
+| Part of a record | |
+|---|---|
+| body | the message |
+| severity | `INFO`, `WARNING`, `ERROR`, `CRITICAL` with its number |
+| scope name | the logger, e.g. `zabbix_mcp.server` |
+| trace id, span id | of the tool call it was written in, when that is traced |
+| attributes | `zabbix_mcp.caller`, `zabbix_mcp.caller_kind`, `zabbix.server` where they are known; for an error `exception.type`, `exception.message` and `exception.stacktrace` (files, lines and functions only) |
+
+The wording of a message is a constant of the source and is sent as it is; every value put into it is cleaned on its own:
+
+- a value the caller sent becomes `[argument]`. Names of the configured Zabbix servers and of API methods stay;
+- a credential of the configuration, the caller's own Zabbix token, and whatever looks like a credential become `********`;
+- a value that is marked in the source as not for sending becomes `[not sent]`: what a web page or an AI provider answered, and the name typed at a failed login.
+
+The log does name portal users, the addresses of clients, hosts and file paths, as the log file does. Switch `logs` off if the collector may not know them.
+
 ## When the collector is away
 
-- A tool call never waits for an export. Spans go into a queue of at most 2048; a thread of its own sends them every 5 seconds, and an export gets 5 seconds, repeats included.
+- A tool call never waits for an export. Spans and log records go into a queue of at most 2048 each; a thread of its own cleans and sends them, spans every 5 seconds and log records every second, and an export gets 5 seconds, repeats included.
 - What does not fit into the queue or cannot be sent is dropped. Metrics are cumulative, so the next export that gets through has the whole count.
 - The log says so once, with the reason, then at most every five minutes, and once more when it works again.
 - Stopping or restarting the server sends what is queued when the collector answered so far, and waits at most half a second for that.

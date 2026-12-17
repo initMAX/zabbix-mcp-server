@@ -382,6 +382,14 @@ class ClientManager:
                 self._clients[name] = client
             return client
 
+    def connected(self, name: str) -> ZabbixAPI:
+        """``_get_client`` for a tool that needs the connection before its
+        first ``call``. With a Zabbix that cannot be reached the tool ends
+        here and no request is ever made, so the failure is counted here."""
+        if self.observer is None or self._clients.get(name) is not None:
+            return self._get_client(name)
+        return self.observer.connection(name, lambda: self._get_client(name))
+
     def _connect_current(self, name: str) -> ZabbixAPI:
         """``_connect`` to the entry as it is configured when the connection
         is there. A configuration reload may replace the entry while a slow
@@ -1002,7 +1010,7 @@ class ClientManager:
     def get_version(self, server: str) -> str:
         """Return the Zabbix API version string for the given server (cached)."""
         if server not in self._versions:
-            client = self._get_client(server)
+            client = self.connected(server)
             self._versions[server] = str(client.api_version())
         return self._versions[server]
 

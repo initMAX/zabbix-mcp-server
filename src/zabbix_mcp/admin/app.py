@@ -1178,7 +1178,8 @@ class AdminApp:
         if (not verify_password_timed(password, (user_data or {}).get("password_hash") or None)
                 or not user_data or user_disabled(user_data)):
             self.rate_limiter.record_attempt(client_ip)
-            logger.warning("Failed login attempt for user '%s' from %s", username, client_ip)
+            # people type their password there
+            logger.warning("Failed login attempt for user '%s' from %s", username, client_ip, extra={"not_sent": (0,)})
             write_audit("login_failure", user=username, ip=client_ip)
             return self.render("login.html", request, {
                 "username": username[:64],       # what was typed stays in the field

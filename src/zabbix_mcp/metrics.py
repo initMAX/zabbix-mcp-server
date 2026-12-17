@@ -26,6 +26,10 @@ They are separate from the request statistics of the portal
 name a caller and a tool the same way and have the same limit on callers, so
 that the number of series is bounded.
 
+A token or an OAuth client can be left out of what is sent over OTLP
+(``telemetry_metrics = false``). Its calls are counted here all the same, apart
+from the others, and ``/metrics`` shows both together: one count, two views.
+
 A label holds the name of a token or the id of an OAuth client, never a token
 value. This module is imported only when a token may read the metrics or
 ``[telemetry]`` sends them.
@@ -99,43 +103,46 @@ class Metrics:
         self._sessions = sessions or (lambda: None)
         self._lock = threading.Lock()
         self.started_at = time.time()
-        #: (caller, kind, tool) -> [ok, failed]
-        self._calls: dict[tuple[str, str, str], list[int]] = {}
-        #: tool -> [calls per bucket, sum of seconds]
-        self._durations: dict[str, tuple[list[int], list[float]]] = {}
-        #: (caller, kind) -> time of the last call; None for a caller that was only refused
-        self._callers: dict[tuple[str, str], float | None] = {}
-        self._limited: dict[tuple[str, str], int] = {}
+        # The last part of every key of these is whether it may be sent over OTLP.
+        #: (caller, kind, tool, sent) -> [ok, failed]
+        self._calls: dict[tuple[str, str, str, bool], list[int]] = {}
+        #: (tool, sent) -> [calls per bucket, sum of seconds]
+        self._durations: dict[tuple[str, bool], tuple[list[int], list[float]]] = {}
+        #: (caller, kind, sent) -> time of the last call; None for a caller that was only refused
+        self._callers: dict[tuple[str, str, bool], float | None] = {}
+        self._limited: dict[tuple[str, str, bool], int] = {}
+        #: (Zabbix server, sent) -> [ok, failed]
+        self._requests: dict[tuple[str, bool], list[int]] = {}
+        self._names: set[tuple[str, str]] = set()
         self._rejected: dict[str, int] = dict.fromkeys(REJECT_REASONS, 0)
-        #: Zabbix server -> [ok, failed]
-        self._requests: dict[str, list[int]] = {}
 
     # -- counting ---------------------------------------------------------
 
-    def _known_caller(self, caller: str, kind: str) -> tuple[str, str]:
+    def _known_caller(self, caller: str, kind: str, sent: bool) -> tuple[str, str, bool]:
         """The caller as it is counted: beyond MAX_CALLERS it is "(other)". Under the lock."""
-        key = (caller, kind)
-        if key not in self._callers:
-            if len(self._callers) >= MAX_CALLERS:
-                key = (OTHER, "other")
-            self._callers.setdefault(key, None)
-        return key
+        if (caller, kind) not in self._names:
+            if len(self._names) >= MAX_CALLERS:
+                caller, kind = OTHER, "other"
+            self._names.add((caller, kind))
+        self._callers.setdefault((caller, kind, sent), None)
+        return caller, kind, sent
 
-    def tool_call(self, caller: str, kind: str, tool: str, ok: bool, seconds: float) -> None:
-        """One tool call. *tool* is a registered name or ``usage.UNKNOWN_TOOL``."""
+    def tool_call(self, caller: str, kind: str, tool: str, ok: bool, seconds: float, sent: bool = True) -> None:
+        """One tool call. *tool* is a registered name or ``usage.UNKNOWN_TOOL``;
+        *sent* is False for a caller whose numbers do not go out over OTLP."""
         now = time.time()
         seconds = max(0.0, seconds)
         with self._lock:
-            caller, kind = self._known_caller(caller, kind)
-            self._callers[(caller, kind)] = now
-            self._calls.setdefault((caller, kind, tool), [0, 0])[0 if ok else 1] += 1
-            counts, total = self._durations.setdefault(tool, ([0] * (len(BUCKETS) + 1), [0.0]))
+            caller, kind, sent = self._known_caller(caller, kind, sent)
+            self._callers[(caller, kind, sent)] = now
+            self._calls.setdefault((caller, kind, tool, sent), [0, 0])[0 if ok else 1] += 1
+            counts, total = self._durations.setdefault((tool, sent), ([0] * (len(BUCKETS) + 1), [0.0]))
             counts[bisect_left(BUCKETS, seconds)] += 1
             total[0] += seconds
 
-    def rate_limited(self, caller: str, kind: str) -> None:
+    def rate_limited(self, caller: str, kind: str, sent: bool = True) -> None:
         with self._lock:
-            key = self._known_caller(caller, kind)
+            key = self._known_caller(caller, kind, sent)
             self._limited[key] = self._limited.get(key, 0) + 1
 
     def auth_rejected(self, reason: str) -> None:
@@ -144,22 +151,42 @@ class Metrics:
         with self._lock:
             self._rejected[reason] += 1
 
-    def zabbix_request(self, server: str, ok: bool) -> None:
+    def zabbix_request(self, server: str, ok: bool, sent: bool = True) -> None:
         """One API request to a configured Zabbix server."""
         with self._lock:
-            self._requests.setdefault(server, [0, 0])[0 if ok else 1] += 1
+            self._requests.setdefault((server, sent), [0, 0])[0 if ok else 1] += 1
 
     # -- reading ----------------------------------------------------------
 
-    def families(self) -> list[Family]:
-        """Everything as it is now. Both ways out are made from this."""
+    def families(self, *, only_sent: bool = False) -> list[Family]:
+        """Everything as it is now. Both ways out are made from this; OTLP
+        takes *only_sent*, without the callers that are left out of it."""
+        calls: dict[tuple[str, str, str], tuple[int, int]] = {}
+        durations: dict[str, tuple[tuple[int, ...], float]] = {}
+        callers: dict[tuple[str, str], float | None] = {}
+        limited: dict[tuple[str, str], int] = {}
+        requests: dict[str, tuple[int, int]] = {}
         with self._lock:
-            calls = {key: tuple(v) for key, v in self._calls.items()}
-            durations = {tool: (tuple(counts), total[0]) for tool, (counts, total) in self._durations.items()}
-            callers = dict(self._callers)
-            limited = dict(self._limited)
+            for (caller, kind, tool, sent), (ok, failed) in self._calls.items():
+                if sent or not only_sent:
+                    before = calls.get((caller, kind, tool), (0, 0))
+                    calls[(caller, kind, tool)] = (before[0] + ok, before[1] + failed)
+            for (tool, sent), (counts, total) in self._durations.items():
+                if sent or not only_sent:
+                    had, seconds = durations.get(tool, ((0,) * len(counts), 0.0))
+                    durations[tool] = (tuple(a + b for a, b in zip(had, counts)), seconds + total[0])
+            for (caller, kind, sent), last in self._callers.items():
+                if sent or not only_sent:
+                    known = callers.get((caller, kind))
+                    callers[(caller, kind)] = max(known, last) if known and last else known or last
+            for (caller, kind, sent), n in self._limited.items():
+                if sent or not only_sent:
+                    limited[(caller, kind)] = limited.get((caller, kind), 0) + n
+            for (name, sent), (ok, failed) in self._requests.items():
+                if sent or not only_sent:
+                    before = requests.get(name, (0, 0))
+                    requests[name] = (before[0] + ok, before[1] + failed)
             rejected = dict(self._rejected)
-            requests = {name: tuple(v) for name, v in self._requests.items()}
         for name in self._servers():
             requests.setdefault(str(name), (0, 0))
 
@@ -194,18 +221,19 @@ class Metrics:
             out.append(Family("zabbix_mcp_sessions", GAUGE, "Open MCP sessions.", points=[Point((), sessions)]))
         out.append(Family("zabbix_mcp_token_expiry_timestamp_seconds", GAUGE,
                           "When an MCP token expires (Unix time); only tokens with expires_at.", "s",
-                          points=self._expiries()))
+                          points=self._expiries(only_sent)))
         out.append(Family("zabbix_mcp_zabbix_api_requests_total", COUNTER,
                           "Requests to the Zabbix API made for callers, per Zabbix server.", points=[
                               point for name, counted in sorted(requests.items())
                               for point in results((("server", name),), counted)]))
         return out
 
-    def _expiries(self) -> list[Point]:
+    def _expiries(self, only_sent: bool) -> list[Point]:
         from zabbix_mcp.token_store import parse_expiry
         found: dict[str, int] = {}
         for token in self._tokens():
-            if not token.expires_at or token.revoked:
+            if not token.expires_at or token.revoked or (
+                    only_sent and getattr(token, "telemetry_metrics", True) is False):
                 continue
             try:
                 when = int(parse_expiry(str(token.expires_at)).timestamp())

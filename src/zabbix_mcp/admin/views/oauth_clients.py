@@ -49,6 +49,9 @@ from zabbix_mcp.admin.config_writer import (
     TOMLKIT_AVAILABLE,
 )
 
+from zabbix_mcp.admin.views.tokens import store_telemetry, telemetry_active, telemetry_submitted
+from zabbix_mcp.token_store import TELEMETRY_SIGNALS, telemetry_switch
+
 logger = logging.getLogger("zabbix_mcp.admin")
 
 
@@ -111,6 +114,7 @@ def _list_registered_clients(admin_app) -> list[dict]:
             "allowed_ips": list(body.get("allowed_ips") or []),
             "access_token_ttl_seconds": body.get("access_token_ttl_seconds") or "",
             "refresh_token_ttl_seconds": body.get("refresh_token_ttl_seconds") or "",
+            "telemetry": {s: telemetry_switch(f"OAuth client '{cid}'", body, s) for s in TELEMETRY_SIGNALS},
         })
     rows.sort(key=lambda r: r["client_id_issued_at"] or 0, reverse=True)
     return rows
@@ -205,6 +209,8 @@ async def oauth_client_detail(request: Request, _resubmit: dict | None = None) -
         "scope_catalog": _scope_catalog(active_scopes),
         "default_access_ttl": cfg_oauth.access_token_ttl_seconds,
         "default_refresh_ttl": cfg_oauth.refresh_token_ttl_seconds,
+        "telemetry_active": telemetry_active(admin_app),
+        "telemetry_values": client["telemetry"] | ((_resubmit or {}).get("telemetry") or {}),
         "can_edit": session.role in ("admin", "operator"),
         "can_revoke": session.role in ("admin", "operator"),
     }
@@ -327,9 +333,11 @@ async def oauth_client_settings_update(request: Request) -> Response:
 
     form = await request.form()
 
+    telemetry = telemetry_submitted(form)
+
     # A refused value comes back as the page with the form as it was submitted.
     async def _invalid(message: str) -> Response:
-        return await oauth_client_detail(request, {"message": message, "hardening": {
+        return await oauth_client_detail(request, {"message": message, "telemetry": telemetry, "hardening": {
             "allowed_ips": [str(form.get("allowed_ips", "") or "")],
             "access_token_ttl_seconds": str(form.get("access_token_ttl_seconds", "") or ""),
             "refresh_token_ttl_seconds": str(form.get("refresh_token_ttl_seconds", "") or ""),
@@ -387,6 +395,7 @@ async def oauth_client_settings_update(request: Request) -> Response:
                     object.__delattr__(ci, "_refresh_ttl")
             else:
                 object.__setattr__(ci, "_refresh_ttl", refresh_ttl)
+            object.__setattr__(ci, "_telemetry", (getattr(ci, "_telemetry", None) or {}) | telemetry)
 
     # Persist to config.toml for restart survival.
     try:
@@ -408,6 +417,7 @@ async def oauth_client_settings_update(request: Request) -> Response:
                         del row[key]
                 else:
                     row[key] = val
+            store_telemetry(row, telemetry)
             save_config_document(admin_app.config_path, doc)
     except Exception as exc:
         logger.warning("Could not persist settings for %s: %s", client_id, exc)
@@ -426,6 +436,7 @@ async def oauth_client_settings_update(request: Request) -> Response:
             "allowed_ips": allowed_ips,
             "access_token_ttl_seconds": access_ttl,
             "refresh_token_ttl_seconds": refresh_ttl,
+            **{f"telemetry_{signal}": included for signal, included in telemetry.items()},
         },
         ip=request.client.host if request.client else "",
     )

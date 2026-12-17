@@ -16,7 +16,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 
-"""Traces and metrics sent to an OpenTelemetry collector (issue #128).
+"""Traces, metrics and logs sent to an OpenTelemetry collector (issue #128).
 
 ``[telemetry].enabled = true`` sends, over OTLP (HTTP or gRPC, plain or TLS):
 
@@ -25,7 +25,12 @@
   one up, adds to the span of a tool call who called and which Zabbix server
   was asked, and makes a child span for every request to the Zabbix API;
 * metrics: the numbers of ``zabbix_mcp.metrics``, the same ones
-  ``GET /metrics`` shows.
+  ``GET /metrics`` shows;
+* logs: the records of this server's own loggers (``zabbix_mcp.*``), INFO and
+  above, as far as ``[server].log_level`` lets them through.
+
+A token or an OAuth client can be left out of each of the three
+(``token_store.telemetry_includes``).
 
 Three rules:
 
@@ -34,7 +39,9 @@ Three rules:
   cannot be sent is dropped. Nothing here raises into a call.
 * What leaves is a list of allowed attributes (``_clean_span``), not whatever
   a library recorded: the MCP library writes the text of an exception and the
-  tool name as the client sent it. No arguments, no answers, no tokens.
+  tool name as the client sent it. No arguments, no answers, no tokens. A log
+  line is taken apart for that: its wording is this server's own, the values
+  put into it are cleaned one by one (``_clean_record``).
 * Stopping the server does not wait for a collector that does not answer.
 
 Everything can be changed while the server runs (a configuration reload).
@@ -52,11 +59,13 @@ import os
 import re
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 from urllib.parse import unquote, urlsplit
 
-from zabbix_mcp.metrics import BUCKETS, COUNTER, HISTOGRAM, Metrics
+from zabbix_mcp.metrics import BUCKETS, COUNTER, HISTOGRAM, Metrics, caller_labels
+from zabbix_mcp.observability import Call, current_call
 from zabbix_mcp.secret_mask import _CREDENTIAL_NAME, MASK
+from zabbix_mcp.token_store import current_token_info, current_zabbix_tokens, telemetry_includes
 from zabbix_mcp.usage import UNKNOWN_TOOL
 
 logger = logging.getLogger(__name__)
@@ -122,11 +131,42 @@ def mask_text(text: str) -> str:
     return text
 
 
-def error_text(error: BaseException, hide: Any, keep: set[str]) -> str:
-    """Why a call failed: the rules of the audit log (nothing of the arguments
-    in *hide*, names in *keep* stay), then credentials masked."""
-    from zabbix_mcp.server import _audit_error_text
-    return mask_text(_audit_error_text(error, hide, keep))
+class _Cleaner:
+    """Takes out of a text what must not leave the server."""
+
+    def __init__(self, server_names: Callable[[], Iterable[str]], secrets: Callable[[], Iterable[str]]) -> None:
+        self._server_names = server_names
+        self._secrets = secrets
+        self._methods: frozenset[str] | None = None
+
+    def keep(self) -> set[str]:
+        """What stays although the caller said it as well: the names of the
+        Zabbix servers and of the API methods."""
+        if self._methods is None:
+            from zabbix_mcp.api import ALL_METHODS
+            self._methods = frozenset(method.api_method for method in ALL_METHODS)
+        return {*self._server_names(), *self._methods}
+
+    def mask(self, text: str) -> str:
+        """Without the credentials of the configuration and what looks like one."""
+        # shorter ones would tear words apart, and are no credentials anybody should have
+        for secret in sorted((s for s in self._secrets() if len(s) >= 6), key=len, reverse=True):
+            text = text.replace(secret, MASK)
+        return mask_text(text)
+
+    def text(self, text: str, values: list[str], complete: bool) -> str:
+        """By the rules of the audit log (nothing of the arguments in
+        *values*), then credentials masked."""
+        from zabbix_mcp.server import _without_arguments
+        # masked first as well: the second step shortens the text, and half a
+        # credential is not recognised as one
+        return self.mask(_without_arguments(self.mask(text), values, complete, self.keep()))
+
+    def error(self, error: BaseException, hide: Any) -> str:
+        from zabbix_mcp.server import _argument_strings
+        values: list[str] = []
+        complete = _argument_strings(hide, values)
+        return self.text(str(error), values, complete)
 
 
 def _matching(pattern: re.Pattern[str]) -> Callable[[Any], Any]:
@@ -232,6 +272,189 @@ class _Delivery:
         return mask_text(text)[:300]
 
 
+class _Note:
+    """One log record as it was written: what the thread that wrote it has to
+    put down at once. Cleaning and sending is done by the thread that sends."""
+
+    __slots__ = ("name", "template", "args", "not_sent", "error", "caller", "kind", "server", "hidden", "complete")
+
+    def __init__(self, record: logging.LogRecord, call: Call | None) -> None:
+        self.name = record.name
+        self.template = record.msg if isinstance(record.msg, str) else "%s"
+        args = record.args if isinstance(record.msg, str) else (record.msg,)
+        if isinstance(args, dict):
+            # %(name)s: no place of this server writes that; as one text then
+            args, self.template = (record.getMessage(),), "%s"
+        #: numbers as they are (a template may say %d), everything else as a
+        #: text: an object kept until it is sent could change, and an exception
+        #: would keep the whole call alive
+        self.args = tuple(a if isinstance(a, (int, float)) else str(a)[:_NOTE_MAX] for a in args or ())
+        self.not_sent = tuple(getattr(record, "not_sent", ()))
+        self.error = None
+        if record.exc_info and record.exc_info[1] is not None:
+            error = record.exc_info[1]
+            self.error = (type(error).__name__, str(error)[:_NOTE_MAX], _frames(error.__traceback__))
+        self.caller = self.kind = self.server = ""
+        info = current_token_info.get()
+        if call is not None:
+            self.caller, self.kind, self.server = call.caller, call.kind, call.server
+        elif info is not None:
+            self.caller, self.kind = caller_labels(info)
+        self.hidden = list(call.hidden) if call is not None else []
+        self.complete = call is None or call.complete
+        tokens = current_zabbix_tokens.get()
+        if tokens:
+            self.hidden += tokens.values()
+
+
+_NOTE_MAX = 4000
+_FRAMES_MAX = 30
+
+
+def _frames(trace: Any) -> str:
+    """Where an error came from: files, lines and functions. Not the stack
+    trace as Python prints it, which ends with the text of the error."""
+    out = []
+    while trace is not None:
+        code = trace.tb_frame.f_code
+        path = "/".join(code.co_filename.replace("\\", "/").split("/")[-2:])
+        out.append(f"{path}:{trace.tb_lineno} in {code.co_name}")
+        trace = trace.tb_next
+    if len(out) > _FRAMES_MAX:
+        out = out[:5] + [f"... {len(out) - _FRAMES_MAX} more ..."] + out[5 - _FRAMES_MAX:]
+    return "\n".join(out)
+
+
+NOT_SENT = "[not sent]"
+
+
+def _clean_record(note: _Note, cleaner: _Cleaner) -> tuple[str, dict[str, Any]]:
+    """(body, attributes) of a log record as it may leave the server.
+
+    The template is a constant of the source and stays. Each value put into it
+    is cleaned: an argument of the call that was served becomes
+    ``[argument]``, a credential ``********``, and a value the place that
+    writes the line marks with ``extra={"not_sent": (index,)}`` (a piece of an
+    answer, a name typed at a failed login) ``[not sent]``.
+    """
+    asked = {v.lower() for v in note.hidden}
+    keep = cleaner.keep()
+
+    def value(index: int, arg: Any) -> Any:
+        if index in note.not_sent:
+            return NOT_SENT
+        if isinstance(arg, (int, float)):
+            return arg
+        if arg in keep:
+            return arg
+        if arg.lower() in asked:
+            return "[argument]"
+        return cleaner.text(arg, note.hidden, note.complete)
+
+    template = note.template
+    if not note.args:
+        body = cleaner.text(template, note.hidden, note.complete) if note.hidden else cleaner.mask(template)
+    else:
+        try:
+            body = template % tuple(value(i, a) for i, a in enumerate(note.args))
+        except (TypeError, ValueError):
+            body = template         # a line that does not fit its values: the wording alone
+    # once more as a whole: "password %s" makes a credential of any word
+    body = cleaner.mask(body)
+    attributes: dict[str, Any] = {}
+    if note.caller:
+        attributes["zabbix_mcp.caller"] = note.caller
+        attributes["zabbix_mcp.caller_kind"] = note.kind
+    if note.server:
+        attributes["zabbix.server"] = note.server
+    if note.error is not None:
+        kind, text, frames = note.error
+        attributes["exception.type"] = kind
+        attributes["exception.message"] = cleaner.text(text, note.hidden, note.complete)
+        attributes["exception.stacktrace"] = frames
+    return body, attributes
+
+
+#: loggers of the export itself: a record about a failed export would be exported in turn
+_OWN_LOGGERS = (__name__, "zabbix_mcp.metrics", "zabbix_mcp.observability")
+
+
+class _LogSender(logging.Handler):
+    """Takes the records of this server's loggers to the collector.
+
+    A handler of the ``zabbix_mcp`` logger: what other libraries log
+    (opentelemetry, grpc, urllib3, the MCP library) does not come by here.
+    """
+
+    #: zabbix_mcp.cli.configure_logging leaves it in place when the log file changes
+    stays_on_reload = True
+
+    def __init__(self, exporter: Any, resource: Any, version: str, cleaner: _Cleaner, delivery: _Delivery) -> None:
+        super().__init__(logging.INFO)
+        from opentelemetry.sdk.logs import ReadableLogRecord
+        from opentelemetry.sdk.logs.export import BatchLogRecordProcessor, LogRecordExporter, LogRecordExportResult
+        from opentelemetry.sdk.util.instrumentation import InstrumentationScope
+        scopes: dict[str, Any] = {}
+
+        class Clean(LogRecordExporter):
+            def export(self, batch: Any, **kwargs: Any) -> Any:
+                result = LogRecordExportResult.FAILURE
+                try:
+                    out = []
+                    for item in batch:
+                        record, note = item.log_record, item.log_record.body
+                        try:
+                            record.body, record.attributes = _clean_record(note, cleaner)
+                        except Exception:  # noqa: BLE001 - what cannot be cleaned is not sent
+                            logger.debug("Telemetry: a log record was left out", exc_info=True)
+                            continue
+                        scope = scopes.setdefault(note.name, InstrumentationScope(note.name, version))
+                        out.append(ReadableLogRecord(record, resource, scope))
+                    result = exporter.export(out) if out else LogRecordExportResult.SUCCESS
+                finally:
+                    delivery.result(result is LogRecordExportResult.SUCCESS)
+                return result
+
+            def force_flush(self, timeout_millis: int = 10_000) -> bool:
+                return True         # nothing is held here
+
+            def shutdown(self) -> None:
+                exporter.shutdown()
+
+        self._exporter = exporter
+        self._resource = resource
+        self._queue = BatchLogRecordProcessor(Clean())      # bounded; OTEL_BLRP_* applies
+        logging.getLogger("zabbix_mcp").addHandler(self)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.name in _OWN_LOGGERS or not telemetry_includes("logs"):
+            return
+        try:
+            from opentelemetry.logs import LogRecord, SeverityNumber
+            from opentelemetry.sdk.logs import ReadWriteLogRecord
+            severity = (SeverityNumber.FATAL if record.levelno >= logging.CRITICAL
+                        else SeverityNumber.ERROR if record.levelno >= logging.ERROR
+                        else SeverityNumber.WARN if record.levelno >= logging.WARNING else SeverityNumber.INFO)
+            # trace_id and span_id are those of the current span
+            out = LogRecord(timestamp=int(record.created * 1e9), severity_text=record.levelname,
+                            severity_number=severity, body=_Note(record, current_call.get()))
+            if not (out.trace_flags or 0) & 1:          # the bit that says sampled
+                out.trace_id = out.span_id = 0          # not a trace that is sent (0: none)
+            self._queue.on_emit(ReadWriteLogRecord(out, self._resource))
+        except Exception:  # noqa: BLE001 - a log line must not fail what wrote it
+            pass
+
+    def detach(self) -> None:
+        logging.getLogger("zabbix_mcp").removeHandler(self)
+
+    def finish(self) -> None:
+        """Send what is queued and end. May take as long as an export."""
+        self._queue.shutdown()
+
+    def abort(self) -> None:
+        self._exporter.shutdown()
+
+
 class _LibraryLog(logging.Handler):
     """What the OpenTelemetry packages log: they write a line per failed
     export and per dropped span. The last one is kept as the reason for our
@@ -307,7 +530,12 @@ class _Target:
             or ("http://localhost:4317" if self.protocol == GRPC else "http://localhost:4318"))
         # gRPC takes lower-case names only; HTTP does not care
         self.headers = {name.lower(): value for name, value in config.headers.items()} or None
-        self.certificate = config.certificate_file or None
+        # A plain text connection needs none of them: ignored then, not an error.
+        plain = self.where.startswith("http://")
+        self.certificate = None if plain else config.certificate_file or None
+        self.client_certificate = None if plain else config.client_certificate_file or None
+        self.client_key = None if plain else config.client_key_file or None
+        self._upper = upper
         self.timeout = None if _env(
             f"OTEL_EXPORTER_OTLP_{upper}_TIMEOUT", "OTEL_EXPORTER_OTLP_TIMEOUT") else EXPORT_TIMEOUT
         self.secrets = sorted({v for v in self._header_values(upper) if len(v) >= 4}, key=len, reverse=True)
@@ -321,30 +549,51 @@ class _Target:
         return values
 
     def exporter(self) -> Any:
-        if self.certificate and not os.access(self.certificate, os.R_OK):
-            raise TelemetryError(f"[telemetry].certificate_file {self.certificate} does not exist or cannot be read")
+        for key, path in (("certificate_file", self.certificate), ("client_certificate_file", self.client_certificate),
+                          ("client_key_file", self.client_key)):
+            if path and not (os.path.isfile(path) and os.access(path, os.R_OK)):
+                raise TelemetryError(f"[telemetry].{key} {path} does not exist or cannot be read")
         if self.protocol == GRPC:
             # the gRPC core writes to stderr by itself, a line per failed handshake
             os.environ.setdefault("GRPC_VERBOSITY", "NONE")
             if self.signal == "traces":
                 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter as Exporter
+            elif self.signal == "logs":
+                from opentelemetry.exporter.otlp.proto.grpc.log_exporter import OTLPLogExporter as Exporter
             else:
                 from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter as Exporter
             credentials = None
-            if self.certificate:
+            if self.certificate or self.client_certificate:
+                # the exporter takes all three from the variables or none: what
+                # the configuration leaves open is looked up here
                 import grpc
-                with open(self.certificate, "rb") as f:
-                    credentials = grpc.ssl_channel_credentials(root_certificates=f.read())
+                credentials = grpc.ssl_channel_credentials(
+                    root_certificates=self._pem(self.certificate, "CERTIFICATE"),
+                    private_key=self._pem(self.client_key, "CLIENT_KEY"),
+                    certificate_chain=self._pem(self.client_certificate, "CLIENT_CERTIFICATE"))
             # insecure=None: the variables decide, as they do about the address
             insecure = None if self.endpoint is None else self.endpoint.startswith("http://")
             return Exporter(endpoint=self.endpoint, insecure=insecure, credentials=credentials,
                             headers=self.headers, timeout=self.timeout)
         if self.signal == "traces":
             from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter as Exporter
+        elif self.signal == "logs":
+            from opentelemetry.exporter.otlp.proto.http.log_exporter import OTLPLogExporter as Exporter
         else:
             from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter as Exporter
-        return Exporter(endpoint=self.endpoint, certificate_file=self.certificate, headers=self.headers,
-                        timeout=self.timeout)
+        return Exporter(endpoint=self.endpoint, certificate_file=self.certificate,
+                        client_certificate_file=self.client_certificate, client_key_file=self.client_key,
+                        headers=self.headers, timeout=self.timeout)
+
+    def _pem(self, path: str | None, name: str) -> bytes | None:
+        path = path or _env(f"OTEL_EXPORTER_OTLP_{self._upper}_{name}", f"OTEL_EXPORTER_OTLP_{name}")
+        if not path:
+            return None
+        try:
+            with open(path, "rb") as f:
+                return f.read()
+        except OSError as exc:
+            raise TelemetryError(f"{path} (OTEL_EXPORTER_OTLP_{name}) cannot be read: {exc.strerror}") from exc
 
 
 class _MetricSender:
@@ -389,7 +638,7 @@ class _MetricSender:
         start, now = int(self._metrics.started_at * 1e9), time.time_ns()
         cumulative = sdk.AggregationTemporality.CUMULATIVE
         out = []
-        for family in self._metrics.families():
+        for family in self._metrics.families(only_sent=True):
             if not family.points:
                 continue
             if family.kind == HISTOGRAM:
@@ -404,7 +653,7 @@ class _MetricSender:
         return sdk.MetricsData([sdk.ResourceMetrics(
             self._resource, [sdk.ScopeMetrics(InstrumentationScope(SCOPE, self._version), out, "")], "")])
 
-    def close(self) -> None:
+    def finish(self) -> None:
         """Send what is there now and end. May take as long as an export."""
         self._stop.set()
         self._thread.join()
@@ -438,7 +687,10 @@ def _tracer_provider() -> tuple[Any, Any]:
             self.queue: Any = None
 
         def should_sample(self, *args: Any, **kwargs: Any) -> Any:
-            return self.sampler.should_sample(*args, **kwargs)
+            # A caller that is left out: before the sampler, which follows what
+            # the client's own trace says. The spans below follow this one.
+            sampler = self.sampler if telemetry_includes("traces") else ALWAYS_OFF
+            return sampler.should_sample(*args, **kwargs)
 
         def get_description(self) -> str:
             return "ZabbixMCP"
@@ -497,7 +749,7 @@ class _SpanSender:
             self._switch.sampler = ALWAYS_OFF
             self._switch.queue = None
 
-    def close(self) -> None:
+    def finish(self) -> None:
         """Send what is queued and end. May take as long as an export."""
         self._queue.shutdown()
 
@@ -526,8 +778,9 @@ class Telemetry:
     section makes a new one; the old one is closed."""
 
     def __init__(self, config: Any, metrics: Metrics | None, *, version: str, instance_id: str,
-                 known_tool: Callable[[str], bool], server_names: Callable[[], list[str]]) -> None:
-        self._server_names = server_names
+                 known_tool: Callable[[str], bool], server_names: Callable[[], list[str]],
+                 secrets: Callable[[], list[str]] = list) -> None:
+        self._cleaner = _Cleaner(server_names, secrets)
         self._tracer: Any = None
         self._senders: list[Any] = []
         self._deliveries: list[_Delivery] = []
@@ -538,7 +791,8 @@ class Telemetry:
             resource = _resource(config, version, instance_id)
             traces = _Target(config, "traces") if config.traces else None
             numbers = _Target(config, "metrics") if config.metrics and metrics is not None else None
-            exporters = {t.signal: t.exporter() for t in (traces, numbers) if t is not None}
+            lines = _Target(config, "logs") if config.logs else None
+            exporters = {t.signal: t.exporter() for t in (traces, numbers, lines) if t is not None}
             _library_log.install()
             if traces is not None:
                 provider, _ = _tracer_provider()
@@ -551,12 +805,20 @@ class Telemetry:
                 delivery = _Delivery("metrics", numbers.where, numbers.secrets)
                 self._senders.append(_MetricSender(metrics, exporters["metrics"], resource, version, delivery))
                 self._deliveries.append(delivery)
-        except ImportError as exc:
+            if lines is not None:
+                delivery = _Delivery("logs", lines.where, lines.secrets)
+                self._senders.append(_LogSender(exporters["logs"], resource, version, self._cleaner, delivery))
+                self._deliveries.append(delivery)
+        except Exception as exc:
+            self.close(0)           # whatever of it runs already
+            if not isinstance(exc, ImportError):
+                raise
             import sys
             raise TelemetryError(
                 f"the OpenTelemetry packages are not installed ({exc}). Install them with: "
                 f"{sys.executable} -m pip install \"zabbix-mcp-server[otel]\" and restart the server") from exc
-        for target in (traces, numbers):
+        self.logs = lines is not None
+        for target in (traces, numbers, lines):
             if target is not None:
                 logger.info("Telemetry: %s are sent to %s over %s", target.signal, target.where,
                             "gRPC" if target.protocol == GRPC else "HTTP")
@@ -571,13 +833,13 @@ class Telemetry:
         """End within *wait* seconds. What a collector that answers has not
         received yet is sent; one that does not answer is not waited for."""
         for sender in self._senders:
-            if isinstance(sender, _SpanSender):
+            if not isinstance(sender, _MetricSender):
                 sender.detach()
         if any(d.failing for d in self._deliveries):
             wait = min(wait, 0.05)
         until = time.monotonic() + wait
         # daemon threads: one that hangs in a connect does not keep the process
-        closing = [threading.Thread(target=sender.close, name="zabbix-mcp-otlp-close", daemon=True)
+        closing = [threading.Thread(target=sender.finish, name="zabbix-mcp-otlp-close", daemon=True)
                    for sender in self._senders]
         for thread in closing:
             thread.start()
@@ -604,21 +866,21 @@ class Telemetry:
             "mcp.method.name": "tools/call", "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": tool})
         return span, context.attach(trace.set_span_in_context(span))
 
-    def end_tool(self, state: tuple[Any, Any], *, caller: str, kind: str, server: str, ok: bool,
-                 failure: BaseException | None, hide: Any) -> None:
+    def end_tool(self, state: tuple[Any, Any], call: Call, ok: bool, failure: BaseException | None) -> None:
         span, token = state
         if span.is_recording():
-            span.set_attributes({"zabbix_mcp.caller": caller, "zabbix_mcp.caller_kind": kind})
-            if server:
-                span.set_attribute("zabbix.server", server)
+            span.set_attributes({"zabbix_mcp.caller": call.caller, "zabbix_mcp.caller_kind": call.kind})
+            if call.server:
+                span.set_attribute("zabbix.server", call.server)
             if not ok:
-                self._failed(span, failure, hide, "tool_error")
+                text = None if failure is None else self._cleaner.text(str(failure), call.hidden, call.complete)
+                self._failed(span, text, "tool_error")
         if token is not None:
             from opentelemetry import context
             context.detach(token)
             span.end()
 
-    def begin_request(self, server: str, url: str, method: str) -> Any:
+    def begin_request(self, server: str, url: str, method: str, began: int | None = None) -> Any:
         """The span of one request to the Zabbix API. Only inside a message of
         a client: what the server asks for itself is not a trace of anything."""
         from opentelemetry import trace
@@ -631,7 +893,7 @@ class Telemetry:
             attributes["server.address"] = host
         if port:
             attributes["server.port"] = port
-        return self._tracer.start_span(method, kind=trace.SpanKind.CLIENT, attributes=attributes)
+        return self._tracer.start_span(method, kind=trace.SpanKind.CLIENT, attributes=attributes, start_time=began)
 
     def end_request(self, span: Any, failure: BaseException | None, hide: Any) -> None:
         if span is None:
@@ -641,16 +903,17 @@ class Telemetry:
                 code = getattr(failure, "code", None)       # of a Zabbix API error (-32602), or an HTTP status
                 if isinstance(code, (int, str)) and not isinstance(code, bool) and code != "":
                     span.set_attribute("rpc.response.status_code", str(code))
-                self._failed(span, failure, hide, type(failure).__name__)
+                self._failed(span, self._cleaner.error(failure, hide), type(failure).__name__)
         finally:
             span.end()
 
-    def _failed(self, span: Any, failure: BaseException | None, hide: Any, error_type: str) -> None:
+    @staticmethod
+    def _failed(span: Any, text: str | None, error_type: str) -> None:
         from opentelemetry.trace import StatusCode
         span.set_status(StatusCode.ERROR)
         span.set_attribute("error.type", error_type)
-        if failure is not None:
-            span.set_attribute("error.message", error_text(failure, hide, set(self._server_names())))
+        if text is not None:
+            span.set_attribute("error.message", text)
 
     def _address(self, url: str) -> tuple[str, int | None]:
         known = self._addresses.get(url)

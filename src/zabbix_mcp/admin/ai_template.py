@@ -295,7 +295,7 @@ class AnthropicProvider:
                 data = json.loads(resp.read())
         except HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")[:500]
-            logger.warning("AI provider returned %s: %s", exc.code, body)
+            logger.warning("AI provider returned %s: %s", exc.code, body, extra={"not_sent": (1,)})
             raise AIProviderError(f"Anthropic API returned HTTP {exc.code} (details in the server log)") from exc
         except URLError as exc:
             raise AIProviderError(f"Anthropic API unreachable: {exc.reason}") from exc
@@ -304,7 +304,7 @@ class AnthropicProvider:
         parts = data.get("content") or []
         text_pieces = [p.get("text", "") for p in parts if p.get("type") == "text"]
         if not text_pieces:
-            logger.warning("%s: %s", f"Anthropic API returned no text content", json.dumps(data)[:300])
+            logger.warning("%s: %s", f"Anthropic API returned no text content", json.dumps(data)[:300], extra={"not_sent": (1,)})
             raise AIProviderError(
                 f"Anthropic API returned no text content (details in the server log)"
             )
@@ -367,7 +367,7 @@ class OpenAIProvider:
                 data = json.loads(resp.read())
         except HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")[:500]
-            logger.warning("AI provider returned %s: %s", exc.code, body)
+            logger.warning("AI provider returned %s: %s", exc.code, body, extra={"not_sent": (1,)})
             raise AIProviderError(f"{self.label} API returned HTTP {exc.code} (details in the server log)") from exc
         except URLError as exc:
             if self.public_only:      # a caller's endpoint: a closed port and a private address answer alike
@@ -376,7 +376,7 @@ class OpenAIProvider:
 
         choices = data.get("choices") or []
         if not choices:
-            logger.warning("%s: %s", f"{self.label} API returned no choices", json.dumps(data)[:300])
+            logger.warning("%s: %s", f"{self.label} API returned no choices", json.dumps(data)[:300], extra={"not_sent": (1,)})
             raise AIProviderError(
                 f"{self.label} API returned no choices (details in the server log)"
             )
@@ -428,21 +428,21 @@ class GeminiProvider:
                 data = json.loads(resp.read())
         except HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")[:500]
-            logger.warning("AI provider returned %s: %s", exc.code, body)
+            logger.warning("AI provider returned %s: %s", exc.code, body, extra={"not_sent": (1,)})
             raise AIProviderError(f"Gemini API returned HTTP {exc.code} (details in the server log)") from exc
         except URLError as exc:
             raise AIProviderError(f"Gemini API unreachable: {exc.reason}") from exc
 
         candidates = data.get("candidates") or []
         if not candidates:
-            logger.warning("%s: %s", f"Gemini API returned no candidates", json.dumps(data)[:300])
+            logger.warning("%s: %s", f"Gemini API returned no candidates", json.dumps(data)[:300], extra={"not_sent": (1,)})
             raise AIProviderError(
                 f"Gemini API returned no candidates (details in the server log)"
             )
         parts = ((candidates[0].get("content") or {}).get("parts") or [])
         text_pieces = [p.get("text", "") for p in parts if p.get("text")]
         if not text_pieces:
-            logger.warning("%s: %s", f"Gemini API returned no text parts", json.dumps(data)[:300])
+            logger.warning("%s: %s", f"Gemini API returned no text parts", json.dumps(data)[:300], extra={"not_sent": (1,)})
             raise AIProviderError(
                 f"Gemini API returned no text parts (details in the server log)"
             )
@@ -495,7 +495,7 @@ class AzureOpenAIProvider:
                 data = json.loads(resp.read())
         except HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")[:500]
-            logger.warning("AI provider returned %s: %s", exc.code, body)
+            logger.warning("AI provider returned %s: %s", exc.code, body, extra={"not_sent": (1,)})
             raise AIProviderError(f"Azure OpenAI API returned HTTP {exc.code} (details in the server log)") from exc
         except URLError as exc:
             if self.public_only:      # a caller's endpoint: a closed port and a private address answer alike
@@ -504,7 +504,7 @@ class AzureOpenAIProvider:
 
         choices = data.get("choices") or []
         if not choices:
-            logger.warning("%s: %s", f"Azure OpenAI returned no choices", json.dumps(data)[:300])
+            logger.warning("%s: %s", f"Azure OpenAI returned no choices", json.dumps(data)[:300], extra={"not_sent": (1,)})
             raise AIProviderError(
                 f"Azure OpenAI returned no choices (details in the server log)"
             )

@@ -69,8 +69,10 @@ def configure_logging(level: str, log_file: str | None) -> None:
     for logger_name in ("zabbix_mcp", "mcp"):
         named_logger = logging.getLogger(logger_name)
         named_logger.setLevel(log_level)
-        old.extend(named_logger.handlers)
-        named_logger.handlers = list(handlers)
+        # the OpenTelemetry export of the log (zabbix_mcp.telemetry) is not about the file
+        stays = [h for h in named_logger.handlers if getattr(h, "stays_on_reload", False)]
+        old.extend(h for h in named_logger.handlers if h not in stays)
+        named_logger.handlers = handlers + stays
         named_logger.propagate = False
     for h in old:
         if h not in handlers:

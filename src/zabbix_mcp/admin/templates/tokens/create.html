@@ -177,6 +177,9 @@
             <div class="form-hint">Off by default. For the token of a monitoring system (Zabbix, Prometheus). It then sees the names of all other tokens and what they call.</div>
         </div>
 
+        <input type="hidden" name="_duplicated_from" value="{{ duplicated_from | default('') }}">
+        {% include "_telemetry_switches.html" %}
+
         <script>
         function toggleRawJsonWarning(cb) {
             var w = document.getElementById('raw-json-warning');

@@ -2705,6 +2705,10 @@ def _oauth_client_from_config(cid: str, body: Any, default_scopes: list[str] | N
     allowed_ips = body.pop("allowed_ips", None) or []
     access_ttl = body.pop("access_token_ttl_seconds", None)
     refresh_ttl = body.pop("refresh_token_ttl_seconds", None)
+    from zabbix_mcp.token_store import TELEMETRY_SIGNALS, telemetry_switch
+    telemetry = {signal: telemetry_switch(f"OAuth client '{cid}'", body, signal) for signal in TELEMETRY_SIGNALS}
+    for signal in TELEMETRY_SIGNALS:
+        body.pop(f"telemetry_{signal}", None)
     if not body.get("client_id"):
         body["client_id"] = cid
     if not body.get("token_endpoint_auth_method"):
@@ -2723,6 +2727,7 @@ def _oauth_client_from_config(cid: str, body: Any, default_scopes: list[str] | N
         object.__setattr__(ci, "_access_ttl", int(access_ttl))
     if refresh_ttl:
         object.__setattr__(ci, "_refresh_ttl", int(refresh_ttl))
+    object.__setattr__(ci, "_telemetry", telemetry)
     return ci
 
 
@@ -2990,9 +2995,15 @@ def _audit_error_text(error: BaseException, arguments: Any, keep: set[str]) -> s
     argument as a whole, is replaced too - and every quoted piece when the
     arguments were too many or too deep to collect.
     """
-    text = _INPUT_VALUE_RE.sub("", str(error))
     values: list[str] = []
     complete = _argument_strings(arguments, values)
+    return _without_arguments(str(error), values, complete, keep)
+
+
+def _without_arguments(text: str, values: list[str], complete: bool, keep: set[str]) -> str:
+    """*text* by the rules of ``_audit_error_text``; *values* and *complete* as
+    ``_argument_strings`` gives them."""
+    text = _INPUT_VALUE_RE.sub("", text)
     for value in sorted({v for v in values if len(v) >= 3 and v not in keep}, key=len, reverse=True):
         if value in text:
             text = text.replace(value, "[argument]")
@@ -3164,7 +3175,7 @@ class ZabbixMCPServer(MCPServer):
         current_call_record.set(call_record)
         answer: Any = None
         observer = self.observer
-        watched = observer.tool_begin(name) if observer is not None else None
+        watched = observer.tool_begin(name, arguments, call_record) if observer is not None else None
         try:
             if self.reject_unknown_arguments:
                 tool = self._tool_manager.get_tool(name)
@@ -3182,7 +3193,7 @@ class ZabbixMCPServer(MCPServer):
             raise
         finally:
             if observer is not None:
-                observer.tool_end(watched, name, arguments, ok, failure, time.monotonic() - started, call_record)
+                observer.tool_end(watched, ok, failure, time.monotonic() - started)
             try:
                 self._audit_tool_call(name, arguments, ok, failure, time.monotonic() - started, call_record,
                                       result=answer)
@@ -5926,7 +5937,7 @@ class _Watch:
             self._apply()
             telemetry = self._config.telemetry
             old, self._export, problem = self._export, None, ""
-            if telemetry.enabled and (telemetry.traces or telemetry.metrics):
+            if telemetry.enabled and (telemetry.traces or telemetry.metrics or telemetry.logs):
                 try:
                     from zabbix_mcp import __version__
                     from zabbix_mcp.observability import instance_id
@@ -5935,12 +5946,13 @@ class _Watch:
                         telemetry, self._observer.metrics, version=__version__,
                         instance_id=instance_id(*self._at, getattr(self._config, "_config_path", "")),
                         known_tool=lambda name: self._parameters(name) is not None,
-                        server_names=lambda: self._clients.server_names)
+                        server_names=lambda: self._clients.server_names, secrets=self._secrets)
                 except Exception as e:  # noqa: BLE001 - the server works without telemetry
                     problem = f"Telemetry is off: {e}"
                     logger.error("%s", problem)
             if self._observer is not None:
                 self._observer.traces = self._export if self._export is not None and self._export.traces else None
+                self._observer.texts = self._export is not None and (self._export.traces or self._export.logs)
             if old is not None:
                 # in the background: a save in the portal does not wait for the old collector
                 threading.Thread(target=old.close, name="zabbix-mcp-otlp-close", daemon=True).start()
@@ -5952,8 +5964,20 @@ class _Watch:
             export, self._export = self._export, None
             if self._observer is not None:
                 self._observer.traces = None
+                self._observer.texts = False
         if export is not None:
             export.close()
+
+    def _secrets(self) -> list[str]:
+        """The credentials in the configuration. They are in no log line by
+        intention; telemetry replaces them wherever a text holds one."""
+        config = self._config
+        found = [config.server.auth_token, config.reporting.email.smtp_password, config.admin_ai.api_key]
+        for server in config.zabbix_servers.values():
+            found += [server.api_token, server.password, server.frontend_password]
+        for value in config.telemetry.headers.values():
+            found += [value, value.rpartition(" ")[2]]       # "Bearer <token>", and the token alone
+        return [value for value in found if value and "${" not in value]
 
     def _parameters(self, name: str) -> set[str] | None:
         """The parameters tool *name* declares, None when there is no such tool."""
