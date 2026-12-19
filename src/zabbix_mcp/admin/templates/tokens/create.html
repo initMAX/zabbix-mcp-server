@@ -47,7 +47,7 @@
    so it can pre-fill the bearer field. Fragments are NOT sent to the
    server, so the raw token never leaves the browser. The wizard JS
    reads it on load and clears the hash so a refresh does not keep it. #}
-<a href="{{ continue_to }}#prefill_token={{ created_token | urlencode }}" class="btn btn-primary">Continue to wizard &rarr;</a>
+<a href="{{ continue_to }}#prefill_token={{ created_token | urlencode }}" class="btn btn-primary">Continue to Wizard &rarr;</a>
 <a href="/tokens" class="btn btn-ghost">Back to Tokens</a>
 {% else %}
 <a href="/tokens" class="btn btn-primary">Done</a>
@@ -71,7 +71,7 @@
         <div class="form-group">
             <div class="form-label"><label for="name">Token Name</label> <span class="text-muted" style="font-weight:400; font-size:0.78rem;">(<span id="name-counter">{{ (form_name | default('', true)) | length }}</span>/100)</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Free-form label shown in the token list and audit log entries. The token ID is auto-derived from the name.">&#x1F6C8;</span></div>
             <input type="text" id="name" name="name" class="form-input"
-                   placeholder="e.g. Claude Desktop - Production"
+                   placeholder="e.g. Claude Desktop - Production…"
                    required autocomplete="off"
                    maxlength="100"
                    value="{{ form_name | default('') }}"
@@ -81,7 +81,7 @@
         </div>
 
         <div class="form-group">
-            <div class="form-label"><span id="scopes-label">Scopes</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Tool groups this token may call. Pick the smallest set the AI client needs - 'monitoring' for dashboards, 'management' to mutate hosts/items. Drag tools between Allowed and Denied zones for fine-grained control. From v1.28 onwards, denied tools are also hidden from the client's tools/list response - the LLM never sees schemas it cannot call.">&#x1F6C8;</span></div>
+            <div class="form-label"><span id="scopes-label">Scopes</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Tool groups this token may call. Pick the smallest set the AI client needs - 'monitoring' to read hosts, problems and history, 'data_collection' for templates and dashboards. Drag tools between Allowed and Denied zones for fine-grained control. Denied tools are also hidden from the client's tools/list response - the LLM never sees schemas it cannot call.">&#x1F6C8;</span></div>
             {# What the signed-in role may hand out (role_scope_cap, ["*"] for an
                admin): the default selection is that, not "*", which the handler
                refuses for an operator. #}
@@ -169,12 +169,12 @@
         <div class="form-group">
             <span class="label-with-help"><label class="toggle-label">
                 <span class="toggle">
-                    <input type="checkbox" id="allow_metrics" name="allow_metrics" value="1" {% if form_allow_metrics %}checked{% endif %}>
+                    <input type="checkbox" id="allow_metrics" name="allow_metrics" value="1" {% if form_allow_metrics and current_user_role == 'admin' %}checked{% endif %} {% if current_user_role != 'admin' %}disabled{% endif %}>
                     <span class="toggle-slider"></span>
                 </span>
                 Allow reading /metrics
             </label> <span class="tooltip-icon" tabindex="0" data-tooltip="GET /metrics on the MCP port answers this token with the counters of this server in the Prometheus text format: calls, errors and durations per token, OAuth client and tool, expiry dates of the tokens, refused requests. The names of all tokens are in it, whatever scopes this token has; no token values. It gives no other right. Off by default.">&#x1F6C8;</span></span>
-            <div class="form-hint">Off by default. For the token of a monitoring system (Zabbix, Prometheus). It then sees the names of all other tokens and what they call.</div>
+            <div class="form-hint">{% if current_user_role != 'admin' %}Only an admin can switch this on. {% endif %}Off by default. For the token of a monitoring system (Zabbix, Prometheus). It then sees the names of all other tokens and what they call.</div>
         </div>
 
         <input type="hidden" name="_duplicated_from" value="{{ duplicated_from | default('') }}">
@@ -189,14 +189,14 @@
 
         <div class="form-group">
             <div class="form-label"><label for="timezone">Time zone</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Zone this client lives in. Wins over the server's zone. IANA name such as Europe/London, or UTC, or system. Empty = inherit from the Zabbix server entry.">&#x1F6C8;</span></div>
-            <input type="text" id="timezone" name="timezone" class="form-input" placeholder="Europe/London" value="{{ form_timezone | default('') }}" autocomplete="off" spellcheck="false" style="max-width:260px;">
+            <input type="text" id="timezone" name="timezone" class="form-input" placeholder="Europe/London…" value="{{ form_timezone | default('') }}" autocomplete="off" spellcheck="false" style="max-width:260px;">
             <div class="form-hint">Zone this client lives in. Wins over the server's zone.</div>
         </div>
 
         <div class="form-group">
             <div class="form-label"><label for="ip_allowlist">Token IP Restriction</label> <span class="tooltip-icon" tabindex="0" data-tooltip="One IPv4/IPv6 address or CIDR range per line. Empty = any client IP. Layered AFTER the global server-level allowlist - this can only narrow, never widen.">&#x1F6C8;</span></div>
             <textarea id="ip_allowlist" name="ip_allowlist" class="form-textarea" rows="4" spellcheck="false" autocomplete="off" placeholder="192.168.1.0/24&#10;10.0.0.1&#10;2001:db8::/32&#10;Leave empty = no restriction">{{ form_ip_allowlist | default('', true) }}</textarea>
-            <div class="form-hint">Complements the global IP allowlist in <a href="/settings">Settings</a> &mdash; cannot override it. If an IP is blocked globally, this token cannot allow it. One IP/CIDR per line.</div>
+            <div class="form-hint">Complements the global IP allowlist in <a href="/settings">Settings</a>, it cannot override it. If an IP is blocked globally, this token cannot allow it. One IP/CIDR per line.</div>
             <div class="form-hint" style="margin-top:4px; font-style:italic;">Default: all IPs allowed. Recommended: restrict to specific IPs for security.</div>
             {% if global_allowed_hosts %}
             <div class="form-hint" style="margin-top:4px;">
@@ -367,7 +367,7 @@ function makeScopeBubble(name, type, desc, groupName) {
 
     if (effectivelyDisabled) {
         el.className = 'tool-bubble tool-bubble-global-disabled';
-        el.dataset.tooltip = desc + ' — Globally disabled in Settings. Enable it there first.';
+        el.dataset.tooltip = desc + ' - Globally disabled in Settings. Enable it there first.';
         el.draggable = false;
         el.style.cursor = 'not-allowed';
         // Reachable from the keyboard so the reason (tooltip) can be read.

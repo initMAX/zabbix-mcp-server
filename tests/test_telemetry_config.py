@@ -57,11 +57,13 @@ class TestTheSection(unittest.TestCase):
         with mock.patch.dict(os.environ, {"OTLP_TOKEN": "abc"}):
             cfg = _load("\n".join(lines).replace("enabled = false", "enabled = true"))
         self.assertEqual(cfg.headers, {"Authorization": "Bearer abc"})
-        self.assertEqual((cfg.protocol, cfg.traces, cfg.metrics, cfg.sample_ratio), ("http/protobuf", True, True, 1.0))
+        self.assertEqual((cfg.protocol, cfg.traces, cfg.metrics, cfg.sample_ratio), ("http", True, True, 1.0))
 
     def test_what_is_refused(self):
         for line, text in (
-            ('protocol = "http"', "protocol"),
+            ('protocol = "http2"', "protocol"),
+            ('protocol = "grpc"\notlp_endpoint = "https://collector:4317"', 'use protocol = "grpc+tls"'),
+            ('protocol = "https"\notlp_endpoint = "http://collector:4318"', 'use protocol = "http"'),
             ('protocol = "http/json"', "protocol"),
             ('otlp_endpoint = "collector:4317"', "http://"),
             ('otlp_endpoint = "grpc://collector:4317"', "http://"),
@@ -70,7 +72,7 @@ class TestTheSection(unittest.TestCase):
             ('otlp_endpoint = "https://me:hunter2@collector:4318"', "user name or password"),
             ('otlp_endpoint = "https://collector:4318/?key=hunter2"', "query string"),
             ('otlp_endpoint = "https://collector:4318/v1/traces"', "leave out /v1/traces"),
-            ('protocol = "grpc"\notlp_endpoint = "https://collector:4317/otlp"', "path"),
+            ('protocol = "grpc+tls"\notlp_endpoint = "https://collector:4317/otlp"', "path"),
             ('certificate_file = "ca.pem"', "absolute path"),
             ('client_certificate_file = "/c.pem"', "client_key_file' is missing"),
             ('client_key_file = "/c.key"', "client_certificate_file' is missing"),
@@ -156,9 +158,29 @@ class TestReload(unittest.TestCase):
             self.assertEqual(config.telemetry.headers, {"A": "hunter2"})
 
 
+class TestTheFourProtocols(unittest.TestCase):
+
+    def test_the_protocol_gives_the_scheme(self):
+        for protocol, url in (("http", "http://c:1"), ("https", "https://c:1"), ("grpc", "http://c:1"),
+                              ("grpc+tls", "https://c:1")):
+            for written in ("c:1", url):
+                cfg = _load(f'[telemetry]\nenabled = true\nprotocol = "{protocol}"\notlp_endpoint = "{written}"\n')
+                self.assertEqual((cfg.protocol, cfg.otlp_endpoint), (protocol, url))
+
+    def test_what_the_form_shows_for_other_spellings(self):
+        from zabbix_mcp.admin.views.settings import _shown_protocol
+        with mock.patch.dict(os.environ, clear=True):
+            for stored, shown in ((("", ""), ("http", "")), (("", "https://c:1"), ("https", "c:1")),
+                                  (("http/protobuf", "http://c:1"), ("http", "c:1")),
+                                  (("grpc", "http://c:1"), ("grpc", "c:1")), (("grpc+tls", "c:1"), ("grpc+tls", "c:1"))):
+                self.assertEqual(_shown_protocol(*stored), shown)
+            os.environ.update(OTEL_EXPORTER_OTLP_PROTOCOL="grpc", OTEL_EXPORTER_OTLP_ENDPOINT="https://c:1")
+            self.assertEqual(_shown_protocol("", ""), ("grpc+tls", ""))
+
+
 class TestThePortalForm(_Case):
 
-    FORM = {"enabled": "on", "traces": "on", "protocol": "grpc", "otlp_endpoint": "https://collector:4317",
+    FORM = {"enabled": "on", "traces": "on", "protocol": "grpc+tls", "otlp_endpoint": "collector:4317",
             "certificate_file": "", "headers": "", "sample_ratio": "0.5", "service_name": "mcp"}
 
     def post(self, **changes):
@@ -168,7 +190,7 @@ class TestThePortalForm(_Case):
     def test_what_is_saved_is_what_the_loader_reads(self):
         self.assertEqual(self.post(headers="Authorization: Bearer hunter2\nX-Org: 7:8\n").status_code, 303)
         self.assertEqual(load_config(str(self.path)).telemetry, TelemetryConfig(
-            enabled=True, protocol="grpc", otlp_endpoint="https://collector:4317",
+            enabled=True, protocol="grpc+tls", otlp_endpoint="https://collector:4317",
             headers={"Authorization": "Bearer hunter2", "X-Org": "7:8"}, traces=True, metrics=False,
             logs=False, sample_ratio=0.5, service_name="mcp"))
         page = self.client().get("/settings").text
@@ -178,7 +200,8 @@ class TestThePortalForm(_Case):
         self.assertTrue(form.checked("enabled") and form.checked("traces"))
         self.assertFalse(form.checked("metrics"))
         self.assertEqual(form.value("sample_ratio"), "0.5")
-        self.assertEqual(form.selected["protocol"], ["grpc"])
+        self.assertEqual(form.selected["protocol"], ["grpc+tls"])
+        self.assertEqual(form.value("otlp_endpoint"), "collector:4317", "the protocol says the rest")
         audit = self.audit.read_text()
         self.assertIn("settings_update", audit)
         self.assertNotIn("hunter2", audit)
@@ -200,7 +223,8 @@ class TestThePortalForm(_Case):
         self.assertEqual(self.path.read_text(), before)
 
     def test_what_is_refused_never_shows_a_header_value(self):
-        for changes, text in (({"otlp_endpoint": "collector:4317"}, "http://"),
+        for changes, text in (({"otlp_endpoint": "http://collector:4317"}, "Collector address"),
+                              ({"otlp_endpoint": "ftp://collector:4317"}, "Collector address"),
                               ({"sample_ratio": "2"}, "from 0 to 1"), ({"sample_ratio": "nan"}, "from 0 to 1"),
                               ({"certificate_file": "/no/such/ca.pem"}, "does not exist"),
                               ({"headers": "hunter2"}, "line 1"), ({"headers": "A: ok\nb d: hunter2"}, "line 2"),
@@ -217,22 +241,22 @@ class TestThePortalForm(_Case):
             (self.dir / name).write_text("x")
             files[name] = str(self.dir / name)
         self.assertEqual(self.post(**files).status_code, 303)
-        # an http:// address: the browser does not submit the three
+        # a plain text protocol: the browser does not submit the three
         gone = dict.fromkeys(files)
-        self.assertEqual(self.post(otlp_endpoint="http://collector:4317", **gone).status_code, 303)
+        self.assertEqual(self.post(protocol="grpc", **gone).status_code, 303)
         stored = self.doc()["telemetry"]
         self.assertEqual({k: stored[k] for k in files}, files)
         self.assertEqual(stored["otlp_endpoint"], "http://collector:4317")
         # without JavaScript they are submitted, and a file that is gone does not matter then
         (self.dir / "client_key_file").unlink()
-        self.assertEqual(self.post(otlp_endpoint="http://collector:4318", **files).status_code, 303)
+        self.assertEqual(self.post(protocol="http", otlp_endpoint="collector:4318", **files).status_code, 303)
         self.refused(self.post(**files), "Client key")
         self.refused(self.post(**{**files, "client_key_file": ""}), "only used together")
         self.post(**dict.fromkeys(files, ""))
-        self.assertFalse(set(files) & set(self.doc()["telemetry"]), "emptied over https://: removed")
+        self.assertFalse(set(files) & set(self.doc()["telemetry"]), "emptied over TLS: removed")
 
     def test_the_page_names_the_hint_of_each_field_and_works_without_javascript(self):
-        self.post(otlp_endpoint="http://collector:4317")
+        self.post(protocol="grpc")
         form = _Form(self.client().get("/settings").text)
         for name in ("certificate-file", "client-certificate-file", "client-key-file"):
             field = form.by_id[f"set-telemetry-{name}"]

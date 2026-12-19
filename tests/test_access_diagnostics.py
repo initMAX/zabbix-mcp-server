@@ -156,7 +156,13 @@ class TestSdkRefusalsAreSeen(unittest.TestCase):
             _sdk_request(self.settings, "10.1.2.3:8080")
         finally:
             self.sdk_logger.removeHandler(collector)
-        self.assertEqual(seen, ["Invalid Host header: 10.1.2.3:8080"])
+        # MCP SDK 2.4 quotes the value, the older ones do not
+        self.assertIn(seen, (["Invalid Host header: 10.1.2.3:8080"], ["Invalid Host header: '10.1.2.3:8080'"]))
+
+    def test_a_value_the_sdk_quotes_is_recorded_as_it_was_sent(self):
+        for logged, sent in (("'10.1.2.3:8080'", "10.1.2.3:8080"), ("10.1.2.3:8080", "10.1.2.3:8080"),
+                             ('"it\'s"', "it's"), ("'", "'"), ("'a' + 'b'", "'a' + 'b'"), ("''", "")):
+            self.assertEqual(ad._unquoted(logged), sent, logged)
 
     def test_the_filter_is_attached_once(self):
         ad.watch_sdk_refusals(self.d)

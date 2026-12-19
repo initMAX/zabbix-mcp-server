@@ -35,18 +35,18 @@
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="form-group">
             <label class="form-label" for="add-name">Server Name <span class="tooltip-icon" tabindex="0" data-tooltip="Identifier used as the `server` argument in MCP tool calls. Letters, digits, dashes, underscores. Must start with a letter. Can be renamed later (token allowed_servers references update automatically).">&#x1F6C8;</span></label>
-            <input type="text" name="name" id="add-name" class="form-input" placeholder="e.g. production, staging" autocomplete="off" autocapitalize="none" spellcheck="false" required pattern="[a-zA-Z][a-zA-Z0-9_\-]*" value="{{ form_name | default('') }}"
+            <input type="text" name="name" id="add-name" class="form-input" placeholder="e.g. production, staging…" autocomplete="off" autocapitalize="none" spellcheck="false" required pattern="[a-zA-Z][a-zA-Z0-9_\-]*" value="{{ form_name | default('') }}"
                    data-existing-names='{{ existing_server_names | default([]) | tojson }}'>
             <small class="text-muted">Identifier used in MCP tool calls (letters, numbers, dashes)</small>
         </div>
         <div class="form-group">
             <label class="form-label" for="add-url">Zabbix URL <span class="tooltip-icon" tabindex="0" data-tooltip="Full https://host[:port]/zabbix path to the Zabbix frontend. The MCP server appends /api_jsonrpc.php for API calls. Test Connection probes this URL.">&#x1F6C8;</span></label>
-            <input type="url" name="url" id="add-url" class="form-input" placeholder="https://zabbix.example.com" required value="{{ form_url | default('') }}">
+            <input autocomplete="off" type="url" name="url" id="add-url" class="form-input" placeholder="https://zabbix.example.com…" required value="{{ form_url | default('') }}">
         </div>
         <div class="form-group" id="add-token-group">
             <label class="form-label" for="add-token">API Token <span class="tooltip-icon" tabindex="0" data-tooltip="Zabbix API token (User settings -> API tokens in the Zabbix UI). Must have permissions for the actions the AI client will perform. Required unless Legacy auth is enabled below.">&#x1F6C8;</span></label>
-            <input type="password" name="api_token" id="add-token" class="form-input" placeholder="Zabbix API token" autocomplete="new-password" spellcheck="false" value="{{ form_api_token | default('') }}">
-            <small id="add-token-hint" class="text-muted" style="display:none; color:var(--color-danger-text, var(--color-danger));"><span aria-hidden="true">&#x26A0;&#xFE0F;</span> Not used &mdash; Legacy auth is enabled; the server signs in with the username and password below.</small>
+            <input type="password" name="api_token" id="add-token" class="form-input" placeholder="Zabbix API token…" autocomplete="new-password" spellcheck="false" value="{{ form_api_token | default('') }}">
+            <small id="add-token-hint" class="text-muted" style="display:none; color:var(--color-danger-text, var(--color-danger));"><span aria-hidden="true">&#x26A0;&#xFE0F;</span> Not used: Legacy auth is enabled; the server signs in with the username and password below.</small>
             <small id="add-token-help" class="text-muted">Create in Zabbix: User settings &rarr; API tokens.</small>
         </div>
         <div class="form-group">
@@ -64,11 +64,11 @@
             </div>
             <div class="form-group">
                 <label class="form-label" for="add-user">Username</label>
-                <input type="text" name="username" id="add-user" class="form-input" placeholder="e.g. zabbix-mcp" value="{{ form_username | default('') }}" autocomplete="off" autocapitalize="none" spellcheck="false">
+                <input type="text" name="username" id="add-user" class="form-input" placeholder="e.g. zabbix-mcp…" value="{{ form_username | default('') }}" autocomplete="off" autocapitalize="none" spellcheck="false">
             </div>
             <div class="form-group" style="margin-bottom:0;">
                 <label class="form-label" for="add-pass">Password</label>
-                <input type="password" name="password" id="add-pass" class="form-input" placeholder="Password or ${ENV_VAR}" value="" autocomplete="new-password">
+                <input type="password" name="password" id="add-pass" class="form-input" placeholder="Password or ${ENV_VAR}…" value="" autocomplete="new-password">
                 <small class="text-muted">Not shown again after saving. If the form reloads with an error, type it again.</small>
             </div>
         </div>
@@ -82,7 +82,7 @@
         </div>
         <div class="form-group">
             <label class="form-label" for="add-timezone">Time zone <span class="tooltip-icon" tabindex="0" data-tooltip="Zone for *_local timestamps and for dates sent without a zone. Empty = the Zabbix user's zone, then the frontend default, then this host. A token's own zone wins.">&#x1F6C8;</span></label>
-            <input type="text" name="timezone" id="add-timezone" class="form-input" placeholder="Europe/London" value="{{ form_timezone | default('') }}" autocomplete="off" style="max-width:260px;">
+            <input type="text" name="timezone" id="add-timezone" class="form-input" placeholder="Europe/London…" value="{{ form_timezone | default('') }}" autocomplete="off" style="max-width:260px;">
             <small class="text-muted">Zone for *_local timestamps and for dates sent without a zone. Empty = the Zabbix user's zone, then the frontend default, then this host. A token's own zone wins.</small>
         </div>
         <div id="add-test-result" role="status" aria-live="polite" style="margin-bottom:12px;"></div>
@@ -170,7 +170,7 @@
         if (doc.querySelector('.status-dot-green')) {
             var versionMatch = (doc.body.textContent || '').match(/Zabbix\s+([\d.]+)/);
             var ver = versionMatch ? versionMatch[1] : '';
-            _setTestResult(container, 'status-dot-green', 'Connected' + (ver ? ' — Zabbix ' + ver : ''));
+            _setTestResult(container, 'status-dot-green', 'Connected' + (ver ? ' - Zabbix ' + ver : ''));
             return true;
         } else if (doc.querySelector('.status-dot-yellow')) {
             _setTestResult(container, 'status-dot-yellow', 'API online, but Zabbix refused the credentials. Check the API token (or the username and password) and try again.');

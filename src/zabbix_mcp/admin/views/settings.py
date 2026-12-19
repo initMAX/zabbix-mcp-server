@@ -358,6 +358,22 @@ _TEMPLATE_KEYS = {
 _SECRET_LABELS = {"api_key": "API key", "smtp_password": "SMTP password", "headers": "headers"}
 
 
+def _shown_protocol(protocol: str, address: str) -> tuple[str, str]:
+    """(protocol, address without its scheme) as the form shows them: one of
+    the four, also when the file or the environment says it in another way."""
+    import os
+    from zabbix_mcp.config import TELEMETRY_PROTOCOLS
+    protocol = protocol.strip().lower()
+    scheme, separator, rest = address.strip().partition("://")
+    if not separator or scheme.lower() not in ("http", "https"):
+        scheme, rest = "", address.strip()
+    if protocol not in TELEMETRY_PROTOCOLS:
+        family = protocol or os.environ.get("OTEL_EXPORTER_OTLP_PROTOCOL", "").strip().lower()
+        tls = (scheme or os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip()).lower().startswith("https")
+        protocol = ("grpc+tls" if tls else "grpc") if family == "grpc" else ("https" if tls else "http")
+    return protocol, rest
+
+
 def _typed_headers(text: str) -> dict[str, str]:
     """The headers field of [telemetry]: one ``Name: value`` per line.
 
@@ -475,8 +491,8 @@ def _stored_settings(config_path) -> tuple[dict, bool, dict[str, list[str]]]:
             settings["ai_model"] = ai_cfg.get("model", "")
             settings["ai_api_base"] = ai_cfg.get("api_base", "")
             settings["ai_api_key_configured"] = bool(ai_cfg.get("api_key"))
-            settings["ai_timeout"] = _number("admin_ai", ai_cfg, "timeout", 180, "[admin.ai]")
-            settings["ai_max_tokens"] = _number("admin_ai", ai_cfg, "max_tokens", 8000, "[admin.ai]")
+            settings["ai_timeout"] = _number("admin_ai", ai_cfg, "timeout", 300, "[admin.ai]")
+            settings["ai_max_tokens"] = _number("admin_ai", ai_cfg, "max_tokens", 16000, "[admin.ai]")
 
             # [reporting] / [reporting.email] - out-of-band report
             # delivery (#68). Same rule as the AI key: the SMTP
@@ -513,6 +529,8 @@ def _stored_settings(config_path) -> tuple[dict, bool, dict[str, list[str]]]:
             for key in ("protocol", "otlp_endpoint", "certificate_file", "client_certificate_file",
                         "client_key_file", "service_name"):
                 settings[f"otel_{key}"] = str(otel_cfg.get(key, "") or "")
+            settings["otel_protocol"], settings["otel_otlp_endpoint"] = _shown_protocol(
+                settings["otel_protocol"], settings["otel_otlp_endpoint"])
             settings["otel_sample_ratio"] = otel_cfg.get("sample_ratio", 1.0)
             _headers = otel_cfg.get("headers")
             settings["otel_header_names"] = [str(name) for name in _headers] if isinstance(_headers, dict) else []
@@ -546,8 +564,10 @@ async def settings_view(request: Request, _resubmit: dict | None = None) -> Resp
 
     settings, has_legacy_token, _ = _stored_settings(admin_app.config_path)
 
+    from zabbix_mcp.admin.views.templates import ai_default_models
     from zabbix_mcp.admin.views.tokens import _TOOL_DATA
     ctx = {
+        "ai_default_models": ai_default_models(),
         "active": "settings",
         "settings": settings,
         "tool_data": _TOOL_DATA,
@@ -722,8 +742,17 @@ async def settings_update(request: Request) -> Response:
             in_range = False
         if not in_range:
             return await _invalid("Trace sample ratio must be a number from 0 to 1.")
-        # used over https:// only; without JavaScript the fields are there for http:// too
-        if not str(form.get("otlp_endpoint", "") or "").strip().startswith("http://"):
+        from zabbix_mcp.config import ConfigError, otlp_address
+        protocol = str(form.get("protocol", "") or "").strip().lower()
+        address = str(form.get("otlp_endpoint", "") or "").strip()
+        if address and "${" not in address:
+            try:
+                # stored with the scheme, so that the file says it as well
+                normalized_values["otlp_endpoint"] = otlp_address(address, protocol)
+            except ConfigError as exc:
+                return await _invalid(str(exc).replace("'[telemetry].otlp_endpoint'", "Collector address"))
+        # used by an encrypted connection only; without JavaScript the fields are there for the others too
+        if protocol not in ("http", "grpc"):
             import os as _os
             for key, label in (("certificate_file", "CA certificate"), ("client_certificate_file", "Client certificate"),
                                ("client_key_file", "Client key")):

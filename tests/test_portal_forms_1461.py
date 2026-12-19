@@ -284,7 +284,7 @@ class TestARefusedServerSaveKeepsTheForm(_Case):
         self.assertNotIn("TYPED-api-token-1", r.text)
         self.assertNotIn("TYPED-frontend-pw-1", r.text)
         self.assertEqual(page.value("api_token"), "")
-        self.assertEqual(page.inputs["api_token"][0]["placeholder"], "Leave empty to keep current")
+        self.assertEqual(page.inputs["api_token"][0]["placeholder"], "Leave empty to keep current…")
         self.assertEqual(page.value("frontend_password"), "")
         self.assertTrue(any("API token and the frontend password you typed were not kept" in a for a in page.alerts),
                         page.alerts)
@@ -383,7 +383,7 @@ class TestARefusedSettingsSaveKeepsTheSection(_Case):
         page = self.refused(r, "From address 'not an address' is not an e-mail address")
         self.assertNotIn("TYPED-smtp-pw-1", r.text)
         self.assertEqual(page.by_id["set-report-email-smtp-password"].get("value", ""), "")
-        self.assertEqual(page.by_id["set-report-email-smtp-password"]["placeholder"], "(none)")
+        self.assertEqual(page.by_id["set-report-email-smtp-password"]["placeholder"], "Not configured…")
         self.assertTrue(any("The SMTP password you typed was not kept" in a for a in page.alerts), page.alerts)
         self.assertEqual(page.by_id["set-report-email-smtp-host"]["value"], "smtp.typed.example")
         self.assertEqual(page.by_id["set-report-email-smtp-port"]["value"], "2525")

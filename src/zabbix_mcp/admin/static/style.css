@@ -100,7 +100,7 @@
     --bg-code: #f1f5f9;
 
     --text-primary: #1e293b;
-    --text-secondary: #64748b;
+    --text-secondary: #55637a;
     --text-muted: #55637a;
     --text-placeholder: #64748b;
     --text-inverse: #f1f5f9;
@@ -151,6 +151,17 @@ a {
 
 a:hover {
     color: var(--color-link-hover);
+}
+
+/* A link inside a sentence is told apart by more than its color. */
+.form-hint a:not(.btn),
+.page-subtitle a:not(.btn),
+.alert a:not(.btn),
+.toggle-label a,
+p a:not(.btn),
+small a {
+    text-decoration: underline;
+    text-underline-offset: 2px;
 }
 
 /* ---------- Scrollbar ---------- */
@@ -350,21 +361,28 @@ a:hover {
     margin-right: 8px;
     flex-shrink: 0;
 }
+/* The pulse changes the colour only. Opacity or a transform on the dot would
+   take its tooltip along (the tooltip is a pseudo-element of the dot): it
+   would fade with every beat and let the text behind it show through. */
 .mcp-status-dot.checking {
     background: #f59e0b;
-    animation: statusPulse 1s ease-in-out infinite;
+    animation: statusPulseChecking 1s ease-in-out infinite;
 }
 .mcp-status-dot.ok {
     background: #22c55e;
 }
 .mcp-status-dot.error {
     background: #ef4444;
-    animation: statusPulse 1.5s ease-in-out infinite;
+    animation: statusPulseError 1.5s ease-in-out infinite;
 }
 
-@keyframes statusPulse {
-    0%, 100% { opacity: 1; transform: scale(1); }
-    50% { opacity: 0.4; transform: scale(0.85); }
+@keyframes statusPulseChecking {
+    0%, 100% { background-color: #f59e0b; box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
+    50% { background-color: rgba(245, 158, 11, 0.4); box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.18); }
+}
+@keyframes statusPulseError {
+    0%, 100% { background-color: #ef4444; box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+    50% { background-color: rgba(239, 68, 68, 0.4); box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.18); }
 }
 
 .header-right {
@@ -1258,7 +1276,9 @@ select:disabled { cursor: not-allowed; }
     font-size: 1.2rem;
     cursor: pointer;
     opacity: 1;
-    padding: 0 0 0 8px;
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
     line-height: 1;
 }
 
@@ -2366,7 +2386,6 @@ select:disabled { cursor: not-allowed; }
 }
 .tool-bubble-group[data-group="extensions"] {
     background: #fb923c;
-    color: #fff;
 }
 .tool-bubble-group.disabled {
     background: var(--bg-input);
@@ -2578,6 +2597,7 @@ button.tool-bubble {
     line-height: inherit;
 }
 button.variables-header {
+    min-height: 24px;
     width: 100%;
     padding: 0;
     background: none;
@@ -2919,7 +2939,7 @@ code { overflow-wrap: break-word; }
     background: var(--color-danger-solid-hover);
     border-color: var(--color-danger-solid-hover);
 }
-.tool-bubble-group[data-group="extensions"] { color: #431407; }
+.tool-bubble-group[data-group="extensions"]:not(.disabled) { color: #431407; }
 .restart-badge { background: var(--color-danger-solid); }
 
 /* Long names (a token, a server, a user) in the confirm modal wrap. */
@@ -3076,21 +3096,13 @@ fieldset.toggle-group {
 /* Small screens: the tooltip is fixed to the viewport, and "fixed" is
    measured from the nearest ancestor with a transform. The element that
    carries a tooltip must therefore not be transformed while it shows
-   (a bubble grows on hover, the status dot pulses by scaling). */
-@keyframes zmcpPulseOpacity {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.4; }
-}
+   (a bubble grows on hover). */
 @media (max-width: 480px) {
     [data-tooltip],
     [data-tooltip]:hover,
     [data-tooltip]:active,
     [data-tooltip]:focus {
         transform: none !important;
-    }
-    .mcp-status-dot.checking,
-    .mcp-status-dot.error {
-        animation-name: zmcpPulseOpacity;
     }
 }
 
@@ -3175,4 +3187,33 @@ fieldset.toggle-group {
    16px of side padding per cell. */
 @media (max-width: 1440px) {
     th, td { padding-left: 11px; padding-right: 11px; }
+}
+
+/* iOS zooms the page in on a field with smaller text. */
+@media (max-width: 768px) {
+    .form-input,
+    .form-select,
+    .form-textarea,
+    .editor-textarea,
+    .number-input-group input[type="number"] { font-size: 16px; }
+    .form-input[style*="font-size"] { font-size: 16px !important; }
+    .form-input.flatpickr-date { min-width: 0; }
+    .page-header > * { text-align: left !important; }
+    /* side by side the longest tool names do not fit */
+    .tool-zones { grid-template-columns: 1fr; flex-direction: column; }
+}
+
+/* A wide table that scrolls can be reached with the keyboard (base.html makes it focusable). */
+.table-container:focus-visible,
+.editor-textarea:focus-visible {
+    outline: 2px solid var(--color-link);
+    outline-offset: -2px;
+}
+.number-input-group:focus-within { border-color: var(--border-focus); box-shadow: 0 0 0 3px var(--color-primary-light); }
+
+/* On the amber background of a wildcard scope the muted gray is too pale. */
+[data-wildcard] .text-muted { color: var(--text-primary); }
+
+@media (pointer: fine) {
+    html { overscroll-behavior: none; }
 }

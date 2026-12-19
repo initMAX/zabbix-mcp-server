@@ -18,7 +18,7 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         {# The name goes through a data attribute (autoescaped), not into
            an inline handler, so quotes in it cannot break the markup. #}
-        <button type="button" class="btn btn-danger" id="revoke-client-btn" data-client-name="{{ client.name }}">Revoke client</button>
+        <button type="button" class="btn btn-danger" id="revoke-client-btn" data-client-name="{{ client.name }}">Revoke Client</button>
     </form>
     {% endif %}
 </div>
@@ -51,7 +51,7 @@
             </tr>
             <tr>
                 <th scope="row" class="kv">Registered</th>
-                <td>{% if client.client_id_issued_at %}<time class="js-local-time" data-epoch="{{ client.client_id_issued_at }}">{{ client.issued_human }}</time>{% else %}{{ client.issued_human }}{% endif %}</td>
+                <td>{% if client.client_id_issued_at %}<time class="js-local-time" data-epoch="{{ client.client_id_issued_at }}">{{ client.issued_human }}</time>{% else %}{{ client.issued_human or 'Added in config.toml' }}{% endif %}</td>
             </tr>
         </tbody>
     </table>
@@ -78,7 +78,7 @@
 
 <div class="card" style="margin-top: 16px;">
     <h2 class="card-title">
-        Granted scope
+        Granted Scope
         <span class="tooltip-icon" tabindex="0" data-tooltip="Tool groups the client may request at /authorize. Operator can narrow / widen this without revoking the client. Active sessions keep the scopes they were minted with; the change applies to the next /authorize the client runs.">&#x1F6C8;</span>
     </h2>
     {% if can_edit %}
@@ -91,7 +91,7 @@
         </div>
         <div role="group" aria-label="Scopes the client may request">
         {% for s in scope_catalog %}
-        <label style="display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border: 1px solid var(--border-color); border-radius: var(--radius-md); margin-bottom: 6px; background: var(--bg-input); {% if s.is_wildcard %}border-color: var(--color-warning); background: var(--color-warning-light);{% endif %}">
+        <label{% if s.is_wildcard %} data-wildcard{% endif %} style="display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border: 1px solid var(--border-color); border-radius: var(--radius-md); margin-bottom: 6px; background: var(--bg-input); {% if s.is_wildcard %}border-color: var(--color-warning); background: var(--color-warning-light);{% endif %}">
             <input type="checkbox" name="scope" value="{{ s.id }}" {% if s.checked %}checked{% endif %} style="width: 16px; height: 16px; flex-shrink: 0; margin-top: 2px; accent-color: var(--color-primary);">
             <div style="flex: 1; min-width: 0;">
                 <div style="font-weight: 600;">
@@ -104,7 +104,7 @@
         </label>
         {% endfor %}
         </div>
-        <button type="submit" class="btn btn-primary" style="margin-top: 10px;">Save scope</button>
+        <button type="submit" class="btn btn-primary" style="margin-top: 10px;">Save Scope</button>
     </form>
     {% else %}
     {% if client.scope %}
@@ -133,24 +133,24 @@
         <div style="display: flex; gap: 16px; flex-wrap: wrap;">
             <div class="form-group" style="flex: 1; min-width: 240px;">
                 <label class="form-label" for="access_token_ttl_seconds">Access token TTL (seconds)</label>
-                <input type="number" min="60" max="2592000" step="1" inputmode="numeric" id="access_token_ttl_seconds" name="access_token_ttl_seconds" class="form-input" value="{{ h.access_token_ttl_seconds }}" placeholder="default ({{ default_access_ttl }})">
+                <input autocomplete="off" type="number" min="60" max="2592000" step="1" inputmode="numeric" id="access_token_ttl_seconds" name="access_token_ttl_seconds" class="form-input" value="{{ h.access_token_ttl_seconds }}" placeholder="Default {{ default_access_ttl }}…">
                 <div class="text-sm text-muted" style="margin-top: 4px;">60-2592000. Empty = use [oauth].access_token_ttl_seconds.</div>
             </div>
             <div class="form-group" style="flex: 1; min-width: 240px;">
                 <label class="form-label" for="refresh_token_ttl_seconds">Refresh token TTL (seconds)</label>
-                <input type="number" min="60" max="31536000" step="1" inputmode="numeric" id="refresh_token_ttl_seconds" name="refresh_token_ttl_seconds" class="form-input" value="{{ h.refresh_token_ttl_seconds }}" placeholder="default ({{ default_refresh_ttl }})">
+                <input autocomplete="off" type="number" min="60" max="31536000" step="1" inputmode="numeric" id="refresh_token_ttl_seconds" name="refresh_token_ttl_seconds" class="form-input" value="{{ h.refresh_token_ttl_seconds }}" placeholder="Default {{ default_refresh_ttl }}…">
                 <div class="text-sm text-muted" style="margin-top: 4px;">60-31536000 (365 days). Empty = use [oauth].refresh_token_ttl_seconds.</div>
             </div>
         </div>
         {% include "_telemetry_switches.html" %}
-        <button type="submit" class="btn btn-primary">Save settings</button>
+        <button type="submit" class="btn btn-primary">Save Settings</button>
     </form>
 </div>
 {% endif %}
 
 <div class="card" style="margin-top: 16px;">
     <h2 class="card-title">
-        Live tokens
+        Live Tokens
         <span class="tooltip-icon" tabindex="0" data-tooltip="Access tokens (they live {{ client.access_token_ttl_seconds or default_access_ttl }} s) and refresh tokens (they live {{ client.refresh_token_ttl_seconds or default_refresh_ttl }} s and are rotated on each use) currently held in memory for this client. Server restart drops them; clients then re-auth via the refresh-token rotation flow or trigger a fresh /oauth/login.">&#x1F6C8;</span>
     </h2>
     <div class="text-sm text-muted" style="margin-bottom: 8px;">
@@ -172,7 +172,7 @@
 
 <div class="card" style="margin-top: 16px;">
     <h2 class="card-title">
-        Grant types
+        Grant Types
         <span class="tooltip-icon" tabindex="0" data-tooltip="Which OAuth 2.1 grant types this client is allowed to use at /token. authorization_code is the browser flow, refresh_token rotates expired access tokens.">&#x1F6C8;</span>
     </h2>
     {% if client.grant_types %}

@@ -712,7 +712,7 @@ class TestPortal(unittest.TestCase):
         flash = self.portal.post("/settings/tls_access", {"allowed_hosts": "", "rate_limit": "300"})
         self.assertIn("In effect now", flash)
         self.assertEqual(self.server.mcp()[0], 200)
-        self.assertNotIn("Restart needed", self.portal.get("/"))
+        self.assertNotIn("Restart Needed", self.portal.get("/"))
 
     def test_2_a_port_change_is_saved_and_shown_as_waiting(self):
         fields = {"host": "127.0.0.1", "port": "1", "transport": "http", "log_level": "info",
@@ -720,12 +720,12 @@ class TestPortal(unittest.TestCase):
         flash = self.portal.post("/settings/server", fields)
         self.assertIn("Waiting for a restart: Port.", flash)
         page = self.portal.get("/")
-        self.assertIn("Restart needed", page)
+        self.assertIn("Restart Needed", page)
         self.assertIn("the listening socket is opened at start", page)
         self.assertEqual(self.server.mcp()[0], 200, "the server still listens where it did")
         flash = self.portal.post("/settings/server", dict(fields, port=str(self.server.port)))
         self.assertIn("In effect now", flash)
-        self.assertNotIn("Restart needed", self.portal.get("/"), "the old value back: nothing waits")
+        self.assertNotIn("Restart Needed", self.portal.get("/"), "the old value back: nothing waits")
 
     def test_3_a_zabbix_server_added_in_the_portal_is_used_at_once(self):
         flash = self.portal.post("/servers/create", {
@@ -768,7 +768,7 @@ class TestPortal(unittest.TestCase):
 
     def test_6_the_dashboard_has_the_health_of_the_zabbix_servers(self):
         page = self.portal.get("/")
-        self.assertIn("Zabbix server health", page)
+        self.assertIn("Zabbix Server Health", page)
         self.assertIn('id="health-overall">healthy', page)
         data = json.loads(self.portal.get("/api/health"))
         self.assertEqual(data["zabbix_servers"]["alive"]["status"], "ok")

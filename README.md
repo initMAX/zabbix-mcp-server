@@ -1433,8 +1433,8 @@ All available options with detailed descriptions are in [`config.example.toml`](
 <tr><td><code>max_charts</code></td><td>Ceiling on stored charts (default: <code>200</code>, 1 to 5000). The oldest chart that expires makes room; kept charts are never dropped automatically</td></tr>
 <tr><td><code>default_output</code></td><td>What <code>graph_render</code> answers with when the call does not say: <code>"image"</code> (default) or <code>"url"</code></td></tr>
 <tr><td rowspan="11"><code>[telemetry]</code></td><td><code>enabled</code></td><td>Send traces, metrics and logs to an OpenTelemetry collector (default: <code>false</code>). Needs the <code>otel</code> extra, which the Docker image has. See <a href="#metrics-and-opentelemetry">Metrics and OpenTelemetry</a></td></tr>
-<tr><td><code>otlp_endpoint</code></td><td>Base address of the collector. <code>http://</code> is plain text, <code>https://</code> is TLS, for both protocols (default: <code>OTEL_EXPORTER_OTLP_ENDPOINT</code>, else <code>http://localhost:4318</code>, for gRPC <code>:4317</code>)</td></tr>
-<tr><td><code>protocol</code></td><td><code>"http/protobuf"</code> (default) or <code>"grpc"</code></td></tr>
+<tr><td><code>otlp_endpoint</code></td><td>Host and port of the collector (default: <code>OTEL_EXPORTER_OTLP_ENDPOINT</code>, else <code>http://localhost:4318</code>, for gRPC <code>:4317</code>)</td></tr>
+<tr><td><code>protocol</code></td><td><code>"http"</code> (default), <code>"https"</code>, <code>"grpc"</code> or <code>"grpc+tls"</code>. <code>http</code> and <code>grpc</code> are plain text</td></tr>
 <tr><td><code>certificate_file</code></td><td>PEM file of the CA that signed the collector's certificate, for a private CA</td></tr>
 <tr><td><code>client_certificate_file</code> / <code>client_key_file</code></td><td>PEM files this server identifies itself with, for a receiver that asks for a certificate. Both or none</td></tr>
 <tr><td><code>headers</code></td><td>Sent with every export, for authentication (values support <code>${ENV_VAR}</code>)</td></tr>

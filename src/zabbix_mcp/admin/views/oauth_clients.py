@@ -333,7 +333,7 @@ async def oauth_client_settings_update(request: Request) -> Response:
 
     form = await request.form()
 
-    telemetry = telemetry_submitted(form)
+    telemetry = telemetry_submitted(form, session.role)
 
     # A refused value comes back as the page with the form as it was submitted.
     async def _invalid(message: str) -> Response:
@@ -610,7 +610,7 @@ async def oauth_enable(request: Request) -> Response:
     return admin_app.flash_redirect(
         "/oauth-clients",
         "OAuth is switched on in config.toml. Its endpoints are built when the server starts: "
-        "restart to activate it (the 'Restart needed' badge in the header, or "
+        "restart to activate it (the 'Restart Needed' badge in the header, or "
         "sudo systemctl restart zabbix-mcp-server).",
         flash_type="warning",
     )
@@ -690,7 +690,7 @@ async def oauth_disable(request: Request) -> Response:
     return admin_app.flash_redirect(
         "/oauth-clients",
         "OAuth is switched off in config.toml. Its endpoints, and the access of every OAuth client, "
-        "stop when the server restarts (the 'Restart needed' badge in the header, or "
+        "stop when the server restarts (the 'Restart Needed' badge in the header, or "
         "sudo systemctl restart zabbix-mcp-server). MCP tokens are not affected. The registered "
         "clients are kept for when OAuth is switched on again.",
         flash_type="warning",

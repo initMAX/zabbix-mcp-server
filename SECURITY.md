@@ -160,6 +160,18 @@ The route is served outside the MCP endpoint's `TransportSecuritySettings`, so i
 - **The portal page is for administrators only.** It shows every stored chart of every Zabbix server with its link. Storing a chart, and keeping, expiring or deleting one in the portal, are rows in the audit log, with the first 8 of the 32 characters of the id to tell charts apart; the whole id, which is the credential, is never written to the audit log or the server log.
 - **Switching `links` off closes every link at once** (404), without a restart.
 
+### Metrics and Telemetry (v1.51+)
+
+Both are off until switched on. See [docs/TELEMETRY.md](docs/TELEMETRY.md) for every series and attribute.
+
+- **`GET /metrics` needs a token with `allow_metrics`.** The answer names every MCP token and OAuth client with its call counts, so another token gets 403 and a request without one 401, also on a server without authentication. Only an admin of the portal can give a token that right.
+- **What is never in `/metrics` or in an export:** tool arguments, answers, token values, addresses, paths, lists of hosts or recipients, headers, keys and passwords. The settings series carry switches, numeric limits and seven fixed choices only.
+- **Exported log records** carry the server's own messages. The text of an exception raised by another library is left out (its type and stack are sent), because such a text can quote a request. The record of a refused request follows the `telemetry_logs` switch of the token it belongs to.
+- **Leaving a token or an OAuth client out of the export** is for an admin of the portal only; an operator sees the switches greyed out.
+- **`protocol = "grpc+tls"` stays encrypted** whatever `OTEL_EXPORTER_OTLP_INSECURE` says. With `"https"` and `"grpc+tls"` the collector's certificate is checked, against `certificate_file` when one is set.
+- **The collector receives who called which tool and when.** Send it to a collector you trust as much as the audit log.
+- **An admin of the portal can read the environment of the server process.** A value with `${ENV_VAR}` (a telemetry header, a Zabbix API token, the SMTP password) is resolved by the server and sent to the address the same admin sets. This is how secrets are kept out of `config.toml`, and it means the portal admin role is as trusted as a shell account of the service user: keep secrets of other applications out of the environment of `zabbix-mcp-server`. Operators and viewers cannot change these settings.
+
 ### Audit Logging
 
 - All admin portal and OAuth actions logged to `/var/log/zabbix-mcp/audit.log` (JSON lines)
@@ -174,8 +186,8 @@ Fixes, security fixes included, are released as a new version; older versions ar
 
 | Version | Supported |
 |---|---|
-| 1.50 (latest) | Yes |
-| 1.30 - 1.49 | Upgrade to the latest version |
+| 1.51 (latest) | Yes |
+| 1.30 - 1.50 | Upgrade to the latest version |
 | < 1.30 | No |
 
 Releases that fixed a privately reported vulnerability (other releases carry smaller hardening too, see the Security sections of the changelog):

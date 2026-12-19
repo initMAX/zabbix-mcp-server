@@ -30,7 +30,7 @@
 {% if not oauth_enabled %}
 <div class="card">
     <h2 class="card-title">
-        OAuth is not enabled
+        OAuth Is Not Enabled
         <span class="tooltip-icon" tabindex="0" data-tooltip="The embedded OAuth 2.1 authorization server is the auth layer ChatGPT custom apps and Claude Desktop remote connectors expect. Until it is enabled, those clients see a 404 on .well-known/oauth-authorization-server and bail out before they can even prompt for login.">&#x1F6C8;</span>
     </h2>
     <p class="text-muted" style="margin-top: 8px;">
@@ -46,9 +46,9 @@
                 Public URL
                 <span class="tooltip-icon" tabindex="0" data-tooltip="The externally-reachable HTTPS URL for this server. MUST be a DNS name (e.g. mcp.example.com), not an IP address - public CAs don't issue TLS certificates for IPs, and ChatGPT/Claude Desktop both require a valid cert. For local testing only, http://localhost:PORT is allowed. If the server runs behind a reverse proxy, this is the proxy's public URL.">&#x1F6C8;</span>
             </label>
-            <input type="url" id="oauth-public-url" name="public_url" class="form-input"
+            <input autocomplete="off" type="url" id="oauth-public-url" name="public_url" class="form-input"
                    value="{{ public_url }}"
-                   placeholder="https://mcp.example.com"
+                   placeholder="https://mcp.example.com…"
                    required
                    pattern="^(https://([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}(:\d+)?(/.*)?|http://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(/.*)?)$"
                    title="Must be https://<DNS name> (e.g. https://mcp.example.com). IP addresses are rejected because public CAs don't issue certs for IPs. http://localhost is allowed for local testing only.">
@@ -69,10 +69,10 @@
         </div>
 
         <button type="submit" class="btn btn-primary" style="margin-top: 16px;">
-            Enable OAuth &amp; save
+            Enable OAuth &amp; Save
         </button>
         <p class="text-muted text-sm" style="margin-top: 8px;">
-            The setting takes effect after the server restarts. The <strong>Restart needed</strong> badge appears in the page header once you save - click it to apply.
+            The setting takes effect after the server restarts. The <strong>Restart Needed</strong> badge appears in the page header once you save - click it to apply.
         </p>
     </form>
     <script>
@@ -175,7 +175,7 @@
 
 <div class="card">
     <h2 class="card-title">
-        Registered clients ({{ clients | length }})
+        Registered Clients ({{ clients | length }})
         <span class="tooltip-icon" tabindex="0" data-tooltip="Every third-party MCP client that completed RFC 7591 dynamic registration against this server. Each entry is a public client (PKCE-only, no shared secret). Revoking a row deletes the registration AND drops every access/refresh token the client currently holds, so the next request from it gets 401 and the operator has to log in again.">&#x1F6C8;</span>
     </h2>
 
@@ -243,13 +243,13 @@
 
 {% if can_enable and not oauth_waits_for_restart %}
 <div class="card" style="margin-top: 16px;">
-    <h2 class="card-title">Switch OAuth off</h2>
+    <h2 class="card-title">Switch OAuth Off</h2>
     <p class="text-muted text-sm" style="margin-top: 8px;">
         Takes the OAuth endpoints away at the next restart: every OAuth client (ChatGPT, Claude connectors, ...) stops working until OAuth is switched on again. MCP tokens are not affected, and the registered clients and their settings are kept. Refused while OAuth is the only authentication of the server (no MCP token). Until the restart the switch-off can be taken back on this page.
     </p>
     <form id="oauth-disable-form" method="post" action="/oauth-clients/disable" style="margin-top: 12px;">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <button type="button" class="btn btn-danger" id="oauth-disable-btn">Switch OAuth off</button>
+        <button type="button" class="btn btn-danger" id="oauth-disable-btn">Switch OAuth Off</button>
     </form>
 </div>
 {% endif %}
@@ -262,7 +262,7 @@
     if (!off) return;
     off.addEventListener('click', function() {
         showConfirm(
-            'Switch OAuth off',
+            'Switch OAuth Off',
             'Every OAuth client stops working at the next restart of the server. MCP tokens keep working, and the registered clients are kept.',
             'Switch off',
             'btn-danger',

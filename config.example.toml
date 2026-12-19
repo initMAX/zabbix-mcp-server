@@ -765,11 +765,13 @@ compact_output = true
 # [telemetry]
 # enabled = false
 #
-# The base address of the collector. http:// is plain text, https:// is TLS,
-# for BOTH protocols. Over HTTP, /v1/traces and /v1/metrics are added.
-# otlp_endpoint = "http://otel-collector.example.com:4318"
+# "http" or "https" (usual port 4318), "grpc" or "grpc+tls" (usual port 4317).
+# http and grpc are plain text, https and grpc+tls are encrypted.
+# protocol = "http"
 #
-# protocol = "http/protobuf"         # or "grpc" (usual port 4317)
+# Host and port of the collector. Over HTTP, /v1/traces, /v1/metrics and
+# /v1/logs are added.
+# otlp_endpoint = "otel-collector.example.com:4318"
 #
 # PEM file of the CA that signed the collector's certificate. Only for a
 # private CA; empty = the public ones.
@@ -777,7 +779,7 @@ compact_output = true
 #
 # PEM files of this server's own certificate and its key, for a receiver that
 # asks for one (mutual TLS; a Zabbix 8.0 proxy with TLS does). Both or none.
-# The three files are used over https:// and ignored over http://.
+# The three files are used by https and grpc+tls and ignored by the others.
 # client_certificate_file = "/etc/zabbix-mcp/tls/otlp-client.pem"
 # client_key_file = "/etc/zabbix-mcp/tls/otlp-client.key"
 #
@@ -840,10 +842,11 @@ update_check_enabled = true
 # enabled = true                           # toggle from the admin portal; false hides the button
 # provider = "anthropic"                   # "anthropic" | "openai" | "gemini" | "azure-openai" | "ollama" | "mistral" | "groq"
 # api_key = "${ANTHROPIC_API_KEY}"         # ${ENV_VAR} expansion supported; optional for Ollama
-# model = "claude-sonnet-4-6"              # provider-specific; leave empty for provider default
+# model = ""                               # empty = the current default of the provider (recommended: providers
+#                                          # switch old models off, and a name written here then stops working)
 # api_base = ""                            # required for Azure (deployment URL) and custom Ollama; empty for canonical endpoints
-# max_tokens = 8000                        # generation cap; ~2-3k usually suffices
-# timeout = 180                            # seconds; large reasoning models (Opus, GPT-5) need 90-150 s
+# max_tokens = 16000                       # output limit; the thinking of a reasoning model counts too
+# timeout = 300                            # seconds; a reasoning model can take minutes
 #
 # Same fields are editable in the admin portal under
 # Settings -> AI Template Generation, including a "Show" button for

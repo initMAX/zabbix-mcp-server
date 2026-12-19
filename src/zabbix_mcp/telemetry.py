@@ -62,16 +62,18 @@ import time
 from typing import Any, Callable, Iterable
 from urllib.parse import unquote, urlsplit
 
+from zabbix_mcp.config import TELEMETRY_PROTOCOLS
 from zabbix_mcp.metrics import BUCKETS, COUNTER, HISTOGRAM, Metrics, caller_labels
 from zabbix_mcp.observability import Call, current_call
 from zabbix_mcp.secret_mask import _CREDENTIAL_NAME, MASK
-from zabbix_mcp.token_store import current_token_info, current_zabbix_tokens, telemetry_includes
+from zabbix_mcp.token_store import LOG_OWNER_OFF, current_token_info, current_zabbix_tokens, telemetry_includes
 from zabbix_mcp.usage import UNKNOWN_TOOL
 
 logger = logging.getLogger(__name__)
 
 HTTP = "http/protobuf"
 GRPC = "grpc"
+TRANSPORT_LABELS = {"http": "HTTP", "https": "HTTPS", "grpc": "gRPC", "grpc+tls": "gRPC with TLS"}
 DEFAULT_SERVICE_NAME = "zabbix-mcp-server"
 
 #: one attempt to send, repeats included (OTEL_EXPORTER_OTLP_TIMEOUT changes it)
@@ -238,10 +240,11 @@ def _clean_span(span: Any, resource: Any, known_tool: Callable[[str], bool]) -> 
 class _Delivery:
     """Whether one signal gets through, and the one line in the log about it."""
 
-    def __init__(self, signal: str, where: str, secrets: list[str]) -> None:
-        self.signal = signal
-        self.where = where
-        self._secrets = secrets
+    def __init__(self, target: "_Target") -> None:
+        self.signal = target.signal
+        self.where = target.where
+        self.transport = target.transport
+        self._secrets = target.secrets
         self.failed = 0
         self._told_at: float | None = None
 
@@ -293,7 +296,8 @@ class _Note:
         self.error = None
         if record.exc_info and record.exc_info[1] is not None:
             error = record.exc_info[1]
-            self.error = (type(error).__name__, str(error)[:_NOTE_MAX], _frames(error.__traceback__))
+            self.error = (type(error).__name__, str(error)[:_NOTE_MAX] if _worded_here(error) else "",
+                          _frames(error.__traceback__))
         self.caller = self.kind = self.server = ""
         info = current_token_info.get()
         if call is not None:
@@ -370,7 +374,8 @@ def _clean_record(note: _Note, cleaner: _Cleaner) -> tuple[str, dict[str, Any]]:
     if note.error is not None:
         kind, text, frames = note.error
         attributes["exception.type"] = kind
-        attributes["exception.message"] = cleaner.text(text, note.hidden, note.complete)
+        if text:
+            attributes["exception.message"] = cleaner.text(text, note.hidden, note.complete)
         attributes["exception.stacktrace"] = frames
     return body, attributes
 
@@ -427,7 +432,8 @@ class _LogSender(logging.Handler):
         logging.getLogger("zabbix_mcp").addHandler(self)
 
     def emit(self, record: logging.LogRecord) -> None:
-        if record.name in _OWN_LOGGERS or not telemetry_includes("logs"):
+        if (record.name in _OWN_LOGGERS or not telemetry_includes("logs")
+                or getattr(record, LOG_OWNER_OFF, False) is True):
             return
         try:
             from opentelemetry.logs import LogRecord, SeverityNumber
@@ -489,6 +495,18 @@ class _LibraryLog(logging.Handler):
 _library_log = _LibraryLog()
 
 
+def _worded_here(error: BaseException) -> bool:
+    """Whether the text of *error* may be sent with a log record.
+
+    An error of this server, of the Zabbix library or of the operating system
+    says what went wrong in words chosen for an operator. Any other one
+    (ValueError, KeyError, a JSON error) quotes the value it stumbled over,
+    and inside a tool call that value is a piece of an answer of Zabbix. Of
+    those only the type and the stack go out."""
+    module = type(error).__module__ or ""
+    return isinstance(error, OSError) or module.partition(".")[0] in ("zabbix_mcp", "zabbix_utils")
+
+
 def _env(*names: str) -> str:
     for name in names:
         value = (os.environ.get(name) or "").strip()
@@ -514,8 +532,13 @@ class _Target:
     def __init__(self, config: Any, signal: str) -> None:
         upper = signal.upper()
         self.signal = signal
-        self.protocol = (config.protocol or _env(
+        asked = (config.protocol or _env(
             f"OTEL_EXPORTER_OTLP_{upper}_PROTOCOL", "OTEL_EXPORTER_OTLP_PROTOCOL") or HTTP).lower()
+        #: whether the configured protocol is an encrypted one; None when the address decides
+        tls_asked = TELEMETRY_PROTOCOLS.get(config.protocol)
+        self.protocol = asked
+        if tls_asked is not None:
+            self.protocol = GRPC if asked.startswith(GRPC) else HTTP
         if self.protocol not in (HTTP, GRPC):
             raise TelemetryError(
                 f"the protocol {self.protocol!r} (OTEL_EXPORTER_OTLP_PROTOCOL) is not supported; "
@@ -528,6 +551,28 @@ class _Target:
         self.where = _shown(self.endpoint or _env(
             f"OTEL_EXPORTER_OTLP_{upper}_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT")
             or ("http://localhost:4317" if self.protocol == GRPC else "http://localhost:4318"))
+        #: "http", "https", "grpc" or "grpc+tls"
+        tls = not self.where.startswith("http://")
+        #: gRPC only: whether the channel is a plain text one. Always decided
+        #: here and handed to the exporter, so that what is reported as the
+        #: transport is what is used: left open, OTEL_EXPORTER_OTLP_INSECURE
+        #: would switch TLS off behind protocol = "grpc+tls".
+        self.insecure = False
+        if self.protocol == GRPC:
+            if tls_asked is not None:
+                self.insecure = not tls_asked
+            elif "://" in self.where:
+                self.insecure = not tls
+            else:
+                # an address without a scheme from the variables: theirs to say
+                self.insecure = _env(f"OTEL_EXPORTER_OTLP_{upper}_INSECURE",
+                                     "OTEL_EXPORTER_OTLP_INSECURE").lower() == "true"
+                tls = not self.insecure
+        if tls_asked is not None and tls_asked is not tls:
+            # only when the address is not from the configuration, which checks it
+            raise TelemetryError(f"protocol = \"{config.protocol}\" does not fit the address {self.where}: set "
+                                 "[telemetry].otlp_endpoint or OTEL_EXPORTER_OTLP_ENDPOINT to one that does")
+        self.transport = ("grpc+tls" if tls else "grpc") if self.protocol == GRPC else ("https" if tls else "http")
         # gRPC takes lower-case names only; HTTP does not care
         self.headers = {name.lower(): value for name, value in config.headers.items()} or None
         # A plain text connection needs none of them: ignored then, not an error.
@@ -571,9 +616,7 @@ class _Target:
                     root_certificates=self._pem(self.certificate, "CERTIFICATE"),
                     private_key=self._pem(self.client_key, "CLIENT_KEY"),
                     certificate_chain=self._pem(self.client_certificate, "CLIENT_CERTIFICATE"))
-            # insecure=None: the variables decide, as they do about the address
-            insecure = None if self.endpoint is None else self.endpoint.startswith("http://")
-            return Exporter(endpoint=self.endpoint, insecure=insecure, credentials=credentials,
+            return Exporter(endpoint=self.endpoint, insecure=self.insecure, credentials=credentials,
                             headers=self.headers, timeout=self.timeout)
         if self.signal == "traces":
             from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter as Exporter
@@ -796,17 +839,17 @@ class Telemetry:
             _library_log.install()
             if traces is not None:
                 provider, _ = _tracer_provider()
-                delivery = _Delivery("traces", traces.where, traces.secrets)
+                delivery = _Delivery(traces)
                 self._senders.append(_SpanSender(
                     exporters["traces"], resource, config.sample_ratio, known_tool, delivery))
                 self._deliveries.append(delivery)
                 self._tracer = provider.get_tracer(SCOPE, version)
             if numbers is not None:
-                delivery = _Delivery("metrics", numbers.where, numbers.secrets)
+                delivery = _Delivery(numbers)
                 self._senders.append(_MetricSender(metrics, exporters["metrics"], resource, version, delivery))
                 self._deliveries.append(delivery)
             if lines is not None:
-                delivery = _Delivery("logs", lines.where, lines.secrets)
+                delivery = _Delivery(lines)
                 self._senders.append(_LogSender(exporters["logs"], resource, version, self._cleaner, delivery))
                 self._deliveries.append(delivery)
         except Exception as exc:
@@ -821,13 +864,18 @@ class Telemetry:
         for target in (traces, numbers, lines):
             if target is not None:
                 logger.info("Telemetry: %s are sent to %s over %s", target.signal, target.where,
-                            "gRPC" if target.protocol == GRPC else "HTTP")
+                            TRANSPORT_LABELS[target.transport])
         if config.headers and config.otlp_endpoint.startswith("http://"):
             logger.warning("Telemetry: [telemetry].headers are sent in clear text: otlp_endpoint is an http:// address")
 
     @property
     def traces(self) -> bool:
         return self._tracer is not None
+
+    @property
+    def delivery(self) -> list[tuple[str, str, bool]]:
+        """(signal, transport, whether the last export of it got through)"""
+        return [(d.signal, d.transport, not d.failing) for d in self._deliveries]
 
     def close(self, wait: float = STOP_WAIT) -> None:
         """End within *wait* seconds. What a collector that answers has not

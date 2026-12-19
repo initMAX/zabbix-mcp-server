@@ -25,8 +25,8 @@
 {% if can_delete and tokens %}
 <div id="bulk-bar" class="bulk-bar" hidden>
     <span aria-live="polite"><span class="bulk-bar-count" id="bulk-count">0</span> <span id="bulk-noun" data-one="token" data-many="tokens">tokens</span> selected</span>
-    <button type="button" class="btn btn-danger btn-sm" onclick="bulkDelete('token', '/tokens/bulk-delete')">Delete selected</button>
-    <button type="button" class="btn btn-ghost btn-sm" onclick="bulkSelectAll(false)">Clear selection</button>
+    <button type="button" class="btn btn-danger btn-sm" onclick="bulkDelete('token', '/tokens/bulk-delete')">Delete Selected</button>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="bulkSelectAll(false)">Clear Selection</button>
 </div>
 <form id="bulk-delete-form" method="post" action="/tokens/bulk-delete" style="display:none;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -297,7 +297,7 @@
                         <div class="empty-state-icon" aria-hidden="true">&#x1F511;</div>
                         <div class="empty-state-text">No tokens created yet</div>
                         {% if can_edit %}
-                        <a href="/tokens/create" class="btn btn-primary">Create your first token</a>
+                        <a href="/tokens/create" class="btn btn-primary">Create Your First Token</a>
                         {% else %}
                         <div class="text-muted text-sm">An operator or an administrator creates tokens.</div>
                         {% endif %}

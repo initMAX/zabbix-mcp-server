@@ -5361,13 +5361,16 @@ class _OriginCheckMiddleware:
     def configure(self, allowed_origins: list[str] | None) -> None:
         """The list to check against; None switches the check off (the SDK's
         own check is in charge, or none is configured). A reload calls this."""
-        origins = list(allowed_origins or [])
-        self._rule = (set(origins), [o[:-2] for o in origins if o.endswith(":*")])
+        # scheme and host do not depend on letter case (RFC 9110, 4.2.3)
+        self._rule = {origin.lower() for origin in allowed_origins or []}
         self._on = allowed_origins is not None
 
     def _allowed(self, origin: str) -> bool:
-        exact, any_port = self._rule
-        return origin in exact or any(origin.startswith(base + ":") for base in any_port)
+        origin = origin.lower()
+        if origin in self._rule:
+            return True
+        base, colon, port = origin.rpartition(":")
+        return bool(colon and port.isascii() and port.isdigit() and f"{base}:*" in self._rule)
 
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
         if self._on and scope["type"] == "http":
@@ -5894,6 +5897,12 @@ _REPORT_KEYS = frozenset({
 })
 
 
+#: how many tokens, and how many OAuth clients, /metrics shows the settings of
+_SETTINGS_MAX = 500
+#: the value of a choice that was left empty in the settings
+_SETTING_NOT_SET = "not set"
+
+
 class _Watch:
     """Switches the counters of ``/metrics`` (issue #127) and the export of
     ``[telemetry]`` (issue #128) on and off, at start and on a reload.
@@ -5912,6 +5921,8 @@ class _Watch:
         self._lock = threading.RLock()
         self._observer: Any = None
         self._export: Any = None        # zabbix_mcp.telemetry.Telemetry
+        #: the registered OAuth clients by id; set when the server has an OAuth provider
+        self.oauth_clients: Callable[[], dict[str, Any]] = dict
         token_store.on_loaded = self.tokens_loaded
 
     @property
@@ -5994,6 +6005,94 @@ class _Watch:
         sessions = getattr(manager, "_server_instances", None)
         return len(sessions) if sessions is not None else None
 
+    def _settings(self, only_sent: bool) -> list[tuple[str, str, str, bool | int | float | str]]:
+        """What an operator set, as it is in force now: (kind, name, setting,
+        value). A bool is a switch, and on always means that something is
+        allowed or active; a number is a limit or a lifetime; a string is one
+        choice out of a few. Addresses, paths, lists of hosts or recipients and
+        everything secret are never in it. *only_sent* leaves out the tokens
+        and clients whose metrics are not sent."""
+        config, tokens = self._config, [t for t in self._tokens.list_tokens() if not t.revoked]
+        telemetry, name = config.telemetry, "MCP server"
+        server, reporting, charts, ai = config.server, config.reporting, config.charts, config.admin_ai
+        out: list[tuple[str, str, str, bool | int | float | str]] = [
+            ("server", name, setting, bool(on)) for setting, on in (
+                ("ai_generation", ai.enabled and ai.provider),
+                ("authentication", tokens or server.auth_token or config.oauth.enabled),
+                ("authentication_required", server.require_auth),
+                ("chart_links", charts.links),
+                ("compact_output", server.compact_output),
+                ("mask_secrets", server.mask_secrets),
+                ("oauth", config.oauth.enabled),
+                ("oauth_dynamic_registration", config.oauth.enabled and config.oauth.dynamic_registration_enabled),
+                ("reject_unknown_arguments", server.reject_unknown_arguments),
+                ("report_download_links", reporting.download_urls),
+                ("report_email", reporting.email.enabled),
+                ("report_email_certificate_check", reporting.email.verify_tls),
+                ("schema_constraints", server.schema_constraints),
+                ("strip_write_params", server.strip_write_params),
+                ("telemetry", telemetry.enabled),
+                ("telemetry_traces", telemetry.enabled and telemetry.traces),
+                ("telemetry_metrics", telemetry.enabled and telemetry.metrics),
+                ("telemetry_logs", telemetry.enabled and telemetry.logs),
+                ("tls", server.tls_cert_file and server.tls_key_file),
+                ("usage_stats", server.usage_stats),
+                ("user_token", server.allow_user_token),
+                ("validate_get_params", server.validate_get_params),
+                ("write_tools", server.register_write_tools))]
+        out += [("server", name, setting, number) for setting, number in (
+            ("ai_max_tokens", ai.max_tokens),
+            ("ai_timeout_seconds", ai.timeout),
+            ("chart_link_lifetime_seconds", charts.link_ttl),
+            ("chart_links_max", charts.max_charts),
+            ("disabled_tools", len(server.disabled_tools or ())),
+            ("health_check_interval_seconds", server.health_check_interval),
+            ("health_check_timeout_seconds", server.health_check_timeout),
+            ("rate_limit", server.rate_limit),
+            ("report_link_lifetime_seconds", reporting.link_ttl),
+            ("report_links_max", reporting.link_max_reports),
+            ("response_max_chars", server.response_max_chars),
+            ("telemetry_sample_ratio", telemetry.sample_ratio),
+            ("tools_list_cache_seconds", server.tools_list_cache_ttl),
+            ("usage_retention_days", server.usage_retention_days))
+            if isinstance(number, (int, float)) and not isinstance(number, bool)]
+        out += [("server", name, setting, str(text or "") or _SETTING_NOT_SET) for setting, text in (
+            ("ai_provider", ai.provider),
+            ("audit_tool_calls", server.audit_tool_calls),
+            ("chart_default_output", charts.default_output),
+            ("log_level", server.log_level),
+            ("problem_min_severity", server.problem_min_severity),
+            ("telemetry_protocol", telemetry.protocol),
+            ("transport", server.transport))]
+        for server in config.zabbix_servers.values():
+            out += [("zabbix", server.name, "certificate_check", server.verify_ssl),
+                    ("zabbix", server.name, "write", not server.read_only)]
+        sent = {signal: telemetry.enabled and getattr(telemetry, signal) for signal in ("traces", "metrics", "logs")}
+        for token in tokens[:_SETTINGS_MAX]:
+            if only_sent and token.telemetry_metrics is False:
+                continue
+            out += [("token", token.name, setting, on) for setting, on in (
+                ("metrics", token.allow_metrics), ("raw_json", token.allow_raw_json),
+                ("report", token.allow_report), ("report_email", token.allow_report_email),
+                ("write", not token.read_only))]
+            out += [("token", token.name, f"telemetry_{signal}", on and getattr(token, f"telemetry_{signal}") is not False)
+                    for signal, on in sent.items()]
+        for cid, client in list(self.oauth_clients().items())[:_SETTINGS_MAX]:
+            own = getattr(client, "_telemetry", None) or {}
+            if only_sent and own.get("metrics", True) is False:
+                continue
+            out += [("oauth", str(cid), f"telemetry_{signal}", on and own.get(signal, True) is not False)
+                    for signal, on in sent.items()]
+        return out
+
+    def _delivery(self) -> list[tuple[str, str, bool]]:
+        export, telemetry = self._export, self._config.telemetry
+        if export is not None:
+            return export.delivery
+        # switched on and not running: the packages are missing, or a file cannot be read
+        return [(signal, "none", False) for signal in ("traces", "metrics", "logs")
+                if telemetry.enabled and getattr(telemetry, signal)]
+
     def _apply(self) -> None:
         """Put the observer in place, or take it out."""
         with self._lock:
@@ -6016,7 +6115,8 @@ class _Watch:
                     from zabbix_mcp.metrics import Metrics
                     self._observer.metrics = Metrics(
                         version=__version__, servers=lambda: self._clients.server_names,
-                        tokens=self._tokens.list_tokens, sessions=self._sessions)
+                        tokens=self._tokens.list_tokens, sessions=self._sessions,
+                        settings=self._settings, delivery=self._delivery)
             observer = self._observer
             self._mcp.observer = observer
             self._clients.observer = observer
@@ -6916,6 +7016,8 @@ def run_server(
     _register_resources(mcp, client_manager)
 
     watch = _Watch(config, mcp, client_manager, token_store, host=host, port=port)
+    if oauth_provider is not None:
+        watch.oauth_clients = lambda: dict(oauth_provider._clients)
     watch.configure()
     if watch.scraped and transport in ("http", "sse"):
         logger.info("Metrics: %s://%s:%d/metrics, for tokens with allow_metrics: %s", scheme, _url_host(host), port,

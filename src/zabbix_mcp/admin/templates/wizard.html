@@ -312,7 +312,7 @@
 <div id="wiz-step-1" class="wiz-step {% if not selected_server %}active{% else %}done{% endif %}">
   <div class="wiz-step-header">
     <span class="wiz-step-num">1</span>
-    <h2 class="wiz-step-title">Pick a Zabbix server</h2>
+    <h2 class="wiz-step-title">Pick a Zabbix Server</h2>
     <span class="tooltip-icon" tabindex="0" data-tooltip="Which Zabbix instance the MCP client will query through this server config. Picks here drive every following step (token allowlist, snippet URL).">&#x1F6C8;</span>
   </div>
 
@@ -344,7 +344,7 @@
 <div id="wiz-step-2" class="wiz-step {% if not selected_token and not skip_auth %}active{% else %}done{% endif %}">
   <div class="wiz-step-header">
     <span class="wiz-step-num">2</span>
-    <h2 class="wiz-step-title">Pick an MCP token</h2>
+    <h2 class="wiz-step-title">Pick an MCP Token</h2>
     <span class="tooltip-icon" tabindex="0" data-tooltip="Token the MCP client will send as Bearer auth. Only tokens whose `allowed_servers` covers the chosen server show up. Create a new one if none fit.">&#x1F6C8;</span>
   </div>
 
@@ -453,7 +453,7 @@
 <div id="wiz-step-3" class="wiz-step {% if not selected_client %}active{% else %}done{% endif %}">
   <div class="wiz-step-header">
     <span class="wiz-step-num">3</span>
-    <h2 class="wiz-step-title">Pick your AI client</h2>
+    <h2 class="wiz-step-title">Pick Your AI Client</h2>
     <span class="tooltip-icon" tabindex="0" data-tooltip="Each client wants its config in a different shape (Claude Desktop = JSON, Codex = TOML, Claude Code = CLI command). The wizard renders the snippet for the picked client.">&#x1F6C8;</span>
   </div>
 
@@ -485,7 +485,7 @@
 <div id="wiz-step-4" class="wiz-step active">
   <div class="wiz-step-header">
     <span class="wiz-step-num">4</span>
-    <h2 class="wiz-step-title">Copy the config</h2>
+    <h2 class="wiz-step-title">Copy the Config</h2>
     <span class="tooltip-icon" tabindex="0" data-tooltip="Paste this snippet into your client's config file (its path is shown with the steps) and restart the client. Put your own token where the snippet says YOUR_TOKEN_HERE: the portal stores only a hash of a token, so it cannot show an existing one again.">&#x1F6C8;</span>
   </div>
 
@@ -574,7 +574,7 @@
     <label for="wiz-custom-host" class="form-label" style="margin-top:8px;">Host name or IP address</label>
     <div class="wiz-host-row">
       <input type="text" id="wiz-custom-host" class="form-input" aria-label="Host name or IP address clients use" aria-describedby="wiz-host-msg" autocapitalize="none"
-             placeholder="e.g. mcp.example.com or 203.0.113.42"
+             placeholder="e.g. mcp.example.com or 203.0.113.42…"
              value="{{ url_ctx.host }}"
              autocomplete="off" spellcheck="false">
       <button type="button" class="btn btn-sm btn-primary" id="wiz-apply-host">Apply</button>

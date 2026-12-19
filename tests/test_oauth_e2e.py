@@ -346,7 +346,7 @@ verify_ssl = false
             {"request_id": request_id, "username": self.test_user, "password": self.test_pass},
         )
         self.assertEqual(status, 200, f"login step failed: {body[:200]!r}")
-        self.assertIn("Allow access?", body)
+        self.assertIn("Allow Access?", body)
         self.assertIn(self.test_user, body)  # subject is shown to operator
 
         # 7b. POST /oauth/login (consent allow + scope checkboxes) ->

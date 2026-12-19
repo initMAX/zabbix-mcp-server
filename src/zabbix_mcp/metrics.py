@@ -96,11 +96,17 @@ class Metrics:
 
     def __init__(self, *, version: str, servers: Callable[[], Iterable[str]] | None = None,
                  tokens: Callable[[], Iterable[Any]] | None = None,
-                 sessions: Callable[[], int | None] | None = None) -> None:
+                 sessions: Callable[[], int | None] | None = None,
+                 settings: Callable[[bool], Iterable[tuple[str, str, str, bool | int | float | str]]] | None = None,
+                 delivery: Callable[[], Iterable[tuple[str, str, bool]]] | None = None) -> None:
         self.version = version
         self._servers = servers or (lambda: ())
         self._tokens = tokens or (lambda: ())
         self._sessions = sessions or (lambda: None)
+        #: (kind, name, setting, on); called with only_sent
+        self._settings = settings or (lambda only_sent: ())
+        #: (signal, transport, whether it gets through)
+        self._delivery = delivery or (lambda: ())
         self._lock = threading.Lock()
         self.started_at = time.time()
         # The last part of every key of these is whether it may be sent over OTLP.
@@ -226,6 +232,33 @@ class Metrics:
                           "Requests to the Zabbix API made for callers, per Zabbix server.", points=[
                               point for name, counted in sorted(requests.items())
                               for point in results((("server", name),), counted)]))
+        # dict: two tokens of one name (possible in a file edited by hand) are one series
+        states: dict[tuple[str, str, str], int] = {}
+        numbers: dict[tuple[str, str, str], float] = {}
+        choices: dict[tuple[str, str, str], str] = {}
+        for kind, name, setting, value in self._settings(only_sent):
+            key = (kind, clean_id(name), setting)
+            if isinstance(value, bool):
+                states[key] = int(value)
+            elif isinstance(value, (int, float)):
+                numbers[key] = value
+            else:
+                choices[key] = clean_id(str(value))
+        labels = lambda key: (("kind", key[0]), ("name", key[1]), ("setting", key[2]))  # noqa: E731
+        out.append(Family("zabbix_mcp_setting_enabled", GAUGE,
+                          "What is switched on (1) or off (0) in the settings of this server.", points=[
+                              Point(labels(key), on) for key, on in sorted(states.items())]))
+        out.append(Family("zabbix_mcp_setting_value", GAUGE,
+                          "Limits and lifetimes in the settings of this server, as numbers.", points=[
+                              Point(labels(key), number) for key, number in sorted(numbers.items())]))
+        out.append(Family("zabbix_mcp_setting_info", GAUGE,
+                          "Choices in the settings of this server; the choice is the label value, the series is 1.",
+                          points=[Point(labels(key) + (("value", choice),), 1)
+                                  for key, choice in sorted(choices.items())]))
+        out.append(Family("zabbix_mcp_telemetry_delivery_up", GAUGE,
+                          "Whether the last export of a signal reached the collector; only signals that are sent.",
+                          points=[Point((("signal", signal), ("transport", transport)), int(up))
+                                  for signal, transport, up in self._delivery()]))
         return out
 
     def _expiries(self, only_sent: bool) -> list[Point]:

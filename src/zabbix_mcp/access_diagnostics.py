@@ -33,6 +33,7 @@ to disk.
 
 from __future__ import annotations
 
+import ast
 import logging
 import threading
 import time
@@ -155,6 +156,18 @@ class AccessDiagnostics:
 diagnostics = AccessDiagnostics()
 
 
+def _unquoted(value: str) -> str:
+    """The header value as it was sent: MCP SDK 2.4 logs it as ``repr()``."""
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+        try:
+            parsed = ast.literal_eval(value)
+        except (ValueError, SyntaxError):
+            return value
+        if isinstance(parsed, str):
+            return parsed
+    return value
+
+
 class _SdkRefusalFilter(logging.Filter):
     """Turn the SDK's "Invalid Host header: x" warnings into records.
 
@@ -181,7 +194,7 @@ class _SdkRefusalFilter(logging.Filter):
             else:
                 for prefix, kind in self._PREFIXES:
                     if message.startswith(prefix):
-                        self._target.record(kind, message[len(prefix):])
+                        self._target.record(kind, _unquoted(message[len(prefix):]))
                         break
         except Exception:
             pass  # a logging filter must never raise: the diagnostics are best effort

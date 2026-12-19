@@ -64,10 +64,10 @@
 </div>
 
 {% if tasks_panel %}
-<!-- Active Tasks (MCP 2025-11-25 experimental Tasks API) -->
+<!-- Active Tasks (MCP extension io.modelcontextprotocol/tasks) -->
 <div class="card" style="margin-top:1.5em;">
     <div class="card-header">
-        <h2 class="card-title"><span aria-hidden="true">&#x23F1;</span> Active Tasks <span class="tooltip-icon" tabindex="0" data-tooltip="Async task store added in MCP 2025-11-25 (experimental Tasks API). Long-running tools like report_generate (PDF) can return immediately with a CreateTaskResult; clients then poll tasks/get and pull the final payload via tasks/result. Avoids hitting reverse-proxy / Cloudflare 30s timeouts on big reports. Storage is in-memory only - tasks do not survive a server restart.">&#x1F6C8;</span></h2>
+        <h2 class="card-title"><span aria-hidden="true">&#x23F1;</span> Active Tasks <span class="tooltip-icon" tabindex="0" data-tooltip="A client that supports the MCP tasks extension can run a long tool such as report_generate in the background: it gets an answer at once, asks for the progress and fetches the result when it is ready. That way a big report does not run into the timeout of a reverse proxy. Tasks are kept in memory only and do not survive a restart of the server.">&#x1F6C8;</span></h2>
         <span class="text-sm text-muted">In-memory store for long-running tools (report_generate)</span>
     </div>
     <div class="card-body">
@@ -115,7 +115,7 @@
 {% set _hp = health_panel %}
 <div class="card" style="margin-top:1.5em;{% if _hp.overall in ('degraded', 'unhealthy') %} border-color:var(--color-{{ 'danger' if _hp.overall == 'unhealthy' else 'warning' }});{% endif %}">
     <div class="card-header">
-        <h2 class="card-title">Zabbix server health <span class="tooltip-icon" tabindex="0" data-tooltip="The server checks every configured Zabbix server in the background: does the API answer, are the configured credentials accepted, how long does the answer take, and when does the API token expire. Healthy: all of them work. Degraded: some do not. Unhealthy: none does. An outage is only reported here, in the log and on /health/ready - the MCP server keeps running and is not restarted for it.">&#x1F6C8;</span></h2>
+        <h2 class="card-title">Zabbix Server Health <span class="tooltip-icon" tabindex="0" data-tooltip="The server checks every configured Zabbix server in the background: does the API answer, are the configured credentials accepted, how long does the answer take, and when does the API token expire. Healthy: all of them work. Degraded: some do not. Unhealthy: none does. An outage is only reported here, in the log and on /health/ready - the MCP server keeps running and is not restarted for it.">&#x1F6C8;</span></h2>
         <span class="badge {% if _hp.overall == 'healthy' %}badge-success{% elif _hp.overall == 'degraded' %}badge-warning{% elif _hp.overall == 'unhealthy' %}badge-danger{% else %}badge-muted{% endif %}" id="health-overall">{{ _hp.overall }}</span>
     </div>
     <div class="card-body">
@@ -182,7 +182,7 @@
         {% elif _cs.file_changed %}
         <div style="padding:10px 14px; margin-bottom:12px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); display:flex; align-items:center; justify-content:space-between; gap:12px;">
             <span>config.toml was changed outside the portal and is not applied yet.</span>
-            {% if current_user_role == 'admin' %}<button type="button" class="btn btn-warning btn-sm" onclick="applyConfig(this)" style="white-space:nowrap;">Apply now</button>{% endif %}
+            {% if current_user_role == 'admin' %}<button type="button" class="btn btn-warning btn-sm" onclick="applyConfig(this)" style="white-space:nowrap;">Apply Now</button>{% endif %}
         </div>
         {% endif %}
         {% if _cs.pending %}
@@ -196,7 +196,7 @@
                 </tbody>
             </table>
         </div>
-        {% if current_user_role == 'admin' %}<button type="button" class="btn btn-warning btn-sm" onclick="triggerRestart()">Restart now</button>{% endif %}
+        {% if current_user_role == 'admin' %}<button type="button" class="btn btn-warning btn-sm" onclick="triggerRestart()">Restart Now</button>{% endif %}
         {% elif not _cs.file_error and not _cs.file_changed %}
         <div class="text-sm text-muted">The server runs with config.toml as it is on disk. Nothing waits for a restart.</div>
         {% endif %}
@@ -215,7 +215,7 @@
 {% set _st = access_panel.state %}
 <div class="card" style="margin-top:1.5em;{% if access_panel.total %} border-color:var(--color-warning);{% endif %}">
     <div class="card-header">
-        <h2 class="card-title">Client access <span class="tooltip-icon" tabindex="0" data-tooltip="Requests the server refused before they reached a tool, since it started: the address the client used is not an accepted one (Host header, HTTP 421), the web origin is not allowed (Origin header, HTTP 403), or the client is outside the IP allowlist (HTTP 403). A client only sees the error code, so this is where you find out why somebody cannot connect.">&#x1F6C8;</span></h2>
+        <h2 class="card-title">Client Access <span class="tooltip-icon" tabindex="0" data-tooltip="Requests the server refused before they reached a tool, since it started: the address the client used is not an accepted one (Host header, HTTP 421), the web origin is not allowed (Origin header, HTTP 403), or the client is outside the IP allowlist (HTTP 403). A client only sees the error code, so this is where you find out why somebody cannot connect.">&#x1F6C8;</span></h2>
         {% if access_panel.total %}
         <span class="badge badge-warning">{{ access_panel.total }} refused since {{ access_panel.since }}</span>
         {% else %}

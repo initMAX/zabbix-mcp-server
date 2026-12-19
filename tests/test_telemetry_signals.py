@@ -63,7 +63,7 @@ class TestEverySignalAndTransport(unittest.TestCase):
         cls.tmp.cleanup()
 
     def _server(self, receiver: Receiver, protocol: str, **options) -> _Server:
-        options["protocol"] = '"grpc"' if protocol == "grpc" else '"http/protobuf"'
+        options["protocol"] = receiver.option
         with _environment():
             return _Server(_zabbix_section("alive", self.zabbix.url) + _token_section("all", TOKEN_ALL)
                            + _section(receiver.url, **options))
@@ -110,6 +110,10 @@ class TestEverySignalAndTransport(unittest.TestCase):
                 "zabbix_mcp_rate_limited_total": counter,
                 "zabbix_mcp_sessions": gauge,
                 "zabbix_mcp_zabbix_api_requests_total": counter,
+                "zabbix_mcp_setting_enabled": gauge,
+                "zabbix_mcp_setting_value": gauge,
+                "zabbix_mcp_setting_info": gauge,
+                "zabbix_mcp_telemetry_delivery_up": gauge,
             })
         finally:
             server.stop()
@@ -134,8 +138,7 @@ class TestEverySignalAndTransport(unittest.TestCase):
                     with _environ(OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE=str(self.dir / "client.pem"),
                                   OTEL_EXPORTER_OTLP_CLIENT_KEY=str(self.dir / "client.key")):
                         server = _Server(_zabbix_section("alive", self.zabbix.url) + _token_section("all", TOKEN_ALL)
-                                         + _section(receiver.url, certificate_file=f'"{self.ca}"', protocol=(
-                                             '"grpc"' if protocol == "grpc" else '"http/protobuf"')))
+                                         + _section(receiver.url, certificate_file=f'"{self.ca}"', protocol=receiver.option))
                     try:
                         _call(server, TOKEN_ALL, "host_get", {"limit": 1})
                         receiver.wait(_tool_span("host_get"))
@@ -325,9 +328,17 @@ class TestCleaningARecord(unittest.TestCase):
         self.assertEqual(self._clean("sent %s", "x=caller-zabbix-token-1")[0], "sent x=[argument]")
 
     def test_an_exception(self):
-        _body, attributes = self._clean("failed", error=RuntimeError("password=hunter2 for s3cr3t-value"))
-        self.assertEqual(attributes["exception.type"], "RuntimeError")
+        from zabbix_mcp.config import ConfigError
+        _body, attributes = self._clean("failed", error=ConfigError("password=hunter2 for s3cr3t-value"))
+        self.assertEqual(attributes["exception.type"], "ConfigError")
         self.assertEqual(attributes["exception.message"], "password=******** for ********")
+        self.assertRegex(attributes["exception.stacktrace"], r"^tests/test_telemetry_signals\.py:\d+ in _clean$")
+
+    def test_an_exception_that_is_not_this_servers_own(self):
+        # its text quotes the value it stumbled over: only the type and the stack go out
+        _body, attributes = self._clean("failed", error=RuntimeError("could not read 'item value 42'"))
+        self.assertEqual(attributes["exception.type"], "RuntimeError")
+        self.assertNotIn("exception.message", attributes)
         self.assertRegex(attributes["exception.stacktrace"], r"^tests/test_telemetry_signals\.py:\d+ in _clean$")
 
     def test_every_place_that_logs_has_a_constant_wording(self):

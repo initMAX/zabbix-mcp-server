@@ -106,6 +106,12 @@ _BUILTIN_DESCRIPTIONS = {
 }
 
 
+def ai_default_models() -> dict[str, str]:
+    """Provider -> the model used when none is entered; "" for Azure (the deployment decides)."""
+    from zabbix_mcp.admin.ai_template import PROVIDER_DEFAULTS
+    return {name: model for name, (_base, model) in PROVIDER_DEFAULTS.items()}
+
+
 def _ai_template_ctx(config) -> dict:
     """Return the {ai_enabled, ai_provider, ai_model} template context.
 
@@ -125,6 +131,7 @@ def _ai_template_ctx(config) -> dict:
     server_configured = bool(is_ai_enabled(config))
     return {
         "ai_enabled": True,
+        "ai_default_models": ai_default_models(),
         "ai_server_configured": server_configured,
         "ai_provider": (getattr(ai, "provider", "") or "") if server_configured else "",
         "ai_model": (getattr(ai, "model", "") or "") if server_configured else "",

@@ -63,7 +63,7 @@
             <div>
                 <div class="number-input-group">
                     <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
-                    <input id="set-server-port" type="number" name="port" value="{{ settings.port | default(8080) }}" min="1" max="65535">
+                    <input autocomplete="off" id="set-server-port" type="number" name="port" value="{{ settings.port | default(8080) }}" min="1" max="65535">
                     <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                 </div>
                 <div class="form-hint">TCP port for the MCP protocol endpoint (<code>/mcp</code>).</div>
@@ -73,7 +73,7 @@
             <div class="settings-label"><label for="set-server-transport">Transport</label> <span class="tooltip-icon" tabindex="0" data-tooltip="HTTP = streamable HTTP, recommended for browsers and remote MCP clients. SSE = legacy server-sent events. STDIO = subprocess mode (Claude Desktop without admin portal).">&#x1F6C8;</span>{{ restart_mark('server', ['transport']) }}</div>
             <div>
                 <select id="set-server-transport" name="transport" class="form-select" style="width:auto;">
-                    <option value="http" {% if settings.transport == 'http' %}selected{% endif %}>HTTP (Streamable HTTP — recommended)</option>
+                    <option value="http" {% if settings.transport == 'http' %}selected{% endif %}>HTTP (Streamable HTTP, Recommended)</option>
                     <option value="sse" {% if settings.transport == 'sse' %}selected{% endif %}>SSE (Server-Sent Events)</option>
                     <option value="stdio" {% if settings.transport == 'stdio' or not settings.transport %}selected{% endif %}>STDIO (subprocess mode)</option>
                 </select>
@@ -119,7 +119,7 @@
             <div>
                 <div class="number-input-group">
                     <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
-                    <input id="set-server-response-max-chars" type="number" name="response_max_chars" min="5000" step="1000"
+                    <input autocomplete="off" id="set-server-response-max-chars" type="number" name="response_max_chars" min="5000" step="1000"
                            value="{{ settings.response_max_chars | default(50000) }}">
                     <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                 </div>
@@ -131,7 +131,7 @@
             <div>
                 <div class="number-input-group">
                     <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
-                    <input id="set-server-health-check-interval" type="number" name="health_check_interval" min="0" max="86400" step="10"
+                    <input autocomplete="off" id="set-server-health-check-interval" type="number" name="health_check_interval" min="0" max="86400" step="10"
                            value="{{ settings.health_check_interval | default(60) }}">
                     <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                 </div>
@@ -143,7 +143,7 @@
             <div>
                 <div class="number-input-group">
                     <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
-                    <input id="set-server-health-check-timeout" type="number" name="health_check_timeout" min="1" max="120" step="1"
+                    <input autocomplete="off" id="set-server-health-check-timeout" type="number" name="health_check_timeout" min="1" max="120" step="1"
                            value="{{ settings.health_check_timeout | default(10) }}">
                     <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                 </div>
@@ -167,7 +167,7 @@
             <div>
                 <div class="number-input-group">
                     <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
-                    <input id="set-server-usage-retention-days" type="number" name="usage_retention_days" min="1" max="3650" step="1"
+                    <input autocomplete="off" id="set-server-usage-retention-days" type="number" name="usage_retention_days" min="1" max="3650" step="1"
                            value="{{ settings.usage_retention_days | default(30) }}">
                     <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                 </div>
@@ -255,10 +255,8 @@
                 <div style="display:flex; gap:8px; align-items:center;">
                     <input id="set-tls-access-tls-cert-file" autocomplete="off" spellcheck="false" type="text" name="tls_cert_file" class="form-input" value="{{ settings.tls_cert_file | default('') }}" placeholder="/etc/ssl/certs/mcp.crt…">
                     {% if current_user_role == 'admin' %}
-                    <label class="btn btn-ghost btn-sm" style="cursor:pointer;" tabindex="0" role="button" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.querySelector('input[type=file]').click();}">
-                        <span aria-hidden="true">&#x1F4C1;</span> Upload
-                        <input type="file" name="file" accept=".pem,.crt,.cert" style="display:none;" form="upload-tls-cert-form" onchange="document.getElementById('upload-tls-cert-form').submit()">
-                    </label>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="this.nextElementSibling.click()"><span aria-hidden="true">&#x1F4C1;</span> Upload</button>
+                    <input type="file" name="file" aria-label="File to upload" accept=".pem,.crt,.cert" style="display:none;" form="upload-tls-cert-form" onchange="document.getElementById('upload-tls-cert-form').submit()">
                     {% endif %}
                 </div>
                 <div class="form-hint">Path to PEM certificate file. Applies to both MCP (:{{ _stored.port | default(8080) }}) and admin portal (:{{ _stored.admin_port | default(9090) }}). Max 100 KB.</div>
@@ -272,10 +270,8 @@
                 <div style="display:flex; gap:8px; align-items:center;">
                     <input id="set-tls-access-tls-key-file" autocomplete="off" spellcheck="false" type="text" name="tls_key_file" class="form-input" value="{{ settings.tls_key_file | default('') }}" placeholder="/etc/ssl/private/mcp.key…">
                     {% if current_user_role == 'admin' %}
-                    <label class="btn btn-ghost btn-sm" style="cursor:pointer;" tabindex="0" role="button" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.querySelector('input[type=file]').click();}">
-                        <span aria-hidden="true">&#x1F4C1;</span> Upload
-                        <input type="file" name="file" accept=".pem,.key" style="display:none;" form="upload-tls-key-form" onchange="document.getElementById('upload-tls-key-form').submit()">
-                    </label>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="this.nextElementSibling.click()"><span aria-hidden="true">&#x1F4C1;</span> Upload</button>
+                    <input type="file" name="file" aria-label="File to upload" accept=".pem,.key" style="display:none;" form="upload-tls-key-form" onchange="document.getElementById('upload-tls-key-form').submit()">
                     {% endif %}
                 </div>
                 <div class="form-hint">Path to PEM private key file. Both fields must be set to enable TLS. Max 100 KB. Stored with 0600 permissions.</div>
@@ -296,7 +292,7 @@
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label"><label for="set-tls-access-allowed-origins">Origin Allowlist</label> <span class="tooltip-icon" tabindex="0" data-tooltip="MCP 2025-11-25 DNS-rebinding protection. Allowed Origin header values - bad Origin returns HTTP 403. The host derived from Public URL above is added automatically; this list adds extras (e.g. an internal admin dashboard at a different URL). Wildcard ports work as 'https://example.com:*'. Whole protection layer is OFF when Public URL and this list are both empty (BC). The IP Allowlist does not affect it.">&#x1F6C8;</span>{{ restart_mark('tls_access', ['allowed_origins']) }}</div>
+            <div class="settings-label"><label for="set-tls-access-allowed-origins">Origin Allowlist</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Protection against DNS rebinding. Allowed Origin header values - bad Origin returns HTTP 403. The host derived from Public URL above is added automatically; this list adds extras (e.g. an internal admin dashboard at a different URL). Wildcard ports work as 'https://example.com:*'. Whole protection layer is OFF when Public URL and this list are both empty (BC). The IP Allowlist does not affect it.">&#x1F6C8;</span>{{ restart_mark('tls_access', ['allowed_origins']) }}</div>
             <div>
                 <textarea id="set-tls-access-allowed-origins" autocomplete="off" spellcheck="false" name="allowed_origins" class="form-input" rows="2" placeholder="https://app.example.com, https://office.example.com:*…">{{ settings.allowed_origins | join(', ') if settings.allowed_origins else '' }}</textarea>
                 <div class="form-hint">Extra origins for DNS-rebinding protection. Public URL above is auto-added. Empty here + Public URL set = protection on with auto-derived list.</div>
@@ -324,7 +320,7 @@
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label"><span id="set-tls-access-require-auth-label">Require Authentication</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Refuse to start when the server listens on an address other than 127.0.0.1 and no client authentication is set up (no token, no auth_token, no OAuth). OFF only warns at start, as before. Restart required.">&#x1F6C8;</span>{{ restart_mark('tls_access', ['require_auth']) }}</div>
+            <div class="settings-label"><span id="set-tls-access-require-auth-label">Require Authentication</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Refuse to start when the server listens on an address other than 127.0.0.1 and no client authentication is set up (no token, no auth_token, no OAuth). OFF only warns at start. Restart required.">&#x1F6C8;</span>{{ restart_mark('tls_access', ['require_auth']) }}</div>
             <div>
                 <label class="toggle-label">
                     <span class="toggle">
@@ -367,7 +363,7 @@
                 <div style="display:flex; align-items:center; gap:8px;">
                     <div class="number-input-group">
                         <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
-                        <input id="set-tls-access-rate-limit" type="number" name="rate_limit" value="{{ settings.rate_limit | default(300) }}" min="0">
+                        <input autocomplete="off" id="set-tls-access-rate-limit" type="number" name="rate_limit" value="{{ settings.rate_limit | default(300) }}" min="0">
                         <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                     </div>
                     <span class="text-muted">requests/min per token</span>
@@ -399,7 +395,7 @@
         <input type="hidden" name="disabled_tools" id="disabled-tools-input" value="{{ settings.disabled_tools | join(',') if settings.disabled_tools else '' }}">
 
         <div class="settings-row">
-            <div class="settings-label"><label for="set-tools-tools">Tool Allowlist</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Comma-separated tool group names. Empty registers all ~256 tools (default). Pick a subset (e.g. 'monitoring, alerts') to slim the AI's tool list and the Zabbix attack surface.">&#x1F6C8;</span>{{ restart_mark('tools', ['tools']) }}</div>
+            <div class="settings-label"><label for="set-tools-tools">Tool Allowlist</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Comma-separated tool group names. Empty registers all tools, more than 250 (default). Pick a subset (e.g. 'monitoring, alerts') to slim the AI's tool list and the Zabbix attack surface.">&#x1F6C8;</span>{{ restart_mark('tools', ['tools']) }}</div>
             <div>
                 <input id="set-tools-tools" autocomplete="off" spellcheck="false" type="text" name="tools" class="form-input" value="{{ settings.tools | join(', ') if settings.tools else '' }}" placeholder="Leave empty = all tools registered…">
                 <div class="form-hint">Comma-separated list of tool groups or prefixes to register. Empty = all ~256 tools. Groups: <code>monitoring, data_collection, alerts, users, administration, extensions</code>. The <code>extensions</code> group covers graph_render, report_generate, anomaly_detect, capacity_forecast, action_prepare / action_confirm, health_check, zabbix_raw_api_call.</div>
@@ -455,7 +451,7 @@
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label"><span id="set-tools-reject-unknown-arguments-label">Reject Unknown Arguments</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Refuse a tool call that carries an argument the tool does not have, and say where the value belongs (the closest parameter, extra_params, filter or params). OFF drops such an argument and runs the rest of the call, as before 1.42: a misspelt filter then returns every row. Turn it off only for a client that adds keys of its own to every call. Restart required.">&#x1F6C8;</span>{{ restart_mark('tools', ['reject_unknown_arguments']) }}</div>
+            <div class="settings-label"><span id="set-tools-reject-unknown-arguments-label">Reject Unknown Arguments</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Refuse a tool call that carries an argument the tool does not have, and say where the value belongs (the closest parameter, extra_params, filter or params). OFF drops such an argument and runs the rest of the call: a misspelt filter then returns every row. Turn it off only for a client that adds keys of its own to every call. Restart required.">&#x1F6C8;</span>{{ restart_mark('tools', ['reject_unknown_arguments']) }}</div>
             <div>
                 <label class="toggle-label">
                     <span class="toggle">
@@ -472,7 +468,7 @@
                 <div style="display:flex; align-items:center; gap:8px;">
                     <div class="number-input-group">
                         <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
-                        <input id="set-tools-tools-list-cache-ttl" type="number" name="tools_list_cache_ttl" value="{{ settings.tools_list_cache_ttl | default(300) }}" min="0" max="86400" step="30">
+                        <input autocomplete="off" id="set-tools-tools-list-cache-ttl" type="number" name="tools_list_cache_ttl" value="{{ settings.tools_list_cache_ttl | default(300) }}" min="0" max="86400" step="30">
                         <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                     </div>
                     <span class="text-muted">seconds</span>
@@ -551,10 +547,8 @@
                 <div style="display:flex; gap:8px; align-items:center;">
                     <input id="set-reporting-report-logo" autocomplete="off" spellcheck="false" type="text" name="report_logo" class="form-input" value="{{ settings.report_logo | default('') }}" placeholder="/etc/zabbix-mcp/logo.png…" readonly>
                     {% if current_user_role != 'viewer' %}
-                    <label class="btn btn-ghost btn-sm" style="cursor:pointer;" tabindex="0" role="button" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.querySelector('input[type=file]').click();}">
-                        <span aria-hidden="true">&#x1F4C1;</span> Upload
-                        <input type="file" name="file" accept=".png,.jpg,.jpeg,.svg" style="display:none;" form="upload-logo-form" onchange="document.getElementById('upload-logo-form').submit()">
-                    </label>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="this.nextElementSibling.click()"><span aria-hidden="true">&#x1F4C1;</span> Upload</button>
+                    <input type="file" name="file" aria-label="File to upload" accept=".png,.jpg,.jpeg,.svg" style="display:none;" form="upload-logo-form" onchange="document.getElementById('upload-logo-form').submit()">
                     {% endif %}
                 </div>
                 <div class="form-hint">Path to PNG/JPG/SVG logo for report headers (max 5 MB). Upload or set path manually in config.toml.</div>
@@ -612,7 +606,7 @@
         <div class="settings-row">
             <div class="settings-label"><label for="set-report-delivery-link-ttl">Link lifetime (s)</label> <span class="tooltip-icon" tabindex="0" data-tooltip="How long a zabbix://reports/&lt;id&gt; link stays fetchable. Long enough for the user to click through in the conversation, short enough that a forgotten report does not sit in memory all day. 60 - 86400 seconds; default 3600 (1 hour).">&#x1F6C8;</span>{{ restart_mark('report_delivery', ['link_ttl']) }}</div>
             <div>
-                <input id="set-report-delivery-link-ttl" type="number" name="link_ttl" class="form-input" value="{{ settings.report_link_ttl | default(3600) }}" min="60" max="86400">
+                <input autocomplete="off" id="set-report-delivery-link-ttl" type="number" name="link_ttl" class="form-input" value="{{ settings.report_link_ttl | default(3600) }}" min="60" max="86400">
                 <div class="form-hint">
                     How long a generated report stays fetchable through its resource link,
                     after which it is deleted. 3600 = 1 hour, 900 = 15 minutes. Max 86400 (24 h).
@@ -622,7 +616,7 @@
         <div class="settings-row">
             <div class="settings-label"><label for="set-report-delivery-link-max-reports">Stored reports limit</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Ceiling on reports held for resource links at any one time. When full, the oldest is dropped first - the report just generated matters more than one nobody fetched. Each report is typically a few hundred kB.">&#x1F6C8;</span>{{ restart_mark('report_delivery', ['link_max_reports']) }}</div>
             <div>
-                <input id="set-report-delivery-link-max-reports" type="number" name="link_max_reports" class="form-input" value="{{ settings.report_link_max | default(20) }}" min="1" max="500">
+                <input autocomplete="off" id="set-report-delivery-link-max-reports" type="number" name="link_max_reports" class="form-input" value="{{ settings.report_link_max | default(20) }}" min="1" max="500">
                 <div class="form-hint">
                     How many reports may be held for links at once. When full the oldest is
                     dropped first. Each is typically a few hundred kB.
@@ -692,7 +686,7 @@
         <div class="settings-row">
             <div class="settings-label"><label for="set-report-email-smtp-port">SMTP port</label> <span class="tooltip-icon" tabindex="0" data-tooltip="587 for STARTTLS (the usual choice), 465 for implicit TLS, 25 for an unauthenticated internal relay.">&#x1F6C8;</span>{{ restart_mark('report_email', ['smtp_port']) }}</div>
             <div>
-                <input id="set-report-email-smtp-port" type="number" name="smtp_port" class="form-input" value="{{ settings.mail_smtp_port | default(587) }}" min="1" max="65535">
+                <input autocomplete="off" id="set-report-email-smtp-port" type="number" name="smtp_port" class="form-input" value="{{ settings.mail_smtp_port | default(587) }}" min="1" max="65535">
             </div>
         </div>
         <div class="settings-row">
@@ -733,7 +727,7 @@
         <div class="settings-row">
             <div class="settings-label"><label for="set-report-email-smtp-password">SMTP password</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Stored in config.toml. Leave blank to keep the currently stored password - it is never sent back to this page.">&#x1F6C8;</span>{{ restart_mark('report_email', ['smtp_password']) }}</div>
             <div>
-                <input id="set-report-email-smtp-password" type="password" name="smtp_password" class="form-input" value="" placeholder="{% if settings.mail_password_configured %}(unchanged){% else %}(none){% endif %}" autocomplete="new-password">
+                <input id="set-report-email-smtp-password" type="password" name="smtp_password" class="form-input" value="" placeholder="{% if settings.mail_password_configured %}Leave empty to keep current…{% else %}Not configured…{% endif %}" autocomplete="new-password">
                 <div class="form-hint">
                     Leave blank to keep the stored password.
                     {% if settings.mail_password_configured %}<span class="badge badge-success">Password configured</span>{% endif %}
@@ -766,7 +760,7 @@
         <div class="settings-row">
             <div class="settings-label"><label for="set-report-email-timeout">SMTP timeout (s)</label> <span class="tooltip-icon" tabindex="0" data-tooltip="How long to wait for the mail relay before giving up. Default 30 seconds.">&#x1F6C8;</span>{{ restart_mark('report_email', ['timeout']) }}</div>
             <div>
-                <input id="set-report-email-timeout" type="number" name="timeout" class="form-input" value="{{ settings.mail_timeout | default(30) }}" min="5" max="600">
+                <input autocomplete="off" id="set-report-email-timeout" type="number" name="timeout" class="form-input" value="{{ settings.mail_timeout | default(30) }}" min="5" max="600">
             </div>
         </div>
         {% if current_user_role == 'admin' %}
@@ -833,12 +827,12 @@
         <div class="settings-row">
             <div class="settings-label"><label for="set-charts-max-charts">Stored charts limit</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Ceiling on charts held at any one time. When full, the oldest chart that expires is dropped for a new one. If every stored chart is kept, graph_render refuses a new link until an administrator deletes some. A chart is typically 20 to 100 kB.">&#x1F6C8;</span>{{ restart_mark('charts', ['max_charts']) }}</div>
             <div>
-                <input id="set-charts-max-charts" type="number" name="max_charts" class="form-input" value="{{ settings.chart_max | default(200) }}" min="1" max="5000" style="max-width:160px;">
+                <input autocomplete="off" id="set-charts-max-charts" type="number" name="max_charts" class="form-input" value="{{ settings.chart_max | default(200) }}" min="1" max="5000" style="max-width:160px;">
                 <div class="form-hint">1 to 5000 (default 200). A chart is typically 20 to 100 kB.</div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label"><label for="set-charts-default-output">Default output</label> <span class="tooltip-icon" tabindex="0" data-tooltip="What graph_render answers with when the AI client does not say. Image: base64 in the answer, as always. Link: only while chart links are on and a public address is known; otherwise the picture is returned.">&#x1F6C8;</span>{{ restart_mark('charts', ['default_output']) }}</div>
+            <div class="settings-label"><label for="set-charts-default-output">Default output</label> <span class="tooltip-icon" tabindex="0" data-tooltip="What graph_render answers with when the AI client does not say. Image: base64 in the answer. Link: only while chart links are on and a public address is known; otherwise the picture is returned.">&#x1F6C8;</span>{{ restart_mark('charts', ['default_output']) }}</div>
             <div>
                 {% set chart_out = (settings.chart_default_output | default('image')) | string | lower %}
                 <select id="set-charts-default-output" name="default_output" class="form-select" style="max-width:320px;">
@@ -888,21 +882,21 @@
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label"><label for="set-telemetry-protocol">Protocol</label> <span class="tooltip-icon" tabindex="0" data-tooltip="OTLP over HTTP (usual port 4318) or over gRPC (usual port 4317). Whether the connection is encrypted is decided by the address, for both.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['protocol']) }}</div>
+            <div class="settings-label"><label for="set-telemetry-protocol">Protocol</label> <span class="tooltip-icon" tabindex="0" data-tooltip="How the data is sent to the collector. The usual port is 4318 for HTTP and HTTPS, and 4317 for gRPC with and without TLS.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['protocol']) }}</div>
             <div>
-                {% set otel_protocol = (settings.otel_protocol | default('')) | string | lower %}
-                <select id="set-telemetry-protocol" name="protocol" class="form-select" style="max-width:320px;">
-                    <option value="" {% if otel_protocol not in ('http/protobuf', 'grpc') %}selected{% endif %}>Not set (HTTP, or the environment variable)</option>
-                    <option value="http/protobuf" {% if otel_protocol == 'http/protobuf' %}selected{% endif %}>HTTP (http/protobuf)</option>
-                    <option value="grpc" {% if otel_protocol == 'grpc' %}selected{% endif %}>gRPC</option>
+                <select id="set-telemetry-protocol" name="protocol" class="form-select" aria-describedby="set-telemetry-protocol-hint" style="max-width:320px;">
+                    {% for value, label in (('http', 'HTTP'), ('https', 'HTTPS'), ('grpc', 'gRPC'), ('grpc+tls', 'gRPC + TLS')) %}
+                    <option value="{{ value }}" {% if settings.otel_protocol == value %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
                 </select>
+                <div class="form-hint" id="set-telemetry-protocol-hint">HTTP and gRPC are plain text, HTTPS and gRPC + TLS are encrypted. A Zabbix proxy takes gRPC only.</div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label"><label for="set-telemetry-otlp-endpoint">Collector address</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Base address of the collector, with http:// or https:// also for gRPC. /v1/traces, /v1/metrics and /v1/logs are added for HTTP.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['otlp_endpoint']) }}</div>
+            <div class="settings-label"><label for="set-telemetry-otlp-endpoint">Collector address</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Host and port of the collector. The protocol is chosen above. /v1/traces, /v1/metrics and /v1/logs are added for HTTP and HTTPS.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['otlp_endpoint']) }}</div>
             <div>
-                <input id="set-telemetry-otlp-endpoint" autocomplete="off" spellcheck="false" type="text" name="otlp_endpoint" class="form-input" value="{{ settings.otel_otlp_endpoint | default('') }}" placeholder="https://otel-collector.example.com:4318…">
-                <div class="form-hint"><code>http://</code> is plain text, <code>https://</code> is TLS, for both protocols.</div>
+                <input id="set-telemetry-otlp-endpoint" autocomplete="off" spellcheck="false" type="text" name="otlp_endpoint" class="form-input" value="{{ settings.otel_otlp_endpoint | default('') }}" placeholder="otel-collector.example.com:4318…">
+                <div class="form-hint">Host and port, without <code>http://</code>.</div>
             </div>
         </div>
         <div class="settings-row">
@@ -984,14 +978,14 @@
         <div class="settings-row">
             <div class="settings-label"><label for="set-telemetry-sample-ratio">Trace sample ratio</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Share of the traces that is sent. 1 = all, 0.1 = every tenth. Metrics always count every call.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['sample_ratio']) }}</div>
             <div>
-                <input id="set-telemetry-sample-ratio" autocomplete="off" spellcheck="false" type="text" name="sample_ratio" class="form-input" value="{{ settings.otel_sample_ratio | default('') }}" placeholder="1" inputmode="decimal" style="max-width:160px;">
+                <input id="set-telemetry-sample-ratio" autocomplete="off" spellcheck="false" type="text" name="sample_ratio" class="form-input" value="{{ settings.otel_sample_ratio | default('') }}" placeholder="1…" inputmode="decimal" style="max-width:160px;">
                 <div class="form-hint">0 to 1 (default 1). A trace the client began follows the client's decision.</div>
             </div>
         </div>
         <div class="settings-row">
             <div class="settings-label"><label for="set-telemetry-service-name">Service name</label> <span class="tooltip-icon" tabindex="0" data-tooltip="service.name of the traces and metrics: how this server is called in the collector.">&#x1F6C8;</span>{{ restart_mark('telemetry', ['service_name']) }}</div>
             <div>
-                <input id="set-telemetry-service-name" autocomplete="off" spellcheck="false" type="text" name="service_name" class="form-input" value="{{ settings.otel_service_name | default('') }}" placeholder="zabbix-mcp-server">
+                <input id="set-telemetry-service-name" autocomplete="off" spellcheck="false" type="text" name="service_name" class="form-input" value="{{ settings.otel_service_name | default('') }}" placeholder="zabbix-mcp-server…">
                 <div class="form-hint">Empty = <code>zabbix-mcp-server</code>.</div>
             </div>
         </div>
@@ -1005,26 +999,36 @@
 </div>
 
 <script>
-// The TLS files are used over https:// only. With an http:// address they are
+// The TLS files belong to the two encrypted protocols. For the others they are
 // greyed out; a field that is off is not submitted, and the stored path stays.
-// Empty: the address may come from an environment variable.
 (function() {
+    var protocol = document.getElementById('set-telemetry-protocol');
     var address = document.getElementById('set-telemetry-otlp-endpoint');
-    if (!address) return;
+    if (!protocol || !address) return;
     var fields = Array.prototype.map.call(document.querySelectorAll('[data-tls-only]'), function(field) {
         var hint = document.getElementById(field.getAttribute('aria-describedby'));
         return { field: field, hint: hint, text: hint.textContent };
     });
     function follow() {
-        var plain = /^\s*http:\/\//i.test(address.value);
+        var grpc = protocol.value.indexOf('grpc') === 0;
+        var plain = protocol.value === 'http' || protocol.value === 'grpc';
+        address.placeholder = 'otel-collector.example.com:' + (grpc ? '4317' : '4318') + '\u2026';
         fields.forEach(function(f) {
             f.field.disabled = plain;
-            f.hint.textContent = plain ? 'Not needed for http://: the connection is not encrypted.' : f.text;
+            f.hint.textContent = plain ? 'Not needed for ' + (grpc ? 'gRPC' : 'HTTP') + ': the connection is not encrypted.' : f.text;
         });
     }
-    address.addEventListener('input', follow);
-    address.addEventListener('change', follow);
-    // back from another page: the browser may put another address into the field
+    // a pasted http:// or https:// moves into the protocol
+    address.addEventListener('change', function() {
+        var pasted = /^\s*(https?):\/\//i.exec(address.value);
+        if (!pasted) return;
+        var tls = pasted[1].toLowerCase() === 'https';
+        protocol.value = protocol.value.indexOf('grpc') === 0 ? (tls ? 'grpc+tls' : 'grpc') : (tls ? 'https' : 'http');
+        address.value = address.value.slice(pasted[0].length);
+        follow();
+    });
+    protocol.addEventListener('change', follow);
+    // back from another page: the browser may put another choice into the field
     window.addEventListener('pageshow', follow);
     follow();
 })();
@@ -1062,17 +1066,17 @@
             <div>
                 <div class="number-input-group">
                     <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
-                    <input id="set-admin-port" type="number" name="port" value="{{ settings.admin_port | default(9090) }}" min="1" max="65535">
+                    <input autocomplete="off" id="set-admin-port" type="number" name="port" value="{{ settings.admin_port | default(9090) }}" min="1" max="65535">
                     <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                 </div>
                 <div class="form-hint">Separate port for admin UI. Shares host and TLS with MCP server.</div>
             </div>
         </div>
         </fieldset>
-        {# "Check now" is allowed for every signed-in role, so this row is
+        {# "Check Now" is allowed for every signed-in role, so this row is
            outside the fieldsets; its toggle is switched off on its own. #}
         <div class="settings-row">
-            <div class="settings-label"><span id="set-admin-update-check-enabled-label">Check for updates</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Polls the GitHub releases API at server boot, on every successful admin login (throttled to one poll per 60 sec to avoid rate-limit), and on demand via the 'Check now' button below. When a newer stable tag is found, an 'Update vX.Y available' pill appears in the top bar. Disable for fully air-gapped deployments.">&#x1F6C8;</span>{{ restart_mark('admin', ['update_check_enabled']) }}</div>
+            <div class="settings-label"><span id="set-admin-update-check-enabled-label">Check for updates</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Polls the GitHub releases API at server boot, on every successful admin login (throttled to one poll per 60 sec to avoid rate-limit), and on demand via the 'Check Now' button below. When a newer stable tag is found, an 'Update vX.Y available' pill appears in the top bar. Disable for fully air-gapped deployments.">&#x1F6C8;</span>{{ restart_mark('admin', ['update_check_enabled']) }}</div>
             <div>
                 <label class="toggle-label">
                     <span class="toggle">
@@ -1081,12 +1085,12 @@
                     </span>
                     <span id="set-admin-update-check-enabled-text">Notify me when a newer version is released</span>
                 </label>
-                <div class="form-hint">When on, this server pings the GitHub releases API at boot, after every successful admin login (throttled to once per 60 sec), and on demand via the &ldquo;Check now&rdquo; button below. Shows an &ldquo;Update vX.Y available&rdquo; banner in the top bar when a newer release lands. Outbound HTTPS to <code>api.github.com</code>; no other data leaves the server. Off-line / restricted networks should disable this.</div>
+                <div class="form-hint">When on, this server pings the GitHub releases API at boot, after every successful admin login (throttled to once per 60 sec), and on demand via the &ldquo;Check Now&rdquo; button below. Shows an &ldquo;Update vX.Y available&rdquo; banner in the top bar when a newer release lands. Outbound HTTPS to <code>api.github.com</code>; no other data leaves the server. Off-line / restricted networks should disable this.</div>
                 <div style="margin-top: 10px;">
                     <button type="button"
                             id="check-updates-btn"
                             onclick="checkUpdatesNow(event)"
-                            class="btn btn-primary btn-sm"><span aria-hidden="true">&#x21BB;</span> Check now</button>
+                            class="btn btn-primary btn-sm"><span aria-hidden="true">&#x21BB;</span> Check Now</button>
                     <div class="form-hint">Asks GitHub now, without waiting for the 60-second throttle. Any signed-in user may do this.</div>
                 </div>
             </div>
@@ -1145,7 +1149,7 @@
             <div class="settings-label"><label for="set-oauth-{{ name }}-ttl">{{ label }}</label> <span class="tooltip-icon" tabindex="0" data-tooltip="{{ tip }}">&#x1F6C8;</span>{{ restart_mark('oauth', [key]) }}</div>
             <div>
                 <div style="display:flex; align-items:center; gap:8px;">
-                    <input id="set-oauth-{{ name }}-ttl" type="number" name="{{ key }}" class="form-input" value="{{ value | default(default) }}" min="{{ lo }}" max="{{ hi }}" style="max-width:160px;">
+                    <input autocomplete="off" id="set-oauth-{{ name }}-ttl" type="number" name="{{ key }}" class="form-input" value="{{ value | default(default) }}" min="{{ lo }}" max="{{ hi }}" style="max-width:160px;">
                     <span class="text-muted">seconds</span>
                 </div>
                 <div class="form-hint">{{ hint }} A client can have its own lifetimes on its page.</div>
@@ -1208,7 +1212,7 @@
         <div class="settings-row" id="ai-api-base-row">
             <div class="settings-label"><label for="ai-api-base-input">API Base URL</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Custom endpoint (Azure OpenAI deployment, self-hosted Ollama at http://localhost:11434/v1). Most providers leave this blank to use the canonical endpoint.">&#x1F6C8;</span>{{ restart_mark('admin_ai', ['api_base']) }}</div>
             <div>
-                <input autocomplete="off" spellcheck="false" type="text" name="api_base" id="ai-api-base-input" class="form-input" value="{{ settings.ai_api_base | default('') }}" placeholder="https://my-resource.openai.azure.com/openai/deployments/gpt-5…">
+                <input autocomplete="off" spellcheck="false" type="text" name="api_base" id="ai-api-base-input" class="form-input" value="{{ settings.ai_api_base | default('') }}" placeholder="https://my-resource.openai.azure.com/openai/deployments/my-deployment…">
                 <div class="form-hint" id="ai-api-base-hint">
                     Required for Azure OpenAI (deployment URL) and self-hosted Ollama. Locked for providers with a canonical endpoint.
                 </div>
@@ -1218,45 +1222,45 @@
             <div class="settings-label"><label for="set-admin-ai-api-key">API Key</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Provider-side credential. Stored as plaintext in config.toml with 0600 permissions - back up the file accordingly. Empty value on save = keep existing key (does not wipe).">&#x1F6C8;</span>{{ restart_mark('admin_ai', ['api_key']) }}</div>
             <div>
                 <div style="display:flex; gap:8px; align-items:center;">
-                    <input id="set-admin-ai-api-key" type="password" name="api_key" class="form-input" value="" placeholder="{% if settings.ai_api_key_configured %}*** key configured (leave blank to keep){% else %}sk-ant-… or sk-…{% endif %}" autocomplete="new-password" spellcheck="false">
+                    <input id="set-admin-ai-api-key" type="password" name="api_key" class="form-input" value="" placeholder="{% if settings.ai_api_key_configured %}Leave empty to keep current…{% else %}API key…{% endif %}" autocomplete="new-password" spellcheck="false">
                     <button type="button" class="btn btn-ghost btn-sm" aria-pressed="false" onclick="var i=this.previousElementSibling; var show = i.type === 'password'; i.type = show ? 'text' : 'password'; this.setAttribute('aria-pressed', show ? 'true' : 'false'); this.lastChild.textContent = show ? ' Hide' : ' Show';"><span aria-hidden="true">&#x1F441;</span> Show</button>
                 </div>
                 <div class="form-hint">
                     {% if settings.ai_api_key_configured %}
                     A key is already stored. Leave this field blank to keep it, or paste a new one to rotate.
                     {% else %}
-                    Paste your Anthropic or OpenAI API key. Stored in <code>[admin.ai].api_key</code> with file permissions <code>0600</code>.
+                    Paste the API key of the provider chosen above. Stored in <code>[admin.ai].api_key</code> with file permissions <code>0600</code>.
                     {% endif %}
                 </div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label"><label for="set-admin-ai-model">Model</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Specific model name (e.g. claude-sonnet-4-6, gpt-5, gemini-2.0-flash, llama3.2). Leave blank for the provider's default. Smaller models are faster but produce shorter / less accurate templates.">&#x1F6C8;</span>{{ restart_mark('admin_ai', ['model']) }}</div>
+            <div class="settings-label"><label for="set-admin-ai-model">Model</label> <span class="tooltip-icon" tabindex="0" data-tooltip="The exact name the provider uses for the model. Leave blank for the default, which is kept current with each release: providers switch old models off, and a name entered here then stops working. Smaller models are faster, but their templates are shorter and less accurate.">&#x1F6C8;</span>{{ restart_mark('admin_ai', ['model']) }}</div>
             <div>
-                <input id="set-admin-ai-model" autocomplete="off" spellcheck="false" type="text" name="model" class="form-input" value="{{ settings.ai_model | default('') }}" placeholder="claude-sonnet-4-6 | gpt-5 | gemini-2.0-flash | llama3.2…">
-                <div class="form-hint" id="ai-model-hint">Leave empty for the provider's default. Provider defaults: Anthropic <code>claude-sonnet-4-6</code>, OpenAI <code>gpt-5</code>, Gemini <code>gemini-2.0-flash</code>, Ollama <code>llama3.2</code>, Mistral <code>mistral-small-latest</code>, Groq <code>llama-3.3-70b-versatile</code>.</div>
+                <input id="set-admin-ai-model" autocomplete="off" spellcheck="false" type="text" name="model" class="form-input" value="{{ settings.ai_model | default('') }}" placeholder="{{ (ai_default_models.get(settings.ai_provider) or 'Model name') }}…">
+                <div class="form-hint" id="ai-model-hint">Leave empty for the provider's default{% if ai_default_models.get(settings.ai_provider) %}: <code>{{ ai_default_models[settings.ai_provider] }}</code>{% endif %}.</div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label"><label for="set-admin-ai-timeout">Timeout (seconds)</label> <span class="tooltip-icon" tabindex="0" data-tooltip="HTTP timeout for AI API calls. Reasoning models (Opus, GPT-5) often need 90-150 s for a full template; bump to 300 s if you keep hitting 'read operation timed out'.">&#x1F6C8;</span>{{ restart_mark('admin_ai', ['timeout']) }}</div>
+            <div class="settings-label"><label for="set-admin-ai-timeout">Timeout (seconds)</label> <span class="tooltip-icon" tabindex="0" data-tooltip="How long one request to the AI provider may take. A reasoning model can need several minutes for a full template.">&#x1F6C8;</span>{{ restart_mark('admin_ai', ['timeout']) }}</div>
             <div>
                 <div class="number-input-group">
                     <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
-                    <input id="set-admin-ai-timeout" type="number" name="timeout" value="{{ settings.ai_timeout | default(180) }}" min="5" max="600" step="5">
+                    <input autocomplete="off" id="set-admin-ai-timeout" type="number" name="timeout" value="{{ settings.ai_timeout | default(300) }}" min="5" max="600" step="5">
                     <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                 </div>
-                <div class="form-hint">How long to wait for the LLM to respond before giving up. Default 180 s. Large reasoning models (Claude Opus, GPT-5) regularly need 90-150 s for a full template; bump to 300 s if you keep hitting &ldquo;read operation timed out&rdquo;.</div>
+                <div class="form-hint">How long to wait for the LLM to respond before giving up. Default 300 s, at most 600 s. Raise it when generating ends with &ldquo;read operation timed out&rdquo;.</div>
             </div>
         </div>
         <div class="settings-row">
-            <div class="settings-label"><label for="set-admin-ai-max-tokens">Max tokens</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Upper cap on the LLM's output length per template generation. 8000 fits a single A4 PDF report; raise to 16000+ if your generated templates routinely get truncated. Each provider counts tokens slightly differently.">&#x1F6C8;</span>{{ restart_mark('admin_ai', ['max_tokens']) }}</div>
+            <div class="settings-label"><label for="set-admin-ai-max-tokens">Max tokens</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Upper cap on the LLM's output length per template generation. With a reasoning model its thinking counts too, so leave room: the default of 16000 fits a report of one or two pages. Raise it when generating ends at the output limit.">&#x1F6C8;</span>{{ restart_mark('admin_ai', ['max_tokens']) }}</div>
             <div>
                 <div class="number-input-group">
                     <button type="button" class="num-btn num-minus" aria-label="Decrease">&minus;</button>
-                    <input id="set-admin-ai-max-tokens" type="number" name="max_tokens" value="{{ settings.ai_max_tokens | default(8000) }}" min="256" max="200000">
+                    <input autocomplete="off" id="set-admin-ai-max-tokens" type="number" name="max_tokens" value="{{ settings.ai_max_tokens | default(16000) }}" min="256" max="200000">
                     <button type="button" class="num-btn num-plus" aria-label="Increase">+</button>
                 </div>
-                <div class="form-hint">Upper bound on the template length the LLM may produce. Default 8000 is enough for a full A4 report; raise only if generated output gets cut off.</div>
+                <div class="form-hint">Upper bound on the template length the LLM may produce. Default 16000, thinking included. Raise it when generating ends at the output limit.</div>
             </div>
         </div>
         {% if current_user_role == 'admin' %}
@@ -1560,11 +1564,20 @@ renderBubbles();
 // URL in the client, so leaving the field editable would be misleading.
 // Azure OpenAI and Ollama both require an operator-supplied URL.
 var AI_PROVIDERS_BASE_EDITABLE = {
-    'azure-openai': { required: true, placeholder: 'https://my-resource.openai.azure.com/openai/deployments/gpt-5' },
+    'azure-openai': { required: true, placeholder: 'https://my-resource.openai.azure.com/openai/deployments/my-deployment' },
     'ollama': { required: false, placeholder: 'http://localhost:11434/v1' },
 };
 
+var AI_DEFAULT_MODELS = {{ ai_default_models | tojson }};
+
 function updateAiFieldVisibility() {
+    var model = document.getElementById('set-admin-ai-model');
+    var provider = document.getElementById('ai-provider-select');
+    if (model && provider) {
+        var usual = AI_DEFAULT_MODELS[provider.value];
+        model.placeholder = (usual || 'Model name') + '\u2026';
+        document.getElementById('ai-model-hint').textContent = 'Leave empty for the provider\u2019s default' + (usual ? ': ' + usual : '') + '.';
+    }
     var sel = document.getElementById('ai-provider-select');
     var input = document.getElementById('ai-api-base-input');
     var hint = document.getElementById('ai-api-base-hint');
@@ -1585,7 +1598,7 @@ function updateAiFieldVisibility() {
         input.value = '';
         input.disabled = true;
         input.readOnly = true;
-        input.placeholder = 'Not applicable for this provider';
+        input.placeholder = 'Not applicable for this provider\u2026';
         if (hint) hint.textContent = 'This provider uses a canonical endpoint; the field is locked.';
     }
 }

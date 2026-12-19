@@ -1018,9 +1018,9 @@ async def server_test_new(request: Request) -> Response:
         return all(c.isdigit() or c in ".:" for c in s)
     for b in _blocked:
         if hostname == b:
-            return HTMLResponse('<span class="text-danger">URL points to a blocked internal address</span>')
+            return HTMLResponse('<span class="text-danger">URL points to a blocked internal address. A Zabbix on this machine is added as [zabbix.&lt;name&gt;] in config.toml, or by its network name here.</span>')
         if not _is_ip_literal(b) and hostname.endswith("." + b):
-            return HTMLResponse('<span class="text-danger">URL points to a blocked internal address</span>')
+            return HTMLResponse('<span class="text-danger">URL points to a blocked internal address. A Zabbix on this machine is added as [zabbix.&lt;name&gt;] in config.toml, or by its network name here.</span>')
 
     # SECURITY: resolve hostname and block only loopback / link-local /
     # reserved (covers AWS metadata 169.254.169.254 etc). RFC1918 private

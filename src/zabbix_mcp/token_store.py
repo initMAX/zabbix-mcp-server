@@ -117,6 +117,11 @@ def telemetry_switch(whose: str, table: Any, signal: str) -> bool:
     return value
 
 
+#: attribute of a log record: True when it is about a caller whose
+#: telemetry_logs is off although no request of that caller is being served
+LOG_OWNER_OFF = "zmcp_log_owner_off"
+
+
 def telemetry_includes(signal: str) -> bool:
     """Whether what is done for the caller of this request may be sent as
     *signal*. A caller without a token follows ``[telemetry]`` alone."""
@@ -492,9 +497,14 @@ class TokenStore:
         if not hmac.compare_digest(computed_hash, info.token_hash):
             return None
 
+        # A refusal is written before the request belongs to the token, so the
+        # log export cannot ask the request whose it is: the line carries the
+        # token's own switch (telemetry_logs = false keeps it on this server).
+        owner = {LOG_OWNER_OFF: info.telemetry_logs is False}
+
         # Check revoked
         if info.revoked:
-            logger.warning("Token '%s' is revoked", info.id)
+            logger.warning("Token '%s' is revoked", info.id, extra=owner)
             self.rejected("revoked")
             return None
 
@@ -505,11 +515,11 @@ class TokenStore:
             except (ValueError, TypeError):
                 # Fail closed. An expiry the server cannot read is not
                 # the same as no expiry - the operator set one.
-                logger.warning("Token '%s' has an unreadable expires_at (%r); refusing it", info.id, info.expires_at)
+                logger.warning("Token '%s' has an unreadable expires_at (%r); refusing it", info.id, info.expires_at, extra=owner)
                 self.rejected("expired")
                 return None
             if datetime.now(timezone.utc) > expires:
-                logger.warning("Token '%s' has expired (at %s)", info.id, info.expires_at)
+                logger.warning("Token '%s' has expired (at %s)", info.id, info.expires_at, extra=owner)
                 self.rejected("expired")
                 return None
 
@@ -524,8 +534,7 @@ class TokenStore:
             if addr is None:
                 logger.warning(
                     "Token '%s' rejected: it is limited to allowed_ips and the client address %r is not an IP address",
-                    info.id, client_ip,
-                )
+                    info.id, client_ip, extra=owner)
                 self.rejected("ip_not_allowed")
                 return None
             allowed = False
@@ -535,11 +544,10 @@ class TokenStore:
                         allowed = True
                         break
                 except ValueError:
-                    logger.warning("Invalid CIDR in token '%s': %s", info.id, cidr)
+                    logger.warning("Invalid CIDR in token '%s': %s", info.id, cidr, extra=owner)
             if not allowed:
                 logger.warning(
-                    "Token '%s' rejected: IP %s not in allowed_ips", info.id, client_ip
-                )
+                    "Token '%s' rejected: IP %s not in allowed_ips", info.id, client_ip, extra=owner)
                 self.rejected("ip_not_allowed")
                 return None
 

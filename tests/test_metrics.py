@@ -80,7 +80,9 @@ class TestFormat(unittest.TestCase):
 
     def test_every_series_of_the_proposal(self):
         token = SimpleNamespace(name="ci-pipeline", expires_at="2027-01-01", revoked=False)
-        m = Metrics(version="9.9", servers=lambda: ["production"], tokens=lambda: [token], sessions=lambda: 2)
+        m = Metrics(version="9.9", servers=lambda: ["production"], tokens=lambda: [token], sessions=lambda: 2,
+                    settings=lambda only_sent: [("server", "MCP server", "telemetry", True)],
+                    delivery=lambda: [("traces", "grpc", False)])
         m.tool_call("Zabbix monitoring", "token", "host_get", True, 0.03)
         m.tool_call("claude.ai", "oauth", "problem_get", False, 0.2)
         m.auth_rejected("expired")
@@ -97,6 +99,10 @@ class TestFormat(unittest.TestCase):
             "zabbix_mcp_sessions": "gauge",
             "zabbix_mcp_token_expiry_timestamp_seconds": "gauge",
             "zabbix_mcp_zabbix_api_requests_total": "counter",
+            "zabbix_mcp_setting_enabled": "gauge",
+            "zabbix_mcp_setting_value": "gauge",
+            "zabbix_mcp_setting_info": "gauge",
+            "zabbix_mcp_telemetry_delivery_up": "gauge",
         })
         self.assertEqual(s[("zabbix_mcp_build_info", ("version", "9.9"))], 1)
         calls = "zabbix_mcp_tool_calls_total"
@@ -367,6 +373,81 @@ class TestLeftOutOfTheExport(unittest.TestCase):
         key = ("zabbix_mcp_tool_calls_total", ("caller", "out"), ("kind", "token"), ("tool", "host_get"), ("result", "ok"))
         self.assertEqual(parse(render(m.families()))[1][key], 2)
         self.assertEqual(parse(render(m.families(only_sent=True)))[1][key], 1)
+
+
+class TestWhatIsSwitchedOn(unittest.TestCase):
+    """zabbix_mcp_setting_enabled and zabbix_mcp_telemetry_delivery_up."""
+
+    def _states(self, parts, **kw) -> dict:
+        parts.watch.tokens_loaded()
+        series = parse(render(parts.watch._observer.metrics.families(**kw)))[1]
+        return {tuple(v for _, v in key[1:]): value for key, value in series.items()
+                if key[0] == "zabbix_mcp_setting_enabled"}
+
+    def test_tokens_servers_and_the_server_itself(self):
+        parts = _Parts({"m": _token("m", name="Monitoring", allow_metrics=True, read_only=True),
+                        "w": _token("w", name="Writer", read_only=False, telemetry_traces=False),
+                        "r": _token("r", name="Gone", is_active=False)})
+        s = self._states(parts)
+        self.assertEqual(s[("token", "Monitoring", "metrics")], 1)
+        self.assertEqual(s[("token", "Monitoring", "write")], 0)
+        self.assertEqual(s[("token", "Writer", "write")], 1)
+        self.assertEqual(s[("zabbix", "a", "write")], 0)
+        self.assertEqual(s[("server", "MCP server", "authentication")], 1)
+        self.assertNotIn("Gone", repr(s))
+        # off for the server is off for every token, whatever its own switch says
+        self.assertEqual(s[("server", "MCP server", "telemetry_traces")], 0)
+        self.assertEqual(s[("token", "Monitoring", "telemetry_traces")], 0)
+        object.__setattr__(parts.config, "telemetry", TelemetryConfig(enabled=True, logs=False))
+        s = self._states(parts)
+        self.assertEqual([s[("token", n, "telemetry_traces")] for n in ("Monitoring", "Writer")], [1, 0])
+        self.assertEqual(s[("token", "Monitoring", "telemetry_logs")], 0)
+
+    def test_an_oauth_client_and_who_is_left_out(self):
+        parts = _Parts({"m": _token("m", name="Monitoring", allow_metrics=True),
+                        "o": _token("o", name="Out", telemetry_metrics=False)}, enabled=True)
+        parts.watch.oauth_clients = lambda: {"c1": SimpleNamespace(_telemetry={"logs": False}),
+                                             "c2": SimpleNamespace(_telemetry={"metrics": False})}
+        s = self._states(parts)
+        self.assertEqual((s[("oauth", "c1", "telemetry_logs")], s[("oauth", "c1", "telemetry_traces")]), (0, 1))
+        self.assertEqual(s[("token", "Out", "telemetry_metrics")], 0)
+        sent = {key[1] for key in self._states(parts, only_sent=True)}
+        self.assertEqual(sent & {"Monitoring", "Out", "c1", "c2"}, {"Monitoring", "c1"})
+
+    def test_limits_and_choices_of_the_server(self):
+        parts = _Parts({"m": _token("m", allow_metrics=True)})
+        parts.watch.tokens_loaded()
+        series = parse(render(parts.watch._observer.metrics.families()))[1]
+        server = (("kind", "server"), ("name", "MCP server"))
+        numbers = {key[3][1]: value for key, value in series.items() if key[0] == "zabbix_mcp_setting_value"}
+        choices = {key[3][1]: key[4][1] for key, value in series.items() if key[0] == "zabbix_mcp_setting_info"}
+        self.assertEqual({key[1:3] for key in series if key[0].startswith("zabbix_mcp_setting_") and
+                          key[0] != "zabbix_mcp_setting_enabled"}, {server})
+        self.assertEqual((numbers["rate_limit"], numbers["usage_retention_days"], numbers["disabled_tools"]),
+                         (parts.config.server.rate_limit, parts.config.server.usage_retention_days, 0))
+        self.assertEqual(numbers["telemetry_sample_ratio"], 1)
+        self.assertEqual(choices["log_level"], parts.config.server.log_level)
+        self.assertEqual(choices["audit_tool_calls"], "writes")
+        # a choice left empty is still a series, so that setting it later shows as a change
+        self.assertEqual((choices["ai_provider"], choices["problem_min_severity"]), ("not set", "not set"))
+        states = self._states(parts)
+        self.assertEqual([states[("server", "MCP server", setting)] for setting in
+                          ("tls", "usage_stats", "user_token", "ai_generation", "oauth_dynamic_registration")],
+                         [0, 1, 0, 0, 0])
+
+    def test_nothing_secret_and_no_address_is_a_setting(self):
+        parts = _Parts({"m": _token("m", allow_metrics=True)})
+        names = {setting for kind, _, setting, _ in parts.watch._settings(False) if kind == "server"}
+        for word in ("key", "password", "secret", "header", "host", "url", "endpoint", "file", "address",
+                     "recipient", "origin", "dir", "user_name", "smtp"):
+            self.assertFalse([n for n in names if word in n.replace("user_token", "").replace("mask_secrets", "")], word)
+
+    def test_telemetry_that_is_on_but_does_not_run(self):
+        parts = _Parts({"m": _token("m", allow_metrics=True)}, enabled=True, logs=False)
+        parts.watch.tokens_loaded()
+        series = parse(render(parts.watch._observer.metrics.families()))[1]
+        self.assertEqual({k[1:]: v for k, v in series.items() if k[0] == "zabbix_mcp_telemetry_delivery_up"}, {
+            (("signal", s), ("transport", "none")): 0 for s in ("traces", "metrics")})
 
 
 class TestAZabbixServerThatFails(unittest.TestCase):

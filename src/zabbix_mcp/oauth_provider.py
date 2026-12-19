@@ -760,7 +760,9 @@ class ZmcpOAuthProvider:
                 try:
                     self._enforce_client_ip_allowlist(client)
                 except TokenError as exc:
-                    logger.warning("Rejected access token of client %s: %s", at.client_id, exc.error_description)
+                    from zabbix_mcp.token_store import LOG_OWNER_OFF
+                    logger.warning("Rejected access token of client %s: %s", at.client_id, exc.error_description,
+                                   extra={LOG_OWNER_OFF: (getattr(client, "_telemetry", None) or {}).get("logs") is False})
                     self._note_rejected("ip_not_allowed")
                     return None
             # Portal role -> write permission. Before v1.37.3 every

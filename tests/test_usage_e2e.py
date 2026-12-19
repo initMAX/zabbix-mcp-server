@@ -101,7 +101,7 @@ class TestUsage(unittest.TestCase):
         page = portal.get("/usage?period=1h")
         self.assertIn('id="usage-total">6<', page)
         self.assertIn("host_get", page)
-        self.assertIn("Latest requests", page)
+        self.assertIn("Latest Requests", page)
         for secret in (TOKEN_ALL, TOKEN_ONE, "good-token", "sha256:"):
             self.assertNotIn(secret, page)
         filtered = json.loads(portal.get("/api/usage?period=1h&token=one&tool=host_get"))
@@ -154,7 +154,7 @@ class TestUsage(unittest.TestCase):
         for query in ("from=0001-01-01", "to=0001-01-01", "from=9999-12-31&to=9999-12-31", "from=garbage",
                       "period=bogus", "token=%3Cscript%3E&tool=%22%3E%3Cimg"):
             page = portal.get("/usage?" + query)
-            self.assertIn("Requests over time", page, query)
+            self.assertIn("Requests Over Time", page, query)
             self.assertNotIn("<script>&", page)
             self.assertNotIn('"><img', page)
 

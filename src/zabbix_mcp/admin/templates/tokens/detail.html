@@ -62,7 +62,7 @@
                list works in a read-only view too. The bubbles themselves do
                nothing there (CAN_EDIT in the script below). #}
             <div class="form-group">
-                <div class="form-label"><span id="scopes-label">Scopes</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Tool groups this token may call. Drag tools between Allowed and Denied to fine-tune. Reducing scopes blocks pending calls immediately - no restart needed. From v1.28, denied tools are also hidden from the client's tools/list response, so the LLM never receives schemas for tools it cannot call.">&#x1F6C8;</span></div>
+                <div class="form-label"><span id="scopes-label">Scopes</span> <span class="tooltip-icon" tabindex="0" data-tooltip="Tool groups this token may call. Drag tools between Allowed and Denied to fine-tune. Reducing scopes blocks pending calls immediately - no restart needed. Denied tools are also hidden from the client's tools/list response, so the LLM never receives schemas for tools it cannot call.">&#x1F6C8;</span></div>
                 <input type="hidden" name="scopes" id="scopes-input" value="{{ f.scopes | join(',') }}">
                 <div class="form-hint" style="margin-bottom:8px;">Click groups or individual tools to toggle access. Drag between zones or click to toggle.</div>
                 <input type="text" class="form-input" id="tool-search" placeholder="Search tools and groups…" aria-label="Search tools and groups" autocomplete="off" spellcheck="false"
@@ -129,13 +129,13 @@
             <div class="form-group">
                 <span class="label-with-help"><label class="toggle-label">
                     <span class="toggle">
-                        <input type="hidden" name="_metrics_field" value="1">
-                        <input type="checkbox" id="allow_metrics_edit" name="allow_metrics" value="1" {% if f.allow_metrics %}checked{% endif %}>
+                        {% if current_user_role == 'admin' %}<input type="hidden" name="_metrics_field" value="1">{% endif %}
+                        <input type="checkbox" id="allow_metrics_edit" name="allow_metrics" value="1" {% if f.allow_metrics %}checked{% endif %} {% if current_user_role != 'admin' %}disabled{% endif %}>
                         <span class="toggle-slider"></span>
                     </span>
                     Allow reading /metrics
                 </label> <span class="tooltip-icon" tabindex="0" data-tooltip="GET /metrics on the MCP port answers this token with the counters of this server in the Prometheus text format: calls, errors and durations per token, OAuth client and tool, expiry dates of the tokens, refused requests. The names of all tokens are in it, whatever scopes this token has; no token values. It gives no other right. Off by default.">&#x1F6C8;</span></span>
-                <div class="form-hint">Off by default. For the token of a monitoring system (Zabbix, Prometheus). It then sees the names of all other tokens and what they call.</div>
+                <div class="form-hint">{% if current_user_role != 'admin' %}Only an admin can change this. {% endif %}Off by default. For the token of a monitoring system (Zabbix, Prometheus). It then sees the names of all other tokens and what they call.</div>
             </div>
 
             {% include "_telemetry_switches.html" %}
@@ -162,14 +162,14 @@
 
             <div class="form-group">
                 <div class="form-label"><label for="timezone">Time zone</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Zone this client lives in. Wins over the server's zone. IANA name such as Europe/London, or UTC, or system. Empty = inherit from the Zabbix server entry.">&#x1F6C8;</span></div>
-                <input type="text" id="timezone" name="timezone" class="form-input" placeholder="Europe/London" value="{{ f.timezone or '' }}" autocomplete="off" spellcheck="false" style="max-width:260px;">
+                <input type="text" id="timezone" name="timezone" class="form-input" placeholder="Europe/London…" value="{{ f.timezone or '' }}" autocomplete="off" spellcheck="false" style="max-width:260px;">
                 <div class="form-hint">Zone this client lives in. Wins over the server's zone.</div>
             </div>
 
             <div class="form-group">
                 <div class="form-label"><label for="ip_allowlist">Token IP Restriction</label> <span class="tooltip-icon" tabindex="0" data-tooltip="One IPv4/IPv6 address or CIDR per line. Empty = any client IP. Layered AFTER the global server-level allowlist - this can only narrow, never widen.">&#x1F6C8;</span></div>
                 <textarea id="ip_allowlist" name="ip_allowlist" class="form-textarea" rows="3" spellcheck="false" autocomplete="off">{{ f.allowed_ips | join('\n') if f.allowed_ips else '' }}</textarea>
-                <div class="form-hint">Complements the global IP allowlist in <a href="/settings">Settings</a> &mdash; cannot override it. If an IP is blocked globally, this token cannot allow it. One IP/CIDR per line.</div>
+                <div class="form-hint">Complements the global IP allowlist in <a href="/settings">Settings</a>, it cannot override it. If an IP is blocked globally, this token cannot allow it. One IP/CIDR per line.</div>
                 <div class="form-hint" style="margin-top:4px; font-style:italic;">Default: all IPs allowed. Recommended: restrict to specific IPs for security.</div>
                 {% if global_allowed_hosts %}
                 <div class="form-hint" style="margin-top:4px;">
@@ -429,7 +429,7 @@ function makeScopeBubble(name, type, desc, groupName) {
 
     if (effectivelyDisabled) {
         el.className = 'tool-bubble tool-bubble-global-disabled';
-        el.dataset.tooltip = desc + ' — Globally disabled in Settings. Enable it there first.';
+        el.dataset.tooltip = desc + ' - Globally disabled in Settings. Enable it there first.';
         el.draggable = false;
         el.style.cursor = 'not-allowed';
         // Reachable from the keyboard so the reason (tooltip) can be read.

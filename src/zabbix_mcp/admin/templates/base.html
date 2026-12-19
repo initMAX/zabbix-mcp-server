@@ -11,7 +11,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     {# Expose per-session CSRF token to inline JS (fetch/htmx requests). #}
     <meta name="csrf-token" content="{{ csrf_token }}">
-    <title>{% block title %}Zabbix MCP Server{% endblock %} — Admin</title>
+    <title>{% block title %}Zabbix MCP Server{% endblock %} - Zabbix MCP Admin</title>
     <meta name="theme-color" id="meta-theme-color" content="#1e293b">
     <script>
       // Resolve the theme before the first paint, so a light-theme user
@@ -98,9 +98,9 @@
             <code class="monospace" style="font-size: 0.85rem; margin-left: 6px;" title="{{ server_name | replace('MCP: ', '') }}">{{ server_name | replace('MCP: ', '') }}</code>
             {% if restart_needed %}
             {% if current_user_role == 'admin' %}
-            <button type="button" class="restart-badge" onclick="triggerRestart()" title="Waiting for a restart: {% for c in config_state.pending %}{{ c.label }}{% if not loop.last %}, {% endif %}{% endfor %}. Click to restart the MCP server."><span aria-hidden="true">&#x26A0;&#xFE0F;</span> Restart needed</button>
+            <button type="button" class="restart-badge" onclick="triggerRestart()" title="Waiting for a restart: {% for c in config_state.pending %}{{ c.label }}{% if not loop.last %}, {% endif %}{% endfor %}. Click to restart the MCP server."><span aria-hidden="true">&#x26A0;&#xFE0F;</span> Restart Needed</button>
             {% else %}
-            <span class="restart-badge" title="Waiting for a restart: {% for c in config_state.pending %}{{ c.label }}{% if not loop.last %}, {% endif %}{% endfor %}. An administrator can restart the MCP server."><span aria-hidden="true">&#x26A0;&#xFE0F;</span> Restart needed</span>
+            <span class="restart-badge" title="Waiting for a restart: {% for c in config_state.pending %}{{ c.label }}{% if not loop.last %}, {% endif %}{% endfor %}. An administrator can restart the MCP server."><span aria-hidden="true">&#x26A0;&#xFE0F;</span> Restart Needed</span>
             {% endif %}
             {% endif %}
             {% if config_state and config_state.file_error %}
@@ -155,7 +155,7 @@
         <div class="alert alert-warning config-changed-banner" role="status" style="padding:12px 16px; margin-bottom:20px; border-radius:var(--radius-md); background:rgba(245,158,11,0.1); border:1px solid var(--color-warning); color:var(--color-warning-text, var(--color-warning)); display:flex; align-items:center; justify-content:space-between; gap:12px;">
             <span><span aria-hidden="true">&#x21BB;</span> config.toml was changed outside the portal and is not applied yet. The server runs with the configuration it had.</span>
             {% if current_user_role == 'admin' %}
-            <button type="button" class="btn btn-warning btn-sm" onclick="applyConfig(this)" style="white-space:nowrap;">Apply now</button>
+            <button type="button" class="btn btn-warning btn-sm" onclick="applyConfig(this)" style="white-space:nowrap;">Apply Now</button>
             {% endif %}
         </div>
         {% endif %}
@@ -168,7 +168,7 @@
                 {% if _whys %}<span class="text-sm" style="display:block; margin-top:4px; opacity:0.85;">Why: {{ _whys | join('; ') }}.</span>{% endif %}
             </span>
             {% if current_user_role == 'admin' %}
-            <button type="button" class="btn btn-warning btn-sm" onclick="triggerRestart()" style="white-space:nowrap;">Restart now</button>
+            <button type="button" class="btn btn-warning btn-sm" onclick="triggerRestart()" style="white-space:nowrap;">Restart Now</button>
             {% endif %}
         </div>
         {% endif %}
@@ -872,6 +872,19 @@
                 var more = box.scrollWidth - box.clientWidth;
                 box.classList.toggle('has-more-right', more > 4 && box.scrollLeft < more - 4);
                 box.classList.toggle('has-more-left', more > 4 && box.scrollLeft > 4);
+                // the arrow keys scroll it once it has the focus
+                if (more > 4) {
+                    box.tabIndex = 0;
+                    box.setAttribute('role', 'region');
+                    if (!box.hasAttribute('aria-label')) {
+                        var card = box.closest('.card, main');
+                        var title = card && card.querySelector('h1, h2');
+                        box.setAttribute('aria-label', (title ? title.firstChild.textContent.trim() || title.textContent.trim() : 'Table') + ', scrolls sideways');
+                    }
+                } else {
+                    box.removeAttribute('tabindex');
+                    box.removeAttribute('role');
+                }
             }
             if (!box._zmcpHint) {
                 box._zmcpHint = true;

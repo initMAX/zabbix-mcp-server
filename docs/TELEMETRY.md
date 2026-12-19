@@ -37,7 +37,7 @@ read_only = true
 allow_metrics = true
 ```
 
-In the admin portal: the switch "Allow reading /metrics" when a token is created or edited. The change is applied at once.
+In the admin portal: the switch "Allow reading /metrics" when a token is created or edited, for an admin only; an operator sees it greyed out. The change is applied at once.
 
 ```bash
 curl -H "Authorization: Bearer $MCP_TOKEN" http://localhost:8080/metrics
@@ -60,7 +60,7 @@ The path is on the MCP port, behind the same checks as everything else there: `a
 ## The series
 
 ```text
-zabbix_mcp_build_info{version="1.50"} 1
+zabbix_mcp_build_info{version="1.51"} 1
 zabbix_mcp_tool_calls_total{caller="Zabbix monitoring",kind="token",tool="host_get",result="ok"} 288
 zabbix_mcp_tool_calls_total{caller="Zabbix monitoring",kind="token",tool="host_get",result="error"} 0
 zabbix_mcp_tool_duration_seconds_bucket{tool="host_get",le="0.1"} 270
@@ -74,6 +74,9 @@ zabbix_mcp_sessions 2
 zabbix_mcp_token_expiry_timestamp_seconds{token="ci-pipeline"} 1798761600
 zabbix_mcp_zabbix_api_requests_total{server="production",result="ok"} 5120
 zabbix_mcp_zabbix_api_requests_total{server="production",result="error"} 4
+zabbix_mcp_setting_enabled{kind="server",name="MCP server",setting="telemetry_traces"} 1
+zabbix_mcp_setting_enabled{kind="token",name="ci-pipeline",setting="write"} 0
+zabbix_mcp_telemetry_delivery_up{signal="traces",transport="grpc"} 1
 ```
 
 | Series | Type | Meaning |
@@ -87,6 +90,35 @@ zabbix_mcp_zabbix_api_requests_total{server="production",result="error"} 4
 | `zabbix_mcp_sessions` | gauge | open MCP sessions (streamable HTTP transport; left out over SSE and stdio). A client of the 2026-07-28 protocol has no session |
 | `zabbix_mcp_token_expiry_timestamp_seconds` | gauge | when an MCP token expires, for tokens with `expires_at`; a token that expired stays in it, a revoked one does not |
 | `zabbix_mcp_zabbix_api_requests_total` | counter | requests to the Zabbix API made for callers, per Zabbix server. A tool call that fails because the server cannot be reached, does not answer in time or refuses the credentials is an `error`, also when it did not get as far as its own request. The server's own ones (health check, version, time zone, a connection that works) are not in it |
+| `zabbix_mcp_setting_enabled` | gauge | what is switched on (1) or off (0) in the settings, as it is in force now: see below |
+| `zabbix_mcp_setting_value` | gauge | limits and lifetimes of the settings as numbers: see below |
+| `zabbix_mcp_setting_info` | gauge | choices of the settings: the choice is in the label `value` and the series is 1; a choice left empty is `not set` |
+| `zabbix_mcp_telemetry_delivery_up` | gauge | whether the last export of `traces`, `metrics` or `logs` reached the collector (1, also before the first one) or not (0), for the signals that are switched on. `transport` is `http`, `https`, `grpc` or `grpc+tls`, and `none` when telemetry is on but could not start (the log says why) |
+
+`zabbix_mcp_setting_enabled` by `kind`:
+
+| `kind` | `name` | `setting` |
+|---|---|---|
+| `server` | `MCP server` | `authentication` (a token or OAuth exists), `authentication_required`, `oauth`, `oauth_dynamic_registration`, `user_token`, `tls`, `write_tools`, `mask_secrets`, `compact_output`, `validate_get_params`, `schema_constraints`, `reject_unknown_arguments`, `strip_write_params`, `usage_stats`, `chart_links`, `report_download_links`, `report_email`, `report_email_certificate_check`, `ai_generation`, `telemetry`, `telemetry_traces`, `telemetry_metrics`, `telemetry_logs` |
+| `token` | the MCP token | `write`, `metrics`, `raw_json`, `report`, `report_email`, `telemetry_traces`, `telemetry_metrics`, `telemetry_logs` |
+| `oauth` | id of the OAuth client | `telemetry_traces`, `telemetry_metrics`, `telemetry_logs` |
+| `zabbix` | the Zabbix server | `write`, `certificate_check` |
+
+`zabbix_mcp_setting_value` and `zabbix_mcp_setting_info` have the same three labels, with `kind="server"`:
+
+| Series | `setting` |
+|---|---|
+| `zabbix_mcp_setting_value` | `rate_limit`, `response_max_chars`, `tools_list_cache_seconds`, `usage_retention_days`, `disabled_tools` (how many), `health_check_interval_seconds`, `health_check_timeout_seconds`, `chart_link_lifetime_seconds`, `chart_links_max`, `report_link_lifetime_seconds`, `report_links_max`, `telemetry_sample_ratio`, `ai_max_tokens`, `ai_timeout_seconds` |
+| `zabbix_mcp_setting_info` | `transport`, `log_level`, `audit_tool_calls`, `problem_min_severity`, `chart_default_output`, `telemetry_protocol`, `ai_provider` |
+
+```
+zabbix_mcp_setting_value{kind="server",name="MCP server",setting="rate_limit"} 300
+zabbix_mcp_setting_info{kind="server",name="MCP server",setting="log_level",value="info"} 1
+```
+
+Addresses, file paths, lists of hosts, origins and recipients, SMTP details, headers, keys and passwords are in none of the three.
+
+1 always means that something is allowed or active: `write` is the opposite of `read_only`. A telemetry switch of a token is 0 as well while that signal is off for the whole server. Revoked tokens are left out, and so is everything beyond 500 tokens and 500 OAuth clients.
 
 - **Counters start at 0** with the process, or when the first of the two features is switched on, and only grow until the next restart. They are not the numbers of the Usage page, which are kept per hour and survive a restart.
 - **`caller`** is the name of the MCP token or the id of the OAuth client (`kind` is `token` or `oauth`), and `(no authentication)` on a server without any. Renaming a token starts a new series.
@@ -157,14 +189,15 @@ Without them the server starts and works; the log has one error that names the c
 ```toml
 [telemetry]
 enabled = true
-otlp_endpoint = "http://otel-collector.example.com:4318"
+protocol = "http"
+otlp_endpoint = "otel-collector.example.com:4318"
 ```
 
 | Option | Default | |
 |---|---|---|
 | `enabled` | `false` | the switch |
-| `otlp_endpoint` | `OTEL_EXPORTER_OTLP_ENDPOINT`, else `http://localhost:4318` (gRPC: `:4317`) | base address of the collector, `http://` or `https://`. It has to be the final one: redirects are not followed |
-| `protocol` | `OTEL_EXPORTER_OTLP_PROTOCOL`, else `"http/protobuf"` | or `"grpc"` |
+| `otlp_endpoint` | `OTEL_EXPORTER_OTLP_ENDPOINT`, else `http://localhost:4318` (gRPC: `:4317`) | host and port of the collector. It has to be the final one: redirects are not followed |
+| `protocol` | `OTEL_EXPORTER_OTLP_PROTOCOL`, else `"http"` | `"http"`, `"https"`, `"grpc"` or `"grpc+tls"` |
 | `certificate_file` | `OTEL_EXPORTER_OTLP_CERTIFICATE`, else the public CAs | PEM file of a private CA |
 | `client_certificate_file`, `client_key_file` | `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE`, `_CLIENT_KEY` | PEM files this server identifies itself with, for a receiver that asks for a certificate (mutual TLS). Only together |
 | `headers` | `OTEL_EXPORTER_OTLP_HEADERS` | sent with every export; gRPC: metadata. `${VAR}` in a value is resolved from the environment |
@@ -178,14 +211,26 @@ In the admin portal: Settings - Telemetry (administrators only). Everything is a
 
 ## Where it is sent: http, https and gRPC
 
-The scheme of `otlp_endpoint` decides whether the connection is encrypted, for both protocols: `http://` is plain text, `https://` is TLS. The three files (`certificate_file`, `client_certificate_file`, `client_key_file`) are used over `https://` only; with an `http://` address they are ignored, and greyed out in the portal.
+`protocol` says how the data travels and whether it is encrypted:
+
+| `protocol` | | Encrypted | Usual port |
+|---|---|---|---|
+| `"http"` | OTLP over HTTP | no | 4318 |
+| `"https"` | OTLP over HTTP with TLS | yes | 4318 |
+| `"grpc"` | OTLP over gRPC | no | 4317 |
+| `"grpc+tls"` | OTLP over gRPC with TLS | yes | 4317 |
+
+`otlp_endpoint` is the host and the port. It may be written with `http://` or `https://` as well; one that contradicts the protocol is refused. The three files (`certificate_file`, `client_certificate_file`, `client_key_file`) are used by `https` and `grpc+tls` only; the others ignore them, and the portal greys them out.
+
+Without `protocol`, and with `http/protobuf` as OpenTelemetry itself calls it, the address decides: `https://` is encrypted.
 
 OTLP over HTTP. `/v1/traces`, `/v1/metrics` and `/v1/logs` are added to the address, so it is given without them:
 
 ```toml
 [telemetry]
 enabled = true
-otlp_endpoint = "http://otel-collector.example.com:4318"
+protocol = "http"
+otlp_endpoint = "otel-collector.example.com:4318"
 ```
 
 OTLP over HTTPS with a token and a private CA:
@@ -193,7 +238,8 @@ OTLP over HTTPS with a token and a private CA:
 ```toml
 [telemetry]
 enabled = true
-otlp_endpoint = "https://otel-collector.example.com:4318"
+protocol = "https"
+otlp_endpoint = "otel-collector.example.com:4318"
 certificate_file = "/etc/zabbix-mcp/tls/collector-ca.pem"
 headers = { Authorization = "Bearer ${OTLP_TOKEN}" }
 ```
@@ -204,7 +250,7 @@ OTLP over gRPC, plain text:
 [telemetry]
 enabled = true
 protocol = "grpc"
-otlp_endpoint = "http://otel-collector.example.com:4317"
+otlp_endpoint = "otel-collector.example.com:4317"
 ```
 
 OTLP over gRPC with TLS:
@@ -212,8 +258,8 @@ OTLP over gRPC with TLS:
 ```toml
 [telemetry]
 enabled = true
-protocol = "grpc"
-otlp_endpoint = "https://otel-collector.example.com:4317"
+protocol = "grpc+tls"
+otlp_endpoint = "otel-collector.example.com:4317"
 certificate_file = "/etc/zabbix-mcp/tls/collector-ca.pem"   # only for a private CA
 headers = { Authorization = "Bearer ${OTLP_TOKEN}" }
 ```
@@ -240,15 +286,16 @@ service:
 ## Zabbix 8.0 as the receiver
 
 - Only a Zabbix **proxy** receives OTLP, with `StartAPMCollector=1` in its configuration; it listens on `APMListenPort` (4317).
-- It takes **gRPC only**, so `protocol = "grpc"`.
-- Plain text with an `http://` address. With `APMTLSCAFile`, `APMTLSCertFile` and `APMTLSKeyFile` set on the proxy the address is `https://`, and the proxy then demands a client certificate signed by that CA.
+- The port is opened only after APM data collection is switched on for that proxy in Zabbix (**Administration - Proxies**, the proxy); until then a connection to it is closed at once.
+- It takes **gRPC only**: `protocol = "grpc"` or `"grpc+tls"`. An application that can send HTTP only needs an OpenTelemetry Collector in between; this server does not.
+- With `APMTLSCAFile`, `APMTLSCertFile` and `APMTLSKeyFile` set on the proxy it is `"grpc+tls"`, and the proxy then demands a client certificate signed by that CA.
 - The server keeps the data in ClickHouse (`TelemetryProvider` in its configuration).
 
 ```toml
 [telemetry]
 enabled = true
-protocol = "grpc"
-otlp_endpoint = "https://zabbix-proxy.example.com:4317"
+protocol = "grpc+tls"
+otlp_endpoint = "zabbix-proxy.example.com:4317"
 certificate_file = "/etc/zabbix-mcp/tls/zabbix-apm-ca.pem"
 client_certificate_file = "/etc/zabbix-mcp/tls/otlp-client.pem"
 client_key_file = "/etc/zabbix-mcp/tls/otlp-client.key"
@@ -261,6 +308,8 @@ For a container it can be enough to set `enabled = true` and leave the rest to t
 - Over HTTP, headers from the variables are sent next to those of `[telemetry].headers`, which win for the same name. Over gRPC the option replaces the variable.
 - `OTEL_EXPORTER_OTLP_TIMEOUT` (seconds) replaces the 5 seconds an export may take, repeats included.
 - `OTEL_EXPORTER_OTLP_COMPRESSION`, `OTEL_BSP_*` (the queue of the spans), `OTEL_BLRP_*` (the queue of the log records) and `OTEL_RESOURCE_ATTRIBUTES` work as OpenTelemetry describes them.
+- `OTEL_EXPORTER_OTLP_INSECURE` is read only for gRPC to an address from the variables that has no `http://` or `https://`. With `protocol = "grpc+tls"` or `"grpc"` in `config.toml` the protocol decides and the variable changes nothing: what `zabbix_mcp_telemetry_delivery_up` names as the transport is what is used.
+- `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are followed, as by every HTTP and gRPC client.
 - The variables do not switch the export on by themselves; `OTEL_SDK_DISABLED=true` keeps it off.
 
 ## Leaving a token or a client out
@@ -281,11 +330,11 @@ The same three options work in `[oauth_clients.<id>]`. Each is `true` by default
 |---|---|
 | `telemetry_traces` | no span of its messages leaves, also when the client sends a `traceparent` that asks for it |
 | `telemetry_metrics` | its calls are in none of the numbers sent: the counters per caller, the durations, the requests to Zabbix, the rate limit, its expiry date. What was counted while it was off is not sent later either |
-| `telemetry_logs` | no log record written while one of its requests is served leaves |
+| `telemetry_logs` | no log record written while one of its requests is served leaves, nor the record of a request that was refused because the token is revoked, has expired or came from an address outside `allowed_ips` |
 
 `GET /metrics` is separate and always shows every caller, and the log file is not changed. `zabbix_mcp_auth_rejected_total` and `zabbix_mcp_sessions` name no caller and count everybody. A value that is not true or false leaves the caller out.
 
-In the admin portal: the three switches on the page of a token and of an OAuth client. While the export, or one signal of it, is off for the whole server they are greyed out and keep their values. They are applied at once. A server without authentication, and stdio, follow `[telemetry]` alone.
+In the admin portal: the three switches on the page of a token and of an OAuth client, for an admin only: they decide what the monitoring sees of a caller. While the export, or one signal of it, is off for the whole server they are greyed out and keep their values. They are applied at once. A server without authentication, and stdio, follow `[telemetry]` alone.
 
 ## What is sent, and what is not
 
@@ -326,7 +375,7 @@ The records of this server's own loggers (`zabbix_mcp.*`), INFO and above and no
 | severity | `INFO`, `WARNING`, `ERROR`, `CRITICAL` with its number |
 | scope name | the logger, e.g. `zabbix_mcp.server` |
 | trace id, span id | of the tool call it was written in, when that is traced |
-| attributes | `zabbix_mcp.caller`, `zabbix_mcp.caller_kind`, `zabbix.server` where they are known; for an error `exception.type`, `exception.message` and `exception.stacktrace` (files, lines and functions only) |
+| attributes | `zabbix_mcp.caller`, `zabbix_mcp.caller_kind`, `zabbix.server` where they are known; for an error `exception.type`, `exception.stacktrace` (files, lines and functions only) and `exception.message`. The message is sent for the errors of this server, of the Zabbix library and of the operating system; of any other error (a value that could not be converted, a missing key) only the type and the stack, because its text quotes the value it stumbled over |
 
 The wording of a message is a constant of the source and is sent as it is; every value put into it is cleaned on its own:
 

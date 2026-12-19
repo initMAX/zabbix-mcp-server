@@ -27,6 +27,7 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from unittest import mock
 
@@ -86,8 +87,8 @@ class TestWhatArrives(unittest.TestCase):
     def _export(self, protocol: str, tls: bool) -> None:
         receiver = Receiver(protocol, self.pair if tls else None)
         options = {"headers": '{ Authorization = "Bearer ${ZMCP_TEST_OTLP}" }'}
-        if protocol == "grpc":
-            options["protocol"] = '"grpc"'
+        if protocol == "grpc" or tls:
+            options["protocol"] = receiver.option
         if tls:
             options["certificate_file"] = f'"{self.ca}"'
         with _environ(ZMCP_TEST_OTLP="collector-secret-1"):
@@ -160,7 +161,7 @@ class TestWhatArrives(unittest.TestCase):
         for protocol in ("http", "grpc"):
             with self.subTest(protocol=protocol):
                 receiver = Receiver(protocol, self.pair)
-                name = '"grpc"' if protocol == "grpc" else '"http/protobuf"'
+                name = receiver.option
                 with _environ():
                     server = _Server(_zabbix_section("alive", self.zabbix.url) + _token_section("all", TOKEN_ALL)
                                      + _section(receiver.url, protocol=name))
@@ -393,7 +394,7 @@ class TestTheCollectorIsAway(unittest.TestCase):
         dead.bind(("127.0.0.1", 0))         # bound and not listening: refused
         try:
             plain, stop_plain, _log = self._measure("")
-            for protocol in ('"http/protobuf"', '"grpc"'):
+            for protocol in ('"http"', '"grpc"'):
                 for name, port in (("refused", dead.getsockname()[1]), ("silent", hole.getsockname()[1])):
                     with self.subTest(protocol=protocol, collector=name):
                         section = _section(f"http://127.0.0.1:{port}", protocol=protocol)
@@ -536,7 +537,7 @@ class TestInsideTheProcess(unittest.TestCase):
 
     def test_a_header_value_in_an_error_of_a_library_is_masked(self):
         from zabbix_mcp.telemetry import _Delivery, _library_log
-        delivery = _Delivery("traces", "collector", ["hunter two"])
+        delivery = _Delivery(SimpleNamespace(signal="traces", where="collector", transport="http", secrets=["hunter two"]))
         with mock.patch.object(type(_library_log), "last", "invalid metadata: hunter two"), \
                 self.assertLogs("zabbix_mcp.telemetry", "WARNING") as logs:
             delivery.result(False)

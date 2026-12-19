@@ -563,7 +563,10 @@ class ChartsConfig:
     default_output: str = "image"
 
 
-TELEMETRY_PROTOCOLS = ("http/protobuf", "grpc")
+#: [telemetry].protocol -> whether the connection is encrypted
+TELEMETRY_PROTOCOLS = {"http": False, "https": True, "grpc": False, "grpc+tls": True}
+#: what OpenTelemetry itself calls OTLP over HTTP: accepted, the scheme of the address decides about TLS
+TELEMETRY_HTTP_PROTOBUF = "http/protobuf"
 #: files of [telemetry] that only a TLS connection uses
 TELEMETRY_FILES = ("certificate_file", "client_certificate_file", "client_key_file")
 
@@ -578,10 +581,11 @@ class TelemetryConfig:
     """
 
     enabled: bool = False
-    # "http/protobuf" or "grpc"; empty = OTEL_EXPORTER_OTLP_PROTOCOL, else http/protobuf
+    # "http", "https", "grpc" or "grpc+tls"; empty = OTEL_EXPORTER_OTLP_PROTOCOL, else HTTP,
+    # encrypted when the address is an https:// one
     protocol: str = ""
-    # The base address of the collector. Its scheme decides about TLS for
-    # both protocols: http:// is plain text, https:// is TLS.
+    # The base address of the collector. Always with http:// (plain text) or
+    # https:// (TLS) here; in the file the protocol says it, and it can be left out.
     otlp_endpoint: str = ""
     # PEM file of the CA that signed the collector's certificate, when it is
     # not one of the public ones.
@@ -619,16 +623,13 @@ class AdminAIConfig:
     # Supported providers: anthropic | openai | gemini | azure-openai | ollama | mistral | groq
     provider: str = ""
     api_key: str = ""  # supports ${ENV_VAR} expansion; optional for Ollama
-    model: str = ""  # empty = provider default (e.g. claude-sonnet-4-6)
+    model: str = ""  # empty = provider default (zabbix_mcp.admin.ai_template)
     # Custom endpoint for Ollama / Azure OpenAI / self-hosted deployments.
     # Ignored for providers with a canonical API host.
     api_base: str = ""
-    max_tokens: int = 8000
-    # Large reasoning models (Claude Opus, GPT-5) can take 90-150s for
-    # a full template; 60s was too aggressive and routinely timed out
-    # in the admin portal. 180s leaves headroom without making the UI
-    # wait forever on a truly stuck call.
-    timeout: int = 180
+    max_tokens: int = 16000
+    # A reasoning model can take minutes for a full template.
+    timeout: int = 300
 
 
 @dataclass(frozen=True)
@@ -1146,8 +1147,9 @@ def _telemetry_config(raw: object) -> TelemetryConfig:
 
     enabled = _bool_setting(raw, "enabled", False, "[telemetry]")
     protocol = text("protocol").lower()
-    if protocol and protocol not in TELEMETRY_PROTOCOLS:
-        raise ConfigError(f"'[telemetry].protocol' must be \"http/protobuf\" or \"grpc\", got {protocol!r}")
+    if protocol and protocol not in TELEMETRY_PROTOCOLS and protocol != TELEMETRY_HTTP_PROTOBUF:
+        raise ConfigError("'[telemetry].protocol' must be \"http\", \"https\", \"grpc\" or \"grpc+tls\", "
+                          f"got {protocol!r}")
     ratio = raw.get("sample_ratio", 1.0)
     if isinstance(ratio, bool) or not isinstance(ratio, (int, float)) or not 0 <= ratio <= 1:
         raise ConfigError("'[telemetry].sample_ratio' must be a number from 0.0 to 1.0")
@@ -1155,7 +1157,7 @@ def _telemetry_config(raw: object) -> TelemetryConfig:
     if enabled:
         endpoint = _resolve_env_vars(endpoint)
     if endpoint and not _ENV_VAR_RE.search(endpoint):
-        _check_otlp_endpoint(endpoint, protocol)
+        endpoint = otlp_address(endpoint, protocol)
     files = {key: text(key) for key in TELEMETRY_FILES}
     if not endpoint.startswith("http://"):
         # with a plain text address none of them is used, whatever they say
@@ -1175,19 +1177,32 @@ def _telemetry_config(raw: object) -> TelemetryConfig:
         sample_ratio=float(ratio), service_name=text("service_name"))
 
 
-def _check_otlp_endpoint(endpoint: str, protocol: str) -> None:
-    """Raise ConfigError for an address nothing could be sent to. The value is
-    quoted only where it cannot hold a credential."""
+def otlp_address(endpoint: str, protocol: str) -> str:
+    """The address with its scheme, which the protocol gives when it has none.
+
+    Raises ConfigError for an address nothing could be sent to, and for one
+    that contradicts the protocol. The value is quoted only where it cannot
+    hold a credential."""
     from urllib.parse import urlsplit
     where = "'[telemetry].otlp_endpoint'"
+    tls = TELEMETRY_PROTOCOLS.get(protocol)
+    if tls is not None:
+        scheme = "https://" if tls else "http://"
+        if "://" not in endpoint:
+            endpoint = scheme + endpoint
+        elif endpoint.lower().startswith(("http://", "https://")) and not endpoint.lower().startswith(scheme):
+            other = {"http": "https", "https": "http", "grpc": "grpc+tls", "grpc+tls": "grpc"}[protocol]
+            raise ConfigError(f"{where} starts with {'http' if tls else 'https'}://, but protocol = \"{protocol}\" is "
+                              f"{'encrypted' if tls else 'plain text'}: use protocol = \"{other}\", or leave the "
+                              "http:// or https:// out of the address")
     try:
         parts = urlsplit(endpoint)
         host, _port = parts.hostname, parts.port
     except ValueError as e:
         raise ConfigError(f"{where} is not a valid address: {e}") from None
     if parts.scheme not in ("http", "https") or not host or any(c.isspace() for c in endpoint):
-        raise ConfigError(f"{where} must be an address that starts with http:// (plain text) or https:// (TLS), "
-                          "for both protocols, e.g. \"http://otel-collector.example.com:4318\"")
+        raise ConfigError(f"{where} must be the address of the collector, e.g. \"otel-collector.example.com:4318\"; "
+                          "without a protocol it has to start with http:// (plain text) or https:// (TLS)")
     if "@" in parts.netloc:
         raise ConfigError(f"{where} must not hold a user name or password; send credentials in [telemetry].headers")
     if parts.query or parts.fragment:
@@ -1196,8 +1211,11 @@ def _check_otlp_endpoint(endpoint: str, protocol: str) -> None:
     if path.endswith(("/v1/traces", "/v1/metrics", "/v1/logs")):
         raise ConfigError(f"{where} is the base address of the collector: leave out {path[path.rindex('/v1/'):]}, "
                           "it is added for each signal")
-    if protocol == "grpc" and path:
-        raise ConfigError(f"{where} cannot have a path with protocol = \"grpc\" (got {path!r})")
+    if protocol.startswith("grpc") and path:
+        raise ConfigError(f"{where} cannot have a path with protocol = \"{protocol}\" (got {path!r})")
+    # the scheme in lower case: what reads the address later looks for "http://"
+    scheme, sep, rest = endpoint.partition("://")
+    return scheme.lower() + sep + rest
 
 
 _HEADER_NAME_RE = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}")
@@ -1581,8 +1599,8 @@ def load_config(path: str | Path) -> AppConfig:
         api_key=str(ai_raw.get("api_key", "") or "").strip(),
         model=str(ai_raw.get("model", "") or "").strip(),
         api_base=str(ai_raw.get("api_base", "") or "").strip(),
-        max_tokens=_int_setting(ai_raw, "max_tokens", 8000, "[admin.ai]"),
-        timeout=_int_setting(ai_raw, "timeout", 180, "[admin.ai]"),
+        max_tokens=_int_setting(ai_raw, "max_tokens", 16000, "[admin.ai]"),
+        timeout=_int_setting(ai_raw, "timeout", 300, "[admin.ai]"),
     )
 
     # Optional [oauth] block for the embedded OAuth 2.1 AS. Missing

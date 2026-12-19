@@ -28,7 +28,7 @@
         <div class="form-group">
             <label class="form-label" for="username">Username <span class="tooltip-icon" tabindex="0" data-tooltip="Login name for the admin portal. Lowercase letters, digits, dashes, underscores. 2-50 characters. Cannot be renamed - delete and recreate.">&#x1F6C8;</span></label>
             {% if edit_mode %}
-            <input type="text" id="username" name="username" class="form-input" value="{{ edit_username }}" readonly style="opacity:0.7;">
+            <input type="text" id="username" name="username" class="form-input" value="{{ edit_username }}" autocomplete="off" readonly style="opacity:0.7;">
             {% else %}
             <input type="text" id="username" name="username" class="form-input" placeholder="e.g. jane-doe…" required autocomplete="off" autocapitalize="none" spellcheck="false" value="{{ form_username or '' }}"
                    data-existing-names='{{ existing_usernames | default([]) | tojson }}'>

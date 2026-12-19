@@ -94,6 +94,9 @@ class Receiver:
         else:
             self._start_http(certificate)
         self.url = f"{'https' if certificate else 'http'}://127.0.0.1:{self.port}"
+        #: [telemetry].protocol for it, as written in the file
+        self.option = '"' + (protocol + ('+tls' if certificate else '') if protocol == 'grpc' else (
+            'https' if certificate else 'http')) + '"'
 
     def _take(self, kind: str, message, headers: dict[str, str]) -> None:
         with self.lock:

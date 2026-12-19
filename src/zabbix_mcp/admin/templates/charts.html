@@ -18,12 +18,12 @@
         <form method="post" action="/charts/delete-many" id="del-charts-expiring" style="display:inline;">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="scope" value="expiring">
-            <button type="button" class="btn btn-ghost btn-sm" onclick="confirmDelete({{ ('every chart that expires (' ~ (charts | length - kept_count) ~ ')') | tojson | forceescape }}, 'del-charts-expiring')"{% if charts | length == kept_count %} disabled{% endif %}>Delete expiring</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="confirmDelete({{ ('every chart that expires (' ~ (charts | length - kept_count) ~ ')') | tojson | forceescape }}, 'del-charts-expiring')"{% if charts | length == kept_count %} disabled{% endif %}>Delete Expiring</button>
         </form>
         <form method="post" action="/charts/delete-many" id="del-charts-all" style="display:inline;">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="scope" value="all">
-            <button type="button" class="btn btn-danger btn-sm" onclick="confirmDelete({{ ('all ' ~ (charts | length) ~ ' stored charts, kept ones included') | tojson | forceescape }}, 'del-charts-all')">Delete all</button>
+            <button type="button" class="btn btn-danger btn-sm" onclick="confirmDelete({{ ('all ' ~ (charts | length) ~ ' stored charts, kept ones included') | tojson | forceescape }}, 'del-charts-all')">Delete All</button>
         </form>
     </div>
     {% endif %}
@@ -46,7 +46,7 @@
         <div><div class="text-muted text-sm">Kept</div><div><strong>{{ kept_count }}</strong></div></div>
         <div><div class="text-muted text-sm">Size on disk</div><div><strong>{{ total_size }}</strong></div></div>
         <div><div class="text-muted text-sm">Lifetime of a new link</div><div><strong>{% if link_ttl %}{{ link_ttl_text }}{% else %}kept until deleted{% endif %}</strong></div></div>
-        <div style="margin-left:auto; align-self:center;"><a href="/settings#charts" class="btn btn-ghost btn-sm">Chart settings</a></div>
+        <div style="margin-left:auto; align-self:center;"><a href="/settings#charts" class="btn btn-ghost btn-sm">Chart Settings</a></div>
     </div>
 </div>
 
@@ -82,7 +82,7 @@
                 {% if chart.permanent %}
                 <form method="post" action="/charts/{{ chart.id }}/expire" style="display:inline;">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                    <button type="submit" class="btn btn-ghost btn-sm" aria-label="Let {{ chart.name }} expire">Let it expire</button>
+                    <button type="submit" class="btn btn-ghost btn-sm" aria-label="Let {{ chart.name }} expire">Let it Expire</button>
                 </form>
                 {% else %}
                 <form method="post" action="/charts/{{ chart.id }}/keep" style="display:inline;">

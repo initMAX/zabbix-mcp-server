@@ -42,11 +42,11 @@
     </div>
     <div class="filter-field">
         <label for="usage-from">From</label>
-        <input type="text" name="from" id="usage-from" aria-describedby="usage-filter-hint" class="form-input flatpickr-date" placeholder="YYYY-MM-DD" value="{{ filters.from }}" autocomplete="off" spellcheck="false">
+        <input type="text" name="from" id="usage-from" aria-describedby="usage-filter-hint" class="form-input flatpickr-date" placeholder="YYYY-MM-DD…" value="{{ filters.from }}" autocomplete="off" spellcheck="false">
     </div>
     <div class="filter-field">
         <label for="usage-to">To</label>
-        <input type="text" name="to" id="usage-to" aria-describedby="usage-filter-hint" class="form-input flatpickr-date" placeholder="YYYY-MM-DD" value="{{ filters.to }}" autocomplete="off" spellcheck="false">
+        <input type="text" name="to" id="usage-to" aria-describedby="usage-filter-hint" class="form-input flatpickr-date" placeholder="YYYY-MM-DD…" value="{{ filters.to }}" autocomplete="off" spellcheck="false">
     </div>
     <div class="filter-field">
         <label for="usage-token">Token</label>
@@ -92,7 +92,7 @@
 
 <div class="card" style="margin-top:1.5em;">
     <div class="card-header">
-        <h2 class="card-title">Requests over time <span class="tooltip-icon" tabindex="0" data-tooltip="One bar per {{ 'hour' if summary.hourly else 'day' }} of the period, in the time of this server. The red part of a bar are the requests that failed: the tool answered with an error (a refused argument, a Zabbix error, no permission, a rate limit). {{ 'An hour' if summary.hourly else 'A day' }} without a bar had no request.">&#x1F6C8;</span></h2>
+        <h2 class="card-title">Requests Over Time <span class="tooltip-icon" tabindex="0" data-tooltip="One bar per {{ 'hour' if summary.hourly else 'day' }} of the period, in the time of this server. The red part of a bar are the requests that failed: the tool answered with an error (a refused argument, a Zabbix error, no permission, a rate limit). {{ 'An hour' if summary.hourly else 'A day' }} without a bar had no request.">&#x1F6C8;</span></h2>
         <span class="text-sm text-muted">per {{ 'hour' if summary.hourly else 'day' }}{% if peak %}, at most {{ peak }}{% endif %}</span>
     </div>
     <div class="card-body">
@@ -130,7 +130,7 @@
 </div>
 
 <div class="card" style="margin-top:1.5em;">
-    <div class="card-header"><h2 class="card-title">By token <span class="tooltip-icon" tabindex="0" data-tooltip="One row per caller: an MCP token from config.toml (by its name), an OAuth client, or 'no authentication' on a server that requires none. A request is one tool call. Failed: the tool answered with an error. Average and longest are the time the server took to answer, Zabbix included. Click a name to see only its requests.">&#x1F6C8;</span></h2>
+    <div class="card-header"><h2 class="card-title">By Token <span class="tooltip-icon" tabindex="0" data-tooltip="One row per caller: an MCP token from config.toml (by its name), an OAuth client, or 'no authentication' on a server that requires none. A request is one tool call. Failed: the tool answered with an error. Average and longest are the time the server took to answer, Zabbix included. Click a name to see only its requests.">&#x1F6C8;</span></h2>
         <span class="text-sm text-muted">a token from config.toml, an OAuth client, or requests without authentication</span></div>
     <div class="card-body"><div class="table-container">
         <table class="table" id="usage-by-token">
@@ -154,7 +154,7 @@
 </div>
 
 <div class="card" style="margin-top:1.5em;">
-    <div class="card-header"><h2 class="card-title">By tool <span class="tooltip-icon" tabindex="0" data-tooltip="One row per tool that was called in the period, busiest first. '(unknown tool)' are calls to a tool name this server does not have. Click a tool to see only its requests.">&#x1F6C8;</span></h2></div>
+    <div class="card-header"><h2 class="card-title">By Tool <span class="tooltip-icon" tabindex="0" data-tooltip="One row per tool that was called in the period, busiest first. '(unknown tool)' are calls to a tool name this server does not have. Click a tool to see only its requests.">&#x1F6C8;</span></h2></div>
     <div class="card-body"><div class="table-container">
         <table class="table" id="usage-by-tool">
             <thead><tr><th>Tool</th><th class="num">Requests</th><th class="num">Successful</th><th class="num">Failed</th><th class="num">Average</th><th class="num">Longest</th></tr></thead>
@@ -175,7 +175,7 @@
 </div>
 
 <div class="card" style="margin-top:1.5em;">
-    <div class="card-header"><h2 class="card-title">Latest requests <span class="tooltip-icon" tabindex="0" data-tooltip="The last requests one by one, newest first, since the server started (up to 500 are kept, 100 are shown). Which tool, by whom, whether it worked and how long it took. The arguments and the answer of a request are never stored.">&#x1F6C8;</span></h2>
+    <div class="card-header"><h2 class="card-title">Latest Requests <span class="tooltip-icon" tabindex="0" data-tooltip="The last requests one by one, newest first, since the server started (up to 500 are kept, 100 are shown). Which tool, by whom, whether it worked and how long it took. The arguments and the answer of a request are never stored.">&#x1F6C8;</span></h2>
         <span class="text-sm text-muted">since the server started</span></div>
     <div class="card-body"><div class="table-container">
         <table class="table" id="usage-recent">

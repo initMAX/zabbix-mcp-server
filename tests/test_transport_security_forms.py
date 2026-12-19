@@ -187,8 +187,20 @@ class TestOriginOnly(unittest.TestCase):
         sdk = TransportSecurityMiddleware(TransportSecuritySettings(
             enable_dns_rebinding_protection=True, allowed_hosts=["h"], allowed_origins=origins))
         for origin in ("https://app.example.com", "https://app.example.com:443", "https://office.example.com:1",
-                       "https://office.example.com", "https://evil.example", "x", "https://office.example.com:"):
+                       "https://office.example.com", "https://evil.example", "x"):
             self.assertEqual(self._status("/mcp", origin, origins) == 200, sdk._validate_origin(origin), origin)
+
+    def test_any_port_means_a_port_number(self):
+        # the rule of MCP SDK 2.4; the older ones let an empty port through
+        origins = ["https://office.example.com:*"]
+        for origin in ("https://office.example.com:", "https://office.example.com:x",
+                       "https://office.example.com:1:x", "https://office.example.com:\u0661"):
+            self.assertEqual(self._status("/mcp", origin, origins), 403, origin)
+
+    def test_letter_case_of_scheme_and_host_does_not_count(self):
+        origins = ["https://App.example.com", "https://office.example.com:*"]
+        self.assertEqual(self._status("/mcp", "HTTPS://app.EXAMPLE.com", origins), 200)
+        self.assertEqual(self._status("/mcp", "https://OFFICE.example.com:8443", origins), 200)
 
     def test_other_paths_are_not_mcp_requests(self):
         self.assertEqual(self._status("/health", "https://evil.example"), 200)

@@ -33,12 +33,12 @@
         {% if t.id %}
         <input type="text" id="template-name" name="display_name" class="form-input" value="{{ t.name | default('') }}" required autocomplete="off">
         {% else %}
-        <input type="text" id="template-name" name="name" class="form-input" value="{{ initial_name | default(t.name | default('')) }}" placeholder="My Report Template" required autocomplete="off">
+        <input type="text" id="template-name" name="name" class="form-input" value="{{ initial_name | default(t.name | default('')) }}" placeholder="My Report Template…" required autocomplete="off">
         {% endif %}
     </div>
     <div class="form-group mb-0">
         <label class="form-label" for="template-desc">Description <span class="tooltip-icon" tabindex="0" data-tooltip="Free-form description shown next to the template in the picker. Useful when you have several similar templates (per-customer, per-language, ...).">&#x1F6C8;</span></label>
-        <input type="text" id="template-desc" name="description" class="form-input" value="{{ initial_description | default(t.description | default('')) }}" placeholder="Brief description of this template" autocomplete="off">
+        <input type="text" id="template-desc" name="description" class="form-input" value="{{ initial_description | default(t.description | default('')) }}" placeholder="Brief description of this template…" autocomplete="off">
     </div>
 </div>
 
@@ -84,7 +84,7 @@
 <div class="modal-overlay" id="ai-modal" style="display:none;">
     <div class="modal-card" role="dialog" aria-modal="true" style="max-width:780px; max-height:92vh; display:flex; flex-direction:column;">
         <div class="modal-header" style="display:flex; justify-content:space-between; align-items:center; padding:16px 24px;">
-            <h3 style="margin:0;"><span aria-hidden="true">&#x2728;</span> Generate template with AI</h3>
+            <h3 style="margin:0;"><span aria-hidden="true">&#x2728;</span> Generate Template with AI</h3>
             <button type="button" aria-label="Close" class="btn btn-ghost btn-sm" onclick="closeAiModal()">&times;</button>
         </div>
         <div style="padding:20px 24px; overflow-y:auto;">
@@ -99,18 +99,18 @@
             <div class="form-group">
                 <div class="form-label" id="ai-quickstart-label">Quick-start</div>
                 <div role="group" aria-labelledby="ai-quickstart-label" style="display:flex; flex-wrap:wrap; gap:6px;">
-                    <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('weekly')"><span aria-hidden="true">📊</span> Weekly SRE review</button>
-                    <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('capacity')"><span aria-hidden="true">📈</span> Capacity report</button>
-                    <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('incident')"><span aria-hidden="true">🚨</span> Incident postmortem</button>
-                    <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('exec')"><span aria-hidden="true">👔</span> Executive summary</button>
-                    <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('backup')"><span aria-hidden="true">💾</span> Backup audit</button>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('weekly')"><span aria-hidden="true">📊</span> Weekly SRE Review</button>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('capacity')"><span aria-hidden="true">📈</span> Capacity Report</button>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('incident')"><span aria-hidden="true">🚨</span> Incident Postmortem</button>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('exec')"><span aria-hidden="true">👔</span> Executive Summary</button>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('backup')"><span aria-hidden="true">💾</span> Backup Audit</button>
                     <button type="button" class="btn btn-ghost btn-sm" onclick="aiQuickStart('')">Blank</button>
                 </div>
             </div>
 
             <div class="form-group">
                 <label class="form-label" for="ai-request">Describe the report <span class="tooltip-icon" tabindex="0" data-tooltip="Plain-language brief sent to the LLM. The more concrete (number of sections, types of charts, what should be highlighted), the more usable the generated template. The LLM gets a list of available variables automatically; you don't need to list them.">&#x1F6C8;</span></label>
-                <textarea id="ai-request" class="form-textarea" rows="6" style="font-family: var(--font-sans);"
+                <textarea autocomplete="off" id="ai-request" class="form-textarea" rows="6" style="font-family: var(--font-sans);"
                     placeholder="Example: Weekly SRE review report. Include (1) a big availability gauge at the top, (2) a summary row with total hosts and total events, (3) a table of hosts sorted by event count descending, (4) color-coded CPU/memory/disk bars per host."></textarea>
                 <div class="form-hint">
                     Available context variables are documented in the prompt sent to the LLM; you do not need to list them here.
@@ -155,12 +155,12 @@
                 </div>
                 <div class="form-group" id="ai-api-base-group" style="display:none;">
                     <label class="form-label" for="ai-api-base">API base URL <span class="tooltip-icon" tabindex="0" data-tooltip="Endpoint URL. Required for Azure OpenAI (per-deployment) and self-hosted Ollama. Other providers leave blank to use the canonical endpoint.">&#x1F6C8;</span></label>
-                    <input type="url" inputmode="url" id="ai-api-base" class="form-input" placeholder="https://my-resource.openai.azure.com/openai/deployments/gpt-5" autocomplete="off" spellcheck="false">
+                    <input type="url" inputmode="url" id="ai-api-base" class="form-input" placeholder="https://my-resource.openai.azure.com/openai/deployments/my-deployment…" autocomplete="off" spellcheck="false">
                     <div class="form-hint" id="ai-api-base-hint">Required for Azure OpenAI (deployment URL) and custom Ollama hosts. Not stored.</div>
                 </div>
                 <div class="form-group">
-                    <label class="form-label" for="ai-model">Model (optional) <span class="tooltip-icon" tabindex="0" data-tooltip="Override the provider's default model. Useful if you want to test claude-sonnet-4-6 vs claude-opus-4-7 or pin to a known-good version. Empty = provider default.">&#x1F6C8;</span></label>
-                    <input type="text" id="ai-model" class="form-input" placeholder="claude-sonnet-4-6 | gpt-5 | gemini-2.0-flash | llama3.2" autocomplete="off" spellcheck="false">
+                    <label class="form-label" for="ai-model">Model (optional) <span class="tooltip-icon" tabindex="0" data-tooltip="Override the provider's default model. Useful to compare two models. Empty = the provider's default.">&#x1F6C8;</span></label>
+                    <input type="text" id="ai-model" class="form-input" placeholder="Model name…" autocomplete="off" spellcheck="false">
                     <div class="form-hint">Leave empty for the provider's default.</div>
                 </div>
             </div>
@@ -614,6 +614,13 @@ editor.on('update', markDirty);
 
 // Open the Blocks panel by default so operators see available widgets
 editor.on('load', function() {
+    // the editor library names neither of these
+    var frame = document.querySelector('.gjs-frame');
+    if (frame) frame.title = 'Template preview';
+    var devices = document.querySelector('.gjs-devices');
+    if (devices) devices.setAttribute('aria-label', 'Preview width');
+    var views = document.querySelector('.gjs-pn-views-container');
+    if (views) views.tabIndex = 0;
     try {
         var openBlocksBtn = editor.Panels.getButton('views', 'open-blocks');
         if (openBlocksBtn) openBlocksBtn.set('active', true);

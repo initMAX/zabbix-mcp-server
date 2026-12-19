@@ -21,8 +21,8 @@
 {% if current_user_role == 'admin' and users %}
 <div id="bulk-bar" class="bulk-bar" hidden>
     <span aria-live="polite"><span class="bulk-bar-count" id="bulk-count">0</span> <span id="bulk-noun" data-one="user" data-many="users">users</span> selected</span>
-    <button type="button" class="btn btn-danger btn-sm" onclick="bulkDelete('user', '/users/bulk-delete')">Delete selected</button>
-    <button type="button" class="btn btn-ghost btn-sm" onclick="bulkSelectAll(false)">Clear selection</button>
+    <button type="button" class="btn btn-danger btn-sm" onclick="bulkDelete('user', '/users/bulk-delete')">Delete Selected</button>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="bulkSelectAll(false)">Clear Selection</button>
 </div>
 <form id="bulk-delete-form" method="post" action="/users/bulk-delete" style="display:none;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -98,7 +98,7 @@
                         <div class="empty-state-icon" aria-hidden="true">&#x1F465;</div>
                         <div class="empty-state-text">No users found</div>
                         {% if current_user_role == 'admin' %}
-                        <a href="/users/create" class="btn btn-primary">Create first user</a>
+                        <a href="/users/create" class="btn btn-primary">Create First User</a>
                         {% endif %}
                     </div>
                 </td>
