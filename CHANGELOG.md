@@ -5,6 +5,7 @@
 ### Fixed
 
 - **Relative times around a clock change.** `now-1h` gave a range of 0 or 2 hours, and `now/h` in the repeated hour could end before it started. Seconds, minutes and hours are now counted as elapsed time; days, weeks, months and years stay calendar time.
+- **Chained relative times.** `now-1d-2h`, `now/d+1d` or `now/M-3d+1M/M`, as in the Zabbix frontend, were not converted. Offsets and roundings now apply left to right.
 
 ## v1.51 - 2026-12-19
 

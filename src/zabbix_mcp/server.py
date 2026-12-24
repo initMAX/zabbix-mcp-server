@@ -384,8 +384,11 @@ _NUMERIC_TIMESTAMP_RE = re.compile(r"[0-9]+(\.[0-9]+)?")
 # Zabbix's own relative syntax (the frontend time selector): ``now``,
 # ``now-1h``, ``now+30m``, ``now/d`` (start of today), ``now-1d/d``
 # (start of yesterday), ``now/w`` (Monday 00:00), ``now/M``, ``now/y``.
+# Offsets and roundings can be chained and apply left to right:
+# ``now-1d-2h``, ``now/d+1d``, ``now/M-3d+1M/M``.
 # Units: s m h d w M y. Evaluated in the zone resolved for the call.
-_RELATIVE_TIME_RE = re.compile(r"^now(?:\s*([+-])\s*(\d+)\s*([smhdwMy]))?(?:\s*/\s*([smhdwMy]))?$")
+_RELATIVE_TIME_RE = re.compile(r"^now((?:\s*(?:[+-]\s*\d+|/)\s*[smhdwMy])*)$")
+_RELATIVE_STEP_RE = re.compile(r"(?:([+-])\s*(\d+)|/)\s*([smhdwMy])")
 
 # Fields that name the end of a range: ``now/d`` there means the end of
 # the day (23:59:59), as in the frontend's "To" field, not its start.
@@ -461,14 +464,14 @@ def _try_parse_relative_time(value: str, tz: tzinfo | None = None, *, range_end:
     match = _RELATIVE_TIME_RE.match(value.strip())
     if not match:
         return None
-    sign, amount, unit, rounding = match.groups()
     dt = datetime.now(tz or timezone.utc)
-    if sign:
-        dt = _shift_datetime(dt, int(amount) * (1 if sign == "+" else -1), unit)
-    if rounding:
-        dt = _floor_datetime(dt, rounding)
-        if range_end:
-            dt = _shift_datetime(_shift_datetime(dt, 1, rounding), -1, "s")
+    for sign, amount, unit in _RELATIVE_STEP_RE.findall(match[1]):
+        if sign:
+            dt = _shift_datetime(dt, int(amount) * (1 if sign == "+" else -1), unit)
+        else:
+            dt = _floor_datetime(dt, unit)
+            if range_end:
+                dt = _shift_datetime(_shift_datetime(dt, 1, unit), -1, "s")
     return int(dt.timestamp())
 
 

@@ -136,6 +136,14 @@ class TestRelativeTime(unittest.TestCase):
         self.assertEqual(self._local("now-1M/M", range_end=True), "2026-09-30T23:59:59+02:00")
         self.assertEqual(self._local("now-1h", range_end=True), "2026-10-19T23:24:17+02:00")
 
+    def test_chained_steps_apply_left_to_right(self):
+        self.assertEqual(self._local("now-1d-2h+5m"), "2026-10-18T22:29:17+02:00")
+        self.assertEqual(self._local("now/d+1d", range_end=True), "2026-10-21T23:59:59+02:00")
+        self.assertEqual(self._local("now-1y/w"), "2025-10-20T00:00:00+02:00")
+        self.assertEqual(self._local("now/M+3d-1M/M"), "2026-09-01T00:00:00+02:00")
+        self.now = datetime(2026, 1, 15, 12, 0, tzinfo=self.tz)
+        self.assertEqual(self._local("now/M-3d+1M/M", range_end=True), "2026-02-28T23:59:59+01:00")
+
     def test_month_arithmetic_clamps_the_day(self):
         self.now = datetime(2026, 3, 31, 12, 0, tzinfo=self.tz)
         self.assertEqual(self._local("now-1M"), "2026-02-28T12:00:00+01:00")
@@ -176,7 +184,7 @@ class TestRelativeTime(unittest.TestCase):
         self.assertEqual(self._local("now/d", range_end=True), "2026-04-04T23:59:59-04:00")
 
     def test_not_relative(self):
-        for value in ("", "nowhere", "now-1x", "now-", "yesterday", "-1h", "1d", "2026-04-01"):
+        for value in ("", "nowhere", "now-1x", "now-", "now/", "now//d", "now-1d/", "now-1d2h", "yesterday", "-1h", "1d", "2026-04-01"):
             with self.subTest(value=value):
                 self.assertIsNone(_try_parse_relative_time(value, self.tz))
 
