@@ -141,6 +141,40 @@ class TestRelativeTime(unittest.TestCase):
         self.assertEqual(self._local("now-1M"), "2026-02-28T12:00:00+01:00")
         self.assertEqual(self._local("now+11M"), "2027-02-28T12:00:00+01:00")
 
+    def test_hours_and_smaller_are_elapsed_time_across_dst(self):
+        for now, before in (
+            ("2026-03-29T03:30:00+02:00", "2026-03-29T01:30:00+01:00"),  # spring forward
+            ("2026-10-25T02:30:00+01:00", "2026-10-25T02:30:00+02:00"),  # fall back
+            ("2026-10-25T03:30:00+01:00", "2026-10-25T02:30:00+01:00"),
+        ):
+            self.now = datetime.fromisoformat(now).astimezone(self.tz)
+            for value in ("now-1h", "now-60m", "now-3600s"):
+                with self.subTest(now=now, value=value):
+                    self.assertEqual(self._local(value), before)
+
+    def test_days_stay_calendar_time_across_dst(self):
+        self.now = datetime(2026, 10, 25, 12, 0, tzinfo=self.tz)
+        self.assertEqual(self._local("now-1d"), "2026-10-24T12:00:00+02:00")  # 25 hours
+
+    def test_rounding_in_the_repeated_hour(self):
+        for offset in ("+02:00", "+01:00"):
+            self.now = datetime.fromisoformat("2026-10-25T02:30:00" + offset).astimezone(self.tz)
+            with self.subTest(offset=offset):
+                self.assertEqual(self._local("now/h"), "2026-10-25T02:00:00" + offset)
+                self.assertEqual(self._local("now/h", range_end=True), "2026-10-25T02:59:59" + offset)
+
+    def test_day_starts_at_the_first_of_two_midnights(self):
+        from zoneinfo import ZoneInfo
+        self.tz = ZoneInfo("America/Havana")  # 01:00 goes back to 00:00
+        self.now = datetime.fromisoformat("2025-11-02T00:30:00-05:00").astimezone(self.tz)
+        self.assertEqual(self._local("now/d"), "2025-11-02T00:00:00-04:00")
+
+    def test_day_end_before_a_repeated_hour(self):
+        from zoneinfo import ZoneInfo
+        self.tz = ZoneInfo("America/Santiago")  # 24:00 goes back to 23:00
+        self.now = datetime(2026, 4, 4, 12, 0, tzinfo=self.tz)
+        self.assertEqual(self._local("now/d", range_end=True), "2026-04-04T23:59:59-04:00")
+
     def test_not_relative(self):
         for value in ("", "nowhere", "now-1x", "now-", "yesterday", "-1h", "1d", "2026-04-01"):
             with self.subTest(value=value):

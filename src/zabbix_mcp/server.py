@@ -422,7 +422,12 @@ def _shift_datetime(dt: datetime, amount: int, unit: str) -> datetime:
         day = min(dt.day, calendar.monthrange(year, dt.month)[1])
         return dt.replace(year=year, day=day)
     seconds = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}[unit]
-    return dt + timedelta(seconds=amount * seconds)
+    delta = timedelta(seconds=amount * seconds)
+    if unit in ("s", "m", "h"):
+        # Elapsed time: adding to an aware datetime moves the wall clock,
+        # which is an hour off when the zone's clocks change in between.
+        return (dt.astimezone(timezone.utc) + delta).astimezone(dt.tzinfo)
+    return dt + delta
 
 
 def _floor_datetime(dt: datetime, unit: str) -> datetime:
@@ -435,7 +440,7 @@ def _floor_datetime(dt: datetime, unit: str) -> datetime:
     dt = dt.replace(minute=0)
     if unit == "h":
         return dt
-    dt = dt.replace(hour=0)
+    dt = dt.replace(hour=0, fold=0)  # the first midnight, if the day has two
     if unit == "d":
         return dt
     if unit == "w":
@@ -463,7 +468,7 @@ def _try_parse_relative_time(value: str, tz: tzinfo | None = None, *, range_end:
     if rounding:
         dt = _floor_datetime(dt, rounding)
         if range_end:
-            dt = _shift_datetime(dt, 1, rounding) - timedelta(seconds=1)
+            dt = _shift_datetime(_shift_datetime(dt, 1, rounding), -1, "s")
     return int(dt.timestamp())
 
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Relative times around a clock change.** `now-1h` gave a range of 0 or 2 hours, and `now/h` in the repeated hour could end before it started. Seconds, minutes and hours are now counted as elapsed time; days, weeks, months and years stay calendar time.
+
 ## v1.51 - 2026-12-19
 
 Two ways to watch the MCP server itself with a monitoring system, both proposed by @marekrysavy and both off: nothing changes until one of them is switched on.
