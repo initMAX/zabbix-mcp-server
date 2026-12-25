@@ -288,13 +288,15 @@ class TestTheScopeAClientRegistersIsBounded(_Flow):
     default_scopes = None       # the default: ["*"], which is no ceiling
 
     def test_a_long_scope_is_refused(self):
-        r = self.register("monitoring " * 400)          # 4,400 characters
+        # names that differ: MCP SDK 2.4 folds a repeated name before the
+        # provider sees the scope, so only different names reach the bound
+        r = self.register(" ".join(f"scope{n}" for n in range(400)))          # 3,300 characters
         self.assertEqual(r.status_code, 400, r.text[:300])
         self.assertEqual(r.json()["error"], "invalid_client_metadata")
         self.assertEqual(self.provider._clients, {})
 
     def test_megabytes_of_names_are_refused(self):
-        r = self.register("a " * 1_000_000)
+        r = self.register(" ".join(f"a{n}" for n in range(30_000)))        # 200 kB, under the body limit
         self.assertEqual(r.status_code, 400, r.text[:300])
         self.assertEqual(self.provider._clients, {})
 
@@ -360,7 +362,7 @@ class TestItIsBoundedUnderACeilingToo(_Flow):
     default_scopes = '["monitoring"]'
 
     def test_a_long_scope_is_refused(self):
-        r = self.register("monitoring " * 400)
+        r = self.register(" ".join(f"scope{n}" for n in range(400)))
         self.assertEqual(r.status_code, 400, r.text[:300])
         self.assertEqual(self.provider._clients, {})
 

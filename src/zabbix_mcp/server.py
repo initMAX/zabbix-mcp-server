@@ -33,7 +33,7 @@ import threading
 import time
 from datetime import datetime, timezone, tzinfo, timedelta
 from pathlib import Path
-from typing import Annotated, Any, Iterable, Optional
+from typing import Annotated, Any, Callable, Iterable, Optional
 
 from pydantic import Field
 from mcp.server.mcpserver import MCPServer
