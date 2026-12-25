@@ -467,7 +467,8 @@ class TestTheOption(unittest.TestCase):
         from zabbix_mcp import server
         source = inspect.getsource(server)
         self.assertIn("persist=config.reporting.links_over_restart", source)
-        self.assertIn("directory=_report_directory()", source)
+        # over the data directory, except over stdio (test_restart_leftovers)
+        self.assertIn("else _report_directory()),", source)
 
 
 class TestTheSwitchInThePortal(_PortalCase):
