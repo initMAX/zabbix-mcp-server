@@ -22,6 +22,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -190,6 +191,50 @@ class TestAClosedSessionOfAnOlderLibraryHoldsNoPlace(unittest.TestCase):
         share._held["x"] = {"a", "b", "c", "gone"}
         self.assertEqual(share.held("x"), 2)
         self.assertEqual(share._held["x"], {"a", "c"})
+
+
+class TestASessionIsNotCountedTwiceWhileItsRequestEnds(unittest.TestCase):
+    """Between the answer of ``initialize`` and the return of its handler the
+    session was held and still "opening": with a share of 2 the second
+    session of a caller was refused (seen in CI as 200, 429, 200, 429)."""
+
+    def test_the_second_session_is_admitted_while_the_first_request_still_ends(self):
+        import asyncio
+        from zabbix_mcp import server as srv
+        table: dict = {}
+        statuses: list[int] = []
+
+        async def run() -> None:
+            hold = asyncio.Event()
+            n = 0
+
+            async def handler(scope, receive, send):
+                nonlocal n
+                n += 1
+                sid = f"s{n}"
+                table[sid] = object()
+                await send({"type": "http.response.start", "status": 200,
+                            "headers": [(b"mcp-session-id", sid.encode())]})
+                await send({"type": "http.response.body", "body": b""})
+                await hold.wait()               # the handler has answered and not returned
+
+            share = srv._SessionShare(handler, table, owner=lambda: "x")
+
+            async def send(message):
+                if message["type"] == "http.response.start":
+                    statuses.append(message["status"])
+
+            scope = {"type": "http", "headers": []}
+            tasks = []
+            for _ in range(3):
+                tasks.append(asyncio.ensure_future(share(scope, None, send)))
+                await asyncio.sleep(0.01)
+            hold.set()
+            await asyncio.gather(*tasks)
+
+        with unittest.mock.patch.object(srv, "_SESSIONS_PER_CALLER", 2):
+            asyncio.run(run())
+        self.assertEqual(statuses, [200, 200, 429])
 
 
 if __name__ == "__main__":

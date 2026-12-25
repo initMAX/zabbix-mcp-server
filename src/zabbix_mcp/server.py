@@ -6555,17 +6555,30 @@ class _SessionShare:
                         session_id = bytes(value).decode("latin-1")
                         if session_id in self._open:
                             self._held.setdefault(owner, set()).add(session_id)
+                            # counted as held from here on: counted as "opening"
+                            # too until the handler returned, the caller's next
+                            # request met one place less than it had
+                            opened()
             await send(message)
 
-        self._opening[owner] = self._opening.get(owner, 0) + 1
-        try:
-            await self._handler(scope, receive, noted)
-        finally:
+        still_opening = True
+
+        def opened() -> None:
+            nonlocal still_opening
+            if not still_opening:
+                return
+            still_opening = False
             left = self._opening.get(owner, 1) - 1
             if left > 0:
                 self._opening[owner] = left
             else:
                 self._opening.pop(owner, None)
+
+        self._opening[owner] = self._opening.get(owner, 0) + 1
+        try:
+            await self._handler(scope, receive, noted)
+        finally:
+            opened()
 
 
 def _share_sessions(mcp_server: Any) -> "_SessionShare | None":
