@@ -457,6 +457,9 @@ class ServerConfig:
     # Request statistics per MCP token (issue #116): counted per token, tool
     # and hour, kept this many days next to the audit log.
     usage_stats: bool = True
+    # Background tasks (report_generate run as a task) kept over a restart:
+    # one file per task in state/tasks. Off, a restart forgets every task.
+    tasks_over_restart: bool = True
     # The switch above every [zabbix.<name>].user_token. Off by default:
     # passing a caller's own Zabbix token through is something an operator
     # decides for the installation first and for a Zabbix server second.
@@ -1650,6 +1653,7 @@ def load_config(path: str | Path) -> AppConfig:
         health_check_interval=health_interval_raw,
         health_check_timeout=health_timeout_raw,
         usage_stats=usage_stats_raw,
+        tasks_over_restart=_bool_setting(server_raw, "tasks_over_restart", True, "[server]"),
         allow_user_token=_bool_setting(server_raw, "allow_user_token", False, "[server]"),
         mask_secrets=_bool_setting(server_raw, "mask_secrets", False, "[server]"),
         audit_tool_calls=_audit_tool_calls_setting(server_raw.get("audit_tool_calls", "writes")),

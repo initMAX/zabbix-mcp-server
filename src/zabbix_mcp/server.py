@@ -8320,7 +8320,26 @@ def run_server(
     # tasks/cancel are served as extension methods (tasks/list is gone per
     # the 2026-07-28 redesign).
     from zabbix_mcp.task_store import BoundedInMemoryTaskStore, build_tasks_extension
-    _task_store = BoundedInMemoryTaskStore()
+    # Tasks kept over a restart ([server] tasks_over_restart): one file per
+    # task in the state directory. Switched off, the files of an earlier run
+    # go, so nothing in them comes back when it is switched on again. Not
+    # over stdio: there every client starts a server of its own, and two of
+    # them would each take the other's running tasks for interrupted ones.
+    _task_files = None
+    if transport != "stdio":
+        from zabbix_mcp import paths as _task_paths
+        from zabbix_mcp.task_files import DIR_NAME as _TASKS_DIR_NAME, TaskFiles
+        _task_files = TaskFiles(_task_paths.state_dir() / _TASKS_DIR_NAME)
+        if not config.server.tasks_over_restart:
+            _task_files.remove_all()
+            _task_files = None
+        elif not _task_files.prepare():
+            _task_files = None
+    _task_store = BoundedInMemoryTaskStore(files=_task_files)
+    try:
+        _task_store.restore()
+    except Exception:  # noqa: BLE001 - the server starts without the tasks of before
+        logger.exception("Tasks: the tasks of before this start could not be brought back")
     _tasks_extension = build_tasks_extension(_task_store, set(_TASK_AUGMENTED_TOOLS))
 
     # SDK 2.0: host/port/transport_security moved out of the constructor -
@@ -8650,6 +8669,8 @@ def run_server(
                                 await asyncio.to_thread(usage_stats.flush)
                             await asyncio.to_thread(token_store.stop_activity_flush)
                             await asyncio.to_thread(watch.stop)
+                            # the tasks that ended in the last moments, on disk
+                            await asyncio.to_thread(_task_store.close, 5.0)
                             cleanup_task.cancel()
                             try:
                                 await cleanup_task

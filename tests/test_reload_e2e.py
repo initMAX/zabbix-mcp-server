@@ -716,7 +716,9 @@ class TestPortal(unittest.TestCase):
 
     def test_2_a_port_change_is_saved_and_shown_as_waiting(self):
         fields = {"host": "127.0.0.1", "port": "1", "transport": "http", "log_level": "info",
-                  "compact_output": "on", "usage_stats": "on", "response_max_chars": "50000", "health_check_interval": "10", "health_check_timeout": "2"}
+                  "compact_output": "on", "usage_stats": "on", "response_max_chars": "50000", "health_check_interval": "10", "health_check_timeout": "2",
+                  # as the page sends it: the switch is on unless the file says otherwise
+                  "tasks_over_restart": "true"}
         flash = self.portal.post("/settings/server", fields)
         self.assertIn("Waiting for a restart: Port.", flash)
         page = self.portal.get("/")

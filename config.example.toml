@@ -217,6 +217,21 @@ compact_output = true
 # usage_stats = true
 # usage_retention_days = 30
 
+# Keep background tasks over a restart of the server (default true; since
+# v1.51.2). A task is a tool call a client runs in the background and polls,
+# today report_generate. Each task is written to one file in state/tasks/ in
+# the data directory (mode 0600, the directory 0700), named by the SHA-256
+# digest of the task id, and deleted when the task expires. After a restart
+# or an upgrade a finished task still answers tasks/get and tasks/result for
+# the rest of its lifetime, to the caller that created it; a task that was
+# running is answered as failed, with the advice to submit it again. The
+# file of a finished task holds its result, which can be a whole report.
+# Set false to forget every task at every restart, as before (the files are
+# then deleted at the start). Not used with the stdio transport. In Docker
+# the data directory needs the "state" volume of docker-compose.yml to
+# outlive a recreated container. A change needs a restart.
+# tasks_over_restart = true
+
 # Which MCP tool calls get a row in the audit log (since v1.46; the Audit Log
 # page of the portal, action "tool_call"):
 #   "writes"  (default) every call of a tool that changes something

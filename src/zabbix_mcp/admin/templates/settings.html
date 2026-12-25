@@ -174,6 +174,19 @@
                 <div class="form-hint">Days the request statistics are kept (default: 30).</div>
             </div>
         </div>
+        <div class="settings-row">
+            <div class="settings-label"><span id="set-server-tasks-restart-label">Tasks Over a Restart</span> <span class="tooltip-icon" tabindex="0" data-tooltip="In config.toml: [server] tasks_over_restart. One file per task in state/tasks in the data directory, readable by the service account only and named by the SHA-256 digest of the task id. A file holds the result of its task, which can be a whole report, until the task expires.">&#x1F6C8;</span>{{ restart_mark('server', ['tasks_over_restart']) }}</div>
+            <div>
+                <label class="toggle-label">
+                    <span class="toggle">
+                        <input id="set-server-tasks-restart" aria-labelledby="set-server-tasks-restart-label set-server-tasks-restart-text" aria-describedby="set-server-tasks-restart-hint" type="checkbox" name="tasks_over_restart" value="true" {% if settings.tasks_over_restart is not defined or settings.tasks_over_restart %}checked{% endif %}>
+                        <span class="toggle-slider"></span>
+                    </span>
+                    <span id="set-server-tasks-restart-text">Keep background tasks when the server restarts</span>
+                </label>
+                <div class="form-hint" id="set-server-tasks-restart-hint">On, a client that polls a task (a report run in the background) gets its result after a restart or an upgrade too, and a task that was running is answered as failed with the advice to submit it again. Off, every task id of before a restart is unknown.</div>
+            </div>
+        </div>
         <div class="settings-row" id="audit-tool-calls">
             <div class="settings-label"><label for="set-server-audit-tool-calls">Tool Calls in the Audit Log</label> <span class="tooltip-icon" tabindex="0" data-tooltip="Which MCP tool calls get a row in the Audit Log: who called (the MCP token or OAuth client), which tool, which Zabbix server, under whose Zabbix identity, the outcome and the duration. Never the arguments or the answer. Writes only: every call of a tool that changes something. All: reads too, one row per call.">&#x1F6C8;</span>{{ restart_mark('server', ['audit_tool_calls']) }}</div>
             <div>

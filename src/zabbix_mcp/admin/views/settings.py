@@ -52,7 +52,7 @@ BOOL_KEYS = {"compact_output", "enabled", "update_check_enabled", "use_starttls"
              "mask_secrets", "traces", "metrics", "logs",
              "use_ssl", "download_urls", "links", "dynamic_registration_enabled", "register_write_tools", "strip_write_params",
              "validate_get_params", "schema_constraints", "reject_unknown_arguments", "verify_tls", "require_auth",
-             "persist_refresh_tokens", "sessions_over_restart", "links_over_restart"}
+             "persist_refresh_tokens", "sessions_over_restart", "links_over_restart", "tasks_over_restart"}
 
 # Map UI section names to actual config.toml section + allowed keys
 SECTION_CONFIG = {
@@ -60,7 +60,8 @@ SECTION_CONFIG = {
         "toml_section": "server",
         "allowed_keys": {"host", "port", "transport", "log_level", "log_file", "compact_output", "response_max_chars", "public_url", "timezone",
                          "health_check_interval", "health_check_timeout",
-                         "usage_stats", "usage_retention_days", "audit_tool_calls", "problem_min_severity"},
+                         "usage_stats", "usage_retention_days", "audit_tool_calls", "problem_min_severity",
+                         "tasks_over_restart"},
         "min_role": "admin",
     },
     "tls_access": {
@@ -588,6 +589,7 @@ def _stored_settings(config_path) -> tuple[dict, bool, dict[str, list[str]]]:
             # a quoted "false" is off, as the loader reads it: the page ticked
             # the box and Save wrote true
             settings["usage_stats"] = _parse_bool(server_cfg.get("usage_stats"), True) is not False
+            settings["tasks_over_restart"] = _parse_bool(server_cfg.get("tasks_over_restart"), True) is not False
             # 3 or "Not classified" in the file is the same setting: show it as the option it is
             from zabbix_mcp.config import shown_min_severity
             settings["problem_min_severity"] = shown_min_severity(

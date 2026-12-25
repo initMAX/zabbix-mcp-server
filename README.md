@@ -1051,12 +1051,21 @@ async def render_report(headers, hostgroupid, period="30d"):
             return payload  # contains base64-encoded PDF data URI
 ```
 
-Server-side limits on the in-memory task store:
+Server-side limits on the task store:
 
 - **Default TTL** when the client omits `ttl`: 1 hour
 - **TTL ceiling** (max client-supplied): 24 hours
 - **Soft cap** of 100 live tasks per server instance, 50 of one caller - past this, `create_task` returns a clear retryable error (`tasks_total` and `tasks_per_caller` under [Limits](#limits))
 - **Periodic cleanup** sweeps expired tasks every 5 minutes (no background memory growth during quiet periods)
+- **Owner only**: `tasks/get`, `tasks/result` and `tasks/cancel` answer the caller that created the task (the same MCP token, or the same person signed in over OAuth). To anybody else the task id is unknown.
+
+**A task outlives a restart** (since v1.51.2, `[server] tasks_over_restart`, on by default). Each task is written to one file in `state/tasks/` of the [data directory](INSTALL.md#data-directory) when it is created and again when it ends. After a restart, an upgrade or a recreated container (with the `state` volume):
+
+- a task that had **finished** (completed, failed or cancelled) answers `tasks/get` and `tasks/result` as before, for the rest of its lifetime. The time the server was down counts.
+- a task that was **running** is answered as `failed`, with a message that says the server was restarted while it ran and that the request has to be submitted again. Its work is not resumed.
+- the limits above hold for the tasks that come back as well; when they were lowered in the meantime, the newest tasks are kept.
+
+The files are mode 0600 in a directory of mode 0700. A file is named by the SHA-256 digest of the task id and does not contain the id, so a listing of the directory names no task. It does hold the result of its task (for `report_generate` the PDF) until the task expires, as the memory of the server does: set `tasks_over_restart = false` when results must not touch the disk; the files of an earlier run are then deleted at the start. A file that cannot be read back is deleted with one warning in the log and its task is unknown; a directory that cannot be written costs only the life over a restart. Not used with the stdio transport, where the client starts a server of its own.
 
 Ordinary clients (LLM clients, Inspector, anything that does not pass `task` on the call) keep getting the synchronous response unchanged - no behaviour change for them.
 
@@ -1425,6 +1434,7 @@ All available options with detailed descriptions are in [`config.example.toml`](
 <tr><td><code>mask_secrets</code></td><td>Replace the credentials stored in Zabbix (media type passwords, webhook tokens, a chat webhook URL saved as a media address, SNMP communities, PSKs, item and script passwords) by <code>********</code> in what the tools return (default: <code>false</code>: every answer is what Zabbix returned). While it is <code>true</code>, a write that sends the marker back is refused, and so is a configuration export that holds such a value. See <a href="docs/SECRET-MASKING.md">Secret masking</a></td></tr>
 <tr><td><code>audit_tool_calls</code></td><td>Which MCP tool calls get a row in the audit log: <code>"writes"</code> (default), <code>"all"</code> or <code>"off"</code>. See <a href="#audit-log">Audit log</a>. Since v1.46</td></tr>
 <tr><td><code>problem_min_severity</code></td><td>The lowest severity <code>problem_active_get</code> and <code>problem_history_get</code> return when the call names none: <code>"not_classified"</code>, <code>"information"</code>, <code>"warning"</code>, <code>"average"</code>, <code>"high"</code> or <code>"disaster"</code>. Empty (default) = no configured floor, the tools keep their built-in one (warning and above). See <a href="#problems-now-and-in-the-past">Problems: now and in the past</a></td></tr>
+<tr><td><code>tasks_over_restart</code></td><td>Keep background tasks over a restart (default: <code>true</code>): one file per task in <code>state/tasks/</code>, mode 0600, named by the SHA-256 digest of the task id. A finished task keeps its result for the rest of its lifetime; one that was running is answered as failed. <code>false</code> forgets every task at every restart. Needs a restart. See <a href="#tasks-api-for-long-running-tools">Tasks API</a></td></tr>
 <tr><td><code>usage_stats</code></td><td>Count requests per MCP token and tool for the Usage page (default: <code>true</code>). See <a href="#usage-statistics">Usage statistics</a></td></tr>
 <tr><td><code>usage_retention_days</code></td><td>Days the hourly request counts are kept (default: <code>30</code>, 1 to 3650)</td></tr>
 <tr><td><code>timezone</code></td><td>Zone for the <code>&lt;field&gt;_local</code> output fields and for date-times sent without a zone - IANA name (<code>Europe/London</code>), <code>UTC</code> or <code>system</code>. Fallback for every Zabbix server; <code>[zabbix.&lt;name&gt;].timezone</code> and <code>[tokens.&lt;id&gt;].timezone</code> override it. Empty (default) = ask Zabbix. See <a href="#time-zones">Time zones</a></td></tr>
