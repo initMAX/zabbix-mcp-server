@@ -51,7 +51,8 @@ LIST_KEYS = {"cors_origins", "allowed_hosts", "allowed_origins", "additional_hos
 BOOL_KEYS = {"compact_output", "enabled", "update_check_enabled", "use_starttls", "usage_stats", "allow_user_token",
              "mask_secrets", "traces", "metrics", "logs",
              "use_ssl", "download_urls", "links", "dynamic_registration_enabled", "register_write_tools", "strip_write_params",
-             "validate_get_params", "schema_constraints", "reject_unknown_arguments", "verify_tls", "require_auth"}
+             "validate_get_params", "schema_constraints", "reject_unknown_arguments", "verify_tls", "require_auth",
+             "persist_refresh_tokens"}
 
 # Map UI section names to actual config.toml section + allowed keys
 SECTION_CONFIG = {
@@ -113,7 +114,7 @@ SECTION_CONFIG = {
     "oauth": {
         "toml_section": "oauth",
         "allowed_keys": {"dynamic_registration_enabled", "default_scopes", "auth_code_ttl_seconds",
-                         "access_token_ttl_seconds", "refresh_token_ttl_seconds"},
+                         "access_token_ttl_seconds", "refresh_token_ttl_seconds", "persist_refresh_tokens"},
         "min_role": "admin",
     },
     "report_email": {
@@ -462,7 +463,8 @@ _TEMPLATE_KEYS = {
                "default_output": "chart_default_output"},
     "oauth": {"dynamic_registration_enabled": "oauth_dcr", "default_scopes": "oauth_default_scopes",
               "auth_code_ttl_seconds": "oauth_code_ttl", "access_token_ttl_seconds": "oauth_access_ttl",
-              "refresh_token_ttl_seconds": "oauth_refresh_ttl"},
+              "refresh_token_ttl_seconds": "oauth_refresh_ttl",
+              "persist_refresh_tokens": "oauth_persist"},
     "telemetry": {key: f"otel_{key}" for key in (
         "enabled", "protocol", "otlp_endpoint", "certificate_file", "client_certificate_file",
         "client_key_file", "traces", "metrics", "logs", "sample_ratio",
@@ -630,6 +632,7 @@ def _stored_settings(config_path) -> tuple[dict, bool, dict[str, list[str]]]:
             settings["oauth_code_ttl"] = _number("oauth", oauth_cfg, "auth_code_ttl_seconds", 600, "[oauth]")
             settings["oauth_access_ttl"] = _number("oauth", oauth_cfg, "access_token_ttl_seconds", 3600, "[oauth]")
             settings["oauth_refresh_ttl"] = _number("oauth", oauth_cfg, "refresh_token_ttl_seconds", 30 * 24 * 3600, "[oauth]")
+            settings["oauth_persist"] = _parse_bool(oauth_cfg.get("persist_refresh_tokens"), True) is not False
             # [charts] - chart links (#121)
             charts_cfg = dict(doc.get("charts", {})) if isinstance(doc.get("charts"), dict) else {}
             settings["chart_links"] = _parse_bool(charts_cfg.get("links"), False) is True

@@ -365,20 +365,29 @@ class TestSettingsThatWereInTheFileOnly(_PortalCase):
         page = self.client().get("/settings").text
         self.assertIn('action="/settings/oauth"', page)
         self.assertRegex(page, r'id="set-oauth-dcr"[^>]*checked', "self-registration is on unless the file says otherwise")
+        self.assertRegex(page, r'id="set-oauth-persist"[^>]*checked', "sign-ins are kept over a restart unless the file says otherwise")
         response = self.post("oauth", default_scopes="monitoring, extensions", access_token_ttl_seconds="900",
                              refresh_token_ttl_seconds="86400", auth_code_ttl_seconds="120")
         self.assertEqual(response.status_code, 303, self.flash(response))
         self.assertEqual(dict(self.doc()["oauth"]), {
             "dynamic_registration_enabled": False, "default_scopes": ["monitoring", "extensions"],
-            "access_token_ttl_seconds": 900, "refresh_token_ttl_seconds": 86400, "auth_code_ttl_seconds": 120})
+            "access_token_ttl_seconds": 900, "refresh_token_ttl_seconds": 86400, "auth_code_ttl_seconds": 120,
+            # a switch that was not sent is off, as for self-registration
+            "persist_refresh_tokens": False})
         loaded = config_mod.load_config(str(self.path)).oauth
+        self.assertFalse(loaded.persist_refresh_tokens)
         self.assertEqual((loaded.enabled, loaded.dynamic_registration_enabled, loaded.default_scopes),
                          (False, False, ["monitoring", "extensions"]))
         self.assertEqual((loaded.access_token_ttl_seconds, loaded.refresh_token_ttl_seconds, loaded.auth_code_ttl_seconds),
                          (900, 86400, 120))
         page = self.client().get("/settings").text
         self.assertNotRegex(page, r'id="set-oauth-dcr"[^>]*checked')
+        self.assertNotRegex(page, r'id="set-oauth-persist"[^>]*checked')
         self.assertIn('value="monitoring, extensions"', page)
+        response = self.post("oauth", default_scopes="*", access_token_ttl_seconds="900", refresh_token_ttl_seconds="86400",
+                             auth_code_ttl_seconds="120", persist_refresh_tokens="on")
+        self.assertEqual(response.status_code, 303, self.flash(response))
+        self.assertTrue(config_mod.load_config(str(self.path)).oauth.persist_refresh_tokens)
         self.assertIn('name="access_token_ttl_seconds" class="form-input" value="900"', page)
 
     def test_the_oauth_scopes_the_loader_takes_can_be_saved(self):

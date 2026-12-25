@@ -681,6 +681,10 @@ class OAuthConfig:
     auth_code_ttl_seconds: int = 600         # 10 min  (OAuth 2.1 §4.1.3)
     access_token_ttl_seconds: int = 3600     # 1 hour
     refresh_token_ttl_seconds: int = 30 * 24 * 3600  # 30 days, rotated
+    # Keep the refresh tokens over a restart, as SHA-256 digests in
+    # state/oauth-refresh-tokens.jsonl (issue #132). Off: every restart
+    # ends every OAuth sign-in, as before v1.51.2.
+    persist_refresh_tokens: bool = True
 
 
 @dataclass(frozen=True)
@@ -1720,6 +1724,7 @@ def load_config(path: str | Path) -> AppConfig:
         auth_code_ttl_seconds=_int_setting(oauth_raw, "auth_code_ttl_seconds", 600, "[oauth]"),
         access_token_ttl_seconds=_int_setting(oauth_raw, "access_token_ttl_seconds", 3600, "[oauth]"),
         refresh_token_ttl_seconds=_int_setting(oauth_raw, "refresh_token_ttl_seconds", 30 * 24 * 3600, "[oauth]"),
+        persist_refresh_tokens=_bool_setting(oauth_raw, "persist_refresh_tokens", True, "[oauth]"),
     )
 
     # ------------------------------------------------------------------

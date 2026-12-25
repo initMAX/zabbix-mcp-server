@@ -162,6 +162,8 @@ SETTINGS: dict[str, tuple[str, str, str]] = {
     "oauth.auth_code_ttl_seconds": (LIVE, "OAuth authorization code lifetime", ""),
     "oauth.access_token_ttl_seconds": (LIVE, "OAuth access token lifetime", ""),
     "oauth.refresh_token_ttl_seconds": (LIVE, "OAuth refresh token lifetime", ""),
+    "oauth.persist_refresh_tokens": (RESTART, "OAuth sign-ins kept over a restart",
+                                     "the file of refresh tokens is opened when the server starts"),
     # [admin] - not part of AppConfig, read from the file
     "admin.enabled": (RESTART, "Admin portal", "the portal is started with the server"),
     "admin.port": (RESTART, "Admin portal port", _SOCKET),

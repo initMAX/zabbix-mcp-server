@@ -60,6 +60,8 @@ What it does NOT do (deferred):
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import logging
 import secrets
 import threading
@@ -292,6 +294,73 @@ class _PendingAuthorization:
         self.browser_timezone: str | None = None
 
 
+def _token_digest(key: Any) -> str:
+    """The name of a refresh token in the file: the SHA-256 of the token. A
+    token that came back from the file is keyed by its digest as ``bytes``
+    until its client presents it, so the digest is at hand already."""
+    if isinstance(key, bytes):
+        return key.hex()
+    return hashlib.sha256(str(key).encode("utf-8")).hexdigest()
+
+
+class _Reported(OrderedDict):
+    """A table that tells of every entry put in and taken out.
+
+    The refresh tokens are changed in many places (rotation, revocation, a
+    removed client, a narrowed scope, a deleted user, the limits). Reporting
+    from the table itself means none of them can be missed, now or later:
+    a removal that did not reach the file would bring a revoked token back
+    at the next restart.
+    """
+
+    _MISSING = object()
+
+    def __init__(self, on_set: Any, on_delete: Any) -> None:
+        super().__init__()
+        self._on_set = on_set
+        self._on_delete = on_delete
+        #: while True nothing is reported (entries read from the file itself)
+        self.quiet = False
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        OrderedDict.__setitem__(self, key, value)
+        if not self.quiet:
+            self._on_set(key, value)
+
+    def __delitem__(self, key: Any) -> None:
+        OrderedDict.__delitem__(self, key)
+        if not self.quiet:
+            self._on_delete(key)
+
+    def pop(self, key: Any, default: Any = _MISSING) -> Any:
+        if key not in self:
+            if default is self._MISSING:
+                raise KeyError(key)
+            return default
+        value = OrderedDict.__getitem__(self, key)
+        self.__delitem__(key)
+        return value
+
+    def popitem(self, last: bool = True) -> tuple[Any, Any]:
+        if not self:
+            raise KeyError("the table is empty")
+        key = next(reversed(self)) if last else next(iter(self))
+        return key, self.pop(key)
+
+    def clear(self) -> None:
+        for key in list(self):
+            self.__delitem__(key)
+
+    def setdefault(self, key: Any, default: Any = None) -> Any:
+        if key not in self:
+            self[key] = default
+        return OrderedDict.__getitem__(self, key)
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        for key, value in dict(*args, **kwargs).items():
+            self[key] = value
+
+
 class ZmcpOAuthProvider:
     """OAuth 2.1 AS+RS for the Zabbix MCP server.
 
@@ -329,6 +398,9 @@ class ZmcpOAuthProvider:
             client that registers itself may have. A list with ``*`` in
             it, or none, is no ceiling. It also holds for the clients that
             registered themselves before it was narrowed (_hold_to_ceiling).
+        refresh_token_file: A ``RefreshTokenFile`` the refresh tokens are
+            kept in over a restart, as digests (``[oauth]
+            persist_refresh_tokens``). None: they live in memory only.
     """
 
     def __init__(
@@ -347,7 +419,9 @@ class ZmcpOAuthProvider:
         subject_check: Any = None,
         subject_fingerprint: Any = None,
         registration_scope_ceiling: Any = None,
+        refresh_token_file: Any = None,
     ) -> None:
+        self._refresh_file = refresh_token_file
         self._public_url = public_url.rstrip("/")
         # (subject, role) -> whether that portal user still exists with that role. A
         # token of a user deleted or given another role stops working at once.
@@ -406,8 +480,12 @@ class ZmcpOAuthProvider:
         # token -> AccessToken (with subject metadata)
         self._access_tokens: OrderedDict[str, AccessToken] = OrderedDict()
 
-        # refresh -> RefreshToken
-        self._refresh_tokens: OrderedDict[str, RefreshToken] = OrderedDict()
+        # refresh -> RefreshToken. With a file, a table that reports its
+        # changes to it; a token read from the file is keyed by its digest
+        # (bytes, which no presented token can equal) until it is presented.
+        self._refresh_tokens: OrderedDict[Any, RefreshToken] = (
+            _Reported(self._refresh_kept, self._refresh_gone) if refresh_token_file is not None
+            else OrderedDict())
 
         # access_token -> refresh_token (so revoke cascades)
         self._access_to_refresh: dict[str, str] = {}
@@ -420,7 +498,9 @@ class ZmcpOAuthProvider:
         # the entire chain (every access + refresh under that family)
         # and force the operator to re-authorize.
         # consumed_refresh_token -> family_id
-        self._consumed_refresh_tokens: OrderedDict[str, str] = OrderedDict()
+        self._consumed_refresh_tokens: OrderedDict[Any, str] = (
+            _Reported(self._consumed_kept, self._consumed_gone) if refresh_token_file is not None
+            else OrderedDict())
         # active_refresh_token -> family_id
         self._active_refresh_family: dict[str, str] = {}
         # live access_token -> family_id
@@ -430,7 +510,136 @@ class ZmcpOAuthProvider:
         self._family_tokens: dict[str, set[str]] = {}
         #: clients already named in the log as cut down to the ceiling
         self._ceiling_noted: set[str] = set()
+        #: refresh tokens taken over from the file at this start
+        self.restored_refresh_tokens = 0
+        self._restore_refresh_tokens()
         self._hold_to_ceiling()
+
+    # ------------------------------------------------------------------
+    # Refresh tokens kept over a restart (issue #132)
+    # ------------------------------------------------------------------
+
+    def _restore_refresh_tokens(self) -> None:
+        """Take the refresh tokens of the file in, as far as they still hold:
+        of a client that is registered, not expired. Who the token belongs to
+        and with which password is checked when it is presented, as for a
+        token that never left the memory."""
+        store = getattr(self, "_refresh_file", None)
+        if store is None:
+            return
+        active, used = store.load()
+        now = int(time.time())
+        tokens, consumed = self._refresh_tokens, self._consumed_refresh_tokens
+        tokens.quiet = consumed.quiet = True
+        try:
+            for digest, family in list(used.items())[-_MAX_LIVE_REFRESH_TOKENS:]:
+                consumed[bytes.fromhex(digest)] = family
+            for digest, record in active.items():
+                expires = record.get("e")
+                if record["c"] not in self._clients or (expires and expires < now):
+                    continue
+                if len(tokens) >= _MAX_LIVE_REFRESH_TOKENS:
+                    break
+                key = bytes.fromhex(digest)
+                tokens[key] = self._refresh_from_record("", record)
+                family = record.get("f")
+                if family:
+                    self._active_refresh_family[key] = family
+                    self._family_tokens.setdefault(family, set()).add(key)
+        finally:
+            tokens.quiet = consumed.quiet = False
+        self.restored_refresh_tokens = len(tokens)
+        # what was left out above leaves the file too, and a journal becomes short again
+        store.replace(
+            {_token_digest(key): self._record_of(key, token) for key, token in tokens.items()},
+            OrderedDict((_token_digest(key), family) for key, family in consumed.items()))
+        if tokens:
+            logger.info("OAuth: %d sign-in(s) kept over the restart (%s); each client gets a new "
+                        "access token with its refresh token.", len(tokens), store.path)
+
+    @staticmethod
+    def _refresh_from_record(token: str, record: dict[str, Any]) -> RefreshToken:
+        refresh = RefreshToken(token=token, client_id=record["c"], scopes=list(record["s"]),
+                               expires_at=record.get("e"))
+        object.__setattr__(refresh, "_subject", record.get("u") or "anonymous")
+        object.__setattr__(refresh, "_role", record.get("r") or "")
+        object.__setattr__(refresh, "_pwfp", record.get("p"))
+        object.__setattr__(refresh, "_timezone", _timezone_or_none(record.get("z")))
+        object.__setattr__(refresh, "_timezone_implicit", bool(record.get("zi")))
+        object.__setattr__(refresh, "_resource", record.get("a") or None)
+        return refresh
+
+    def _record_of(self, key: Any, refresh: RefreshToken) -> dict[str, Any]:
+        """What the file keeps of a refresh token: all a refresh checks, and
+        nothing that is a credential."""
+        return {
+            "c": str(refresh.client_id or ""),
+            "s": [str(s) for s in (refresh.scopes or [])],
+            "e": int(refresh.expires_at) if refresh.expires_at else None,
+            "u": str(getattr(refresh, "_subject", "") or ""),
+            "r": str(getattr(refresh, "_role", "") or ""),
+            "p": getattr(refresh, "_pwfp", None),
+            "z": getattr(refresh, "_timezone", None),
+            "zi": bool(getattr(refresh, "_timezone_implicit", False)),
+            "a": getattr(refresh, "_resource", None),
+            "f": self._active_refresh_family.get(key),
+        }
+
+    def _refresh_kept(self, key: Any, refresh: RefreshToken) -> None:
+        self._refresh_file.added(_token_digest(key), self._record_of(key, refresh))
+
+    def _refresh_gone(self, key: Any) -> None:
+        self._refresh_file.dropped(_token_digest(key))
+
+    def _consumed_kept(self, key: Any, family: Any) -> None:
+        self._refresh_file.used(_token_digest(key), family)
+
+    def _consumed_gone(self, key: Any) -> None:
+        self._refresh_file.forgotten(_token_digest(key))
+
+    def _file_batch(self) -> Any:
+        """Changes of the refresh tokens made inside reach the file together."""
+        store = getattr(self, "_refresh_file", None)
+        return store.batch() if store is not None else contextlib.nullcontext()
+
+    def _present_restored(self, refresh_token: str) -> None:
+        """A refresh token of before the restart is presented: put it under
+        its own name, as if it had never left the memory. Until now only its
+        digest was known."""
+        if getattr(self, "_refresh_file", None) is None or not isinstance(refresh_token, str):
+            return
+        key = hashlib.sha256(refresh_token.encode("utf-8")).digest()
+        with self._lock:
+            tokens = self._refresh_tokens
+            kept = tokens.get(key)
+            if kept is None:
+                return
+            refresh = self._refresh_from_record(refresh_token, self._record_of(key, kept))
+            tokens.quiet = True         # the file knows this token already
+            try:
+                del tokens[key]
+                tokens[refresh_token] = refresh
+            finally:
+                tokens.quiet = False
+            family = self._active_refresh_family.pop(key, None)
+            if family is not None:
+                self._active_refresh_family[refresh_token] = family
+                members = self._family_tokens.get(family)
+                if members is not None:
+                    members.discard(key)
+                    members.add(refresh_token)
+
+    def _consumed_family(self, refresh_token: str) -> tuple[bool, str | None]:
+        """(was used before, its family) of a presented refresh token, also
+        for one that was used before the restart."""
+        consumed = self._consumed_refresh_tokens
+        if refresh_token in consumed:
+            return True, consumed.get(refresh_token)
+        if getattr(self, "_refresh_file", None) is not None and isinstance(refresh_token, str):
+            key = hashlib.sha256(refresh_token.encode("utf-8")).digest()
+            if key in consumed:
+                return True, consumed.get(key)
+        return False, None
 
     # ------------------------------------------------------------------
     # Pending authorization plumbing (called from our /oauth/login view)
@@ -731,7 +940,7 @@ class ZmcpOAuthProvider:
 
     def _drop_grants(self, client_id: str, goes: Any) -> dict[str, int]:
         dropped = {"access tokens": 0, "refresh tokens": 0, "authorization codes": 0, "sign-ins in progress": 0}
-        with self._lock:
+        with self._lock, self._file_batch():
             for token, access in list(self._access_tokens.items()):
                 if access.client_id == client_id and goes(getattr(access, "scopes", None)):
                     self._drop_access(token)
@@ -1140,7 +1349,7 @@ class ZmcpOAuthProvider:
         # Under the lock a mint takes: a pair minted while this ran was put in
         # after the tables were read, and outlived the removal. (An object
         # built without its constructor has no lock and nothing that mints.)
-        with getattr(self, "_lock", None) or threading.RLock():
+        with getattr(self, "_lock", None) or threading.RLock(), self._file_batch():
             for store in (self._access_tokens, self._refresh_tokens, self._codes):
                 for key, entry in list(store.items()):
                     if str(getattr(entry, "_subject", "") or "") == subject:
@@ -1204,11 +1413,12 @@ class ZmcpOAuthProvider:
         # replaying.  Nuke the entire family (every access + refresh
         # token derived from the original grant) so the legitimate
         # client is forced to re-authenticate alongside the attacker.
-        if refresh_token in self._consumed_refresh_tokens:
-            family = self._consumed_refresh_tokens.get(refresh_token)
+        was_used, family = self._consumed_family(refresh_token)
+        if was_used:
             if family is not None:
                 self._revoke_family(family, reason="refresh_token_reuse_detected")
             return None
+        self._present_restored(refresh_token)
         rt = self._refresh_tokens.get(refresh_token)
         if rt is None:
             return None
@@ -1235,7 +1445,8 @@ class ZmcpOAuthProvider:
         for s in scopes or []:
             if s not in refresh_token.scopes:
                 raise TokenError("invalid_scope", f"scope '{s}' was not in the original grant")
-        with self._lock:
+        # the old token out, marked as used, and the new one in: on disk whole or not at all
+        with self._lock, self._file_batch():
             return self._rotate_refresh_token(client, refresh_token, scopes)
 
     def _rotate_refresh_token(self, client: OAuthClientInformationFull, refresh_token: RefreshToken,
@@ -1566,18 +1777,20 @@ class ZmcpOAuthProvider:
         # next pair for it: without it a token granted for another resource
         # server became one for this server at its first refresh.
         object.__setattr__(refresh, "_resource", resource or None)  # type: ignore[arg-type]
-        self._make_room_for_tokens(subject)
-        self._access_tokens[access_str] = access
-        self._refresh_tokens[refresh_str] = refresh
-        self._access_to_refresh[access_str] = refresh_str
-
         # Track the refresh-token family so a stolen-then-replayed token
         # can be detected (RFC 6819 §5.2.2.3).  A new family_id is minted
         # at the start of each authorization-code grant; refresh-token
         # rotation reuses the parent family.
         if family_id is None:
             family_id = _new_secret(16)
-        self._active_refresh_family[refresh_str] = family_id
+        with self._file_batch():
+            self._make_room_for_tokens(subject)
+            # the family first: the table reports the token to the file with it,
+            # and it is on disk before the pair is returned
+            self._active_refresh_family[refresh_str] = family_id
+            self._access_tokens[access_str] = access
+            self._refresh_tokens[refresh_str] = refresh
+        self._access_to_refresh[access_str] = refresh_str
         self._access_family[access_str] = family_id
         self._family_tokens.setdefault(family_id, set()).update({access_str, refresh_str})
 
@@ -1597,7 +1810,7 @@ class ZmcpOAuthProvider:
         rows in the audit log distinct from regular admin-initiated
         revokes.
         """
-        with self._lock:
+        with self._lock, self._file_batch():
             tokens = self._family_tokens.pop(family_id, set())
             n = 0
             for tok in tokens:

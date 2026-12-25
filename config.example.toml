@@ -622,6 +622,16 @@ compact_output = true
 # per-client via [oauth_clients.<id>].refresh_token_ttl_seconds.
 # refresh_token_ttl_seconds = 2592000
 #
+# Keep OAuth sign-ins over a restart of the server (default true). The
+# refresh tokens are written to state/oauth-refresh-tokens.jsonl in the data
+# directory as SHA-256 digests (mode 0600): a copy of the file signs nobody
+# in. After a restart or an upgrade a client carries on with its refresh
+# token; access tokens are not kept. Set false to end every OAuth sign-in at
+# every restart, as before v1.51.2 (the file is then deleted at the start).
+# In Docker the data directory needs the "state" volume of docker-compose.yml
+# to outlive a recreated container. A change needs a restart.
+# persist_refresh_tokens = true
+#
 # RFC 7591 dynamic client registration on /register. Set false to
 # lock the AS down to manually pre-registered clients only - new
 # clients must then be added by the operator, by writing an

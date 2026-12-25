@@ -1156,6 +1156,19 @@
             </div>
         </div>
         {% endfor %}
+        <div class="settings-row">
+            <div class="settings-label"><span id="set-oauth-persist-label">Sign-Ins Over a Restart</span> <span class="tooltip-icon" tabindex="0" data-tooltip="In config.toml: [oauth] persist_refresh_tokens. The file is state/oauth-refresh-tokens.jsonl in the data directory, readable by the service account only. It holds SHA-256 digests of refresh tokens, never a token: a copy of it signs nobody in.">&#x1F6C8;</span>{{ restart_mark('oauth', ['persist_refresh_tokens']) }}</div>
+            <div>
+                <label class="toggle-label">
+                    <span class="toggle">
+                        <input id="set-oauth-persist" aria-labelledby="set-oauth-persist-label set-oauth-persist-text" aria-describedby="set-oauth-persist-hint" type="checkbox" name="persist_refresh_tokens" {% if settings.oauth_persist is not defined or settings.oauth_persist %}checked{% endif %} {% if current_user_role != 'admin' %}disabled{% endif %}>
+                        <span class="toggle-slider"></span>
+                    </span>
+                    <span id="set-oauth-persist-text">Keep OAuth sign-ins when the server restarts</span>
+                </label>
+                <div class="form-hint" id="set-oauth-persist-hint">On, a client that signed in before a restart or an upgrade carries on with its refresh token. Off, every restart ends every OAuth sign-in and each person signs in again in a browser. A revoked client, a deleted user and a changed password end a sign-in either way.</div>
+            </div>
+        </div>
         {% if current_user_role == 'admin' %}
         <div style="margin-top:16px;">
             <button type="submit" class="btn btn-primary btn-sm">Save OAuth Settings</button>

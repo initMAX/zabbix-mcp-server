@@ -1,5 +1,28 @@
 # Changelog
 
+## v1.51.2 - 2026-12-25
+
+An OAuth sign-in now outlives a restart of the server. Until now every restart, upgrade or recreated container ended every OAuth sign-in, and a person had to sign in again in a browser before the client had its tools back.
+
+### Upgrading
+
+- **Nothing to change in `config.toml`.** The first restart into this version still ends the sign-ins made before it (they were in memory only); from then on they are kept.
+- **Docker: add the `state` volume** to a compose file written before this version, or the sign-ins are kept over `docker restart` only and lost when the container is recreated (an image upgrade): `- state:/etc/zabbix-mcp/state` under `volumes:` of the service and `state:` under the top-level `volumes:`. The `docker-compose.yml` of the repository has it.
+- **To keep the earlier behaviour** set `[oauth] persist_refresh_tokens = false` (portal: Settings - OAuth - Sign-Ins Over a Restart). The file is then deleted at the next start.
+
+### Added
+
+- **OAuth sign-ins are kept over a restart** ([#132](https://github.com/initMAX/zabbix-mcp-server/issues/132), proposed by @gorynychzmey). Refresh tokens are written to `state/oauth-refresh-tokens.jsonl` in the data directory, as SHA-256 digests with what a refresh checks (client, scopes, expiry, portal user, role, password fingerprint, time zone, audience, token family), mode 0600. After a restart the client's access token is refused, it presents its refresh token and gets a new pair; nobody signs in again. Access tokens and authorization codes stay in memory only. On by default, `[oauth] persist_refresh_tokens`, with a switch in the portal; a change needs a restart.
+  - A copy of the file signs nobody in: it holds no token, and a digest presented as a token is refused.
+  - What ends a sign-in ends it over a restart too: a revoked or removed client, a narrowed scope, a deleted or demoted user, a changed password, the expiry. Refresh tokens that were already used are kept as digests, so a replayed one still revokes its family.
+  - A rotation is on disk, the used token and the new one in one write, before the new pair is returned.
+  - A file that is damaged or that this server did not write is not used: the log says why, everybody signs in again and the file is written anew. A disk that cannot be written does not stop sign-ins; the file is removed rather than left without a change.
+- **Docker: a `state` volume** in `docker-compose.yml`, and the image creates `/etc/zabbix-mcp/state` owned by the service account. Stored charts (`state/charts`) outlive a recreated container with it as well.
+
+### Fixed
+
+- **A caller one session below `[limits] sessions_per_caller` was refused one session early** (HTTP 429) when its next `initialize` arrived while the previous one was still being answered: the new session was counted twice for that moment. Only visible with a limit of a few sessions; the default is 5,000.
+
 ## v1.51.1 - 2026-12-25
 
 A security release. It fixes a report against the admin portal of v1.51 (an operator could take over a token that reads `GET /metrics`) and what a full code audit made after it found: the same gap for OAuth clients, form pages that took a `HEAD` request for a submission, several ways a server could end up without authentication after a restart, and limits that were missing on what a caller without a login can make the server store.

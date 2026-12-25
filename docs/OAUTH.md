@@ -538,12 +538,45 @@ and a token scope do not apply these carried parts.
 | Registered clients | `[oauth_clients.<client_id>]` sections in `config.toml` (survive restart) |
 | Authorization codes | in-memory, 10-minute TTL |
 | Access tokens | in-memory, 1-hour TTL |
-| Refresh tokens | in-memory, 30-day TTL, rotated on each use |
+| Refresh tokens | in-memory and, as SHA-256 digests, in `state/oauth-refresh-tokens.jsonl` (survive restart); 30-day TTL, rotated on each use |
 
-Authorization codes and tokens vanish on server restart. That is by
-design - any in-flight session re-authorizes via the MCP client's
-auto-refresh logic; clients without refresh just trigger a fresh
-login. Refresh tokens are rotated per OAuth 2.1 §4.3.1.
+**A sign-in outlives a restart** (since v1.51.2, `[oauth] persist_refresh_tokens`,
+on by default). Authorization codes and access tokens vanish with the
+process; the client's next request is answered 401, it presents its refresh
+token and gets a new pair, without a person in a browser. Up to v1.51.1 the
+refresh tokens vanished too, and every restart or upgrade meant a new
+sign-in for everybody.
+
+What the file holds and what it does not:
+
+- **Only refresh tokens, and of each only the SHA-256 digest.** A refresh
+  token is 256 random bits, so the digest cannot be turned back, and
+  presenting a digest as a token is refused. A copy of the file signs
+  nobody in. The file is mode 0600, owned by the service account.
+- **What a refresh checks is stored with the digest:** client, scopes,
+  expiry, portal user, role, password fingerprint, time zone, audience and
+  token family. A deleted or demoted user, a changed password, a revoked
+  client and a narrowed scope end the sign-in after a restart exactly as
+  they do without one.
+- **Refresh tokens that were already used are stored too** (digest and
+  family), so a replayed one still revokes its family after a restart.
+- **A rotation is on disk before the new pair is returned**, the used token
+  and the new one in one write.
+- **A file that is damaged or was not written by this server is not used**:
+  everybody signs in again, the server logs why and writes the file anew.
+  When the file cannot be written (disk full), sign-ins keep working and the
+  file is removed rather than left without a change; the log says so.
+
+Set `persist_refresh_tokens = false` to keep the earlier behaviour; the
+file is deleted at the next start. The setting is in the portal under
+Settings - OAuth, and a change needs a restart.
+
+**Docker:** the file lives in `/etc/zabbix-mcp/state`. `docker restart`
+keeps it; a recreated container (an image upgrade) keeps it only with the
+`state` volume, which `docker-compose.yml` has since v1.51.2. Add
+`- state:/etc/zabbix-mcp/state` to a compose file written before that.
+
+Refresh tokens are rotated per OAuth 2.1 §4.3.1.
 
 ## Disabling OAuth
 

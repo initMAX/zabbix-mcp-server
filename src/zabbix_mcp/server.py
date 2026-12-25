@@ -8025,7 +8025,24 @@ def run_server(
                 if changed:
                     _rebaseline()
 
+            # Refresh tokens kept over a restart (issue #132): digests in the
+            # state directory. Switched off, a file of an earlier run goes, so
+            # nothing in it can come back when the option is switched on again.
+            from zabbix_mcp import paths as _paths
+            from zabbix_mcp.oauth_refresh_file import FILE_NAME as _REFRESH_FILE_NAME, RefreshTokenFile
+            _refresh_file = RefreshTokenFile(_paths.state_dir() / _REFRESH_FILE_NAME)
+            if config.oauth.persist_refresh_tokens:
+                try:
+                    _paths.ensure_dir(_paths.state_dir(), _paths.SUBDIR_MODES["state"])
+                except OSError as exc:
+                    logger.warning("OAuth: %s cannot be created (%s); sign-ins are lost at a restart.",
+                                   _paths.state_dir(), exc)
+            else:
+                _refresh_file.remove()
+                _refresh_file = None
+
             oauth_provider = ZmcpOAuthProvider(
+                refresh_token_file=_refresh_file,
                 public_url=server_url,
                 token_store=token_store,
                 login_path=config.oauth.login_path,
