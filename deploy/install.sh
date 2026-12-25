@@ -1501,6 +1501,7 @@ do_install() {
     setup_admin
     migrate_legacy_token
     migrate_report_templates
+    ensure_state_dir
     validate_config || exit 1
 
     echo
@@ -1691,6 +1692,7 @@ do_update() {
     setup_admin
     migrate_legacy_token
     migrate_report_templates
+    ensure_state_dir
     validate_config || exit 1
 
     # Restart service if running
@@ -2239,6 +2241,34 @@ is_legacy = true
             ok "Legacy auth_token migrated to [tokens.legacy]"
         fi
     fi
+}
+
+ensure_state_dir() {
+    # What the server keeps over a restart (OAuth and portal sign-ins, report
+    # links, tasks, stored charts, the last use of each token, the update
+    # check) lives in $CONFIG_DIR/state. The service account cannot create it
+    # where $CONFIG_DIR belongs to root (installations made before the
+    # installer handed the directory over), and the server then keeps all of
+    # it in memory with a warning in the log. Root creates nothing behind a
+    # link, and a directory that exists keeps what is in it.
+    local state_dir="$CONFIG_DIR/state"
+    if [[ -L "$state_dir" ]]; then
+        warn "$state_dir is a symbolic link - it is left as it is; the server uses it only if it leads to a directory the service account may write."
+        return 0
+    fi
+    if [[ -e "$state_dir" && ! -d "$state_dir" ]]; then
+        warn "$state_dir is not a directory - sign-ins, report links and tasks are lost at every restart until it is one."
+        return 0
+    fi
+    if [[ ! -d "$state_dir" ]]; then
+        # with its owner and mode in one step
+        install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0750 "$state_dir"
+        info "Created $state_dir (what the server keeps over a restart)"
+        return 0
+    fi
+    # the entry itself only: what is inside was written by the service
+    chown -h "$SERVICE_USER:$SERVICE_USER" "$state_dir"
+    [[ -L "$state_dir" ]] || chmod 750 "$state_dir"
 }
 
 migrate_report_templates() {
