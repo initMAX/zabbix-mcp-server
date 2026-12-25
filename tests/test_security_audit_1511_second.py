@@ -177,6 +177,21 @@ class TestTheLegacyTokenHasOneId(_Case):
         self.assertNotIn(digest, self.path.read_text())
 
 
+class TestAClosedSessionOfAnOlderLibraryHoldsNoPlace(unittest.TestCase):
+    """MCP SDK 2.0 keeps a session closed with DELETE in ``_server_instances``,
+    marked ``is_terminated``; counted, it held a place until the restart."""
+
+    def test_a_terminated_session_is_not_counted(self):
+        from types import SimpleNamespace
+        from zabbix_mcp.server import _SessionShare
+        table = {"a": SimpleNamespace(is_terminated=False), "b": SimpleNamespace(is_terminated=True),
+                 "c": object()}
+        share = _SessionShare(lambda *a: None, table, owner=lambda: "x")
+        share._held["x"] = {"a", "b", "c", "gone"}
+        self.assertEqual(share.held("x"), 2)
+        self.assertEqual(share._held["x"], {"a", "c"})
+
+
 if __name__ == "__main__":
     unittest.main()
 

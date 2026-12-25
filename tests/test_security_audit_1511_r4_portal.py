@@ -49,6 +49,7 @@ import os
 import re
 import socket
 import stat
+import shutil
 import subprocess
 import sys
 import unittest
@@ -1232,7 +1233,11 @@ class TestTheReleaseJobsPublishTheCommitThatWasChecked(unittest.TestCase):
         job = self.jobs()["pypi"]
         script = job[job.index("          set -euo pipefail\n          [ -n"):job.index("      - uses: actions/setup-python")]
         script = "\n".join(line[10:] for line in script.splitlines())
-        repo = Path(self.enterContext(__import__("tempfile").TemporaryDirectory()))
+        if shutil.which("git") is None:
+            self.skipTest("git is not installed here (the image the suite runs in has none)")
+        held = __import__("tempfile").TemporaryDirectory()       # enterContext needs Python 3.11
+        self.addCleanup(held.cleanup)
+        repo = Path(held.name)
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(repo)]
         subprocess.run([*git, "init", "-q"], check=True)
         subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "one"], check=True)

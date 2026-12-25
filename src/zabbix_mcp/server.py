@@ -6502,7 +6502,11 @@ class _SessionShare:
         ids = self._held.get(owner)
         if not ids:
             return 0
-        ids.intersection_update(self._open.keys())
+        # an older MCP library (2.0) keeps a session its client closed in the
+        # table, marked as terminated: it holds no place either
+        ids.intersection_update(
+            sid for sid, transport in list(self._open.items())
+            if not getattr(transport, "is_terminated", False))
         if not ids:
             del self._held[owner]
         return len(ids)

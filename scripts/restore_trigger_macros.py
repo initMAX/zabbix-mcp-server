@@ -852,7 +852,9 @@ def arguments(argv: list[str] | None = None) -> Any:
     parser.add_argument("--days", type=int, default=60, metavar="N", help="how far back to read (default 60)")
     parser.add_argument("--user", metavar="NAME", help="only the updates made by this Zabbix user")
     parser.add_argument("--restore", action="store_true", help="write the earlier expressions back")
-    args = parser.parse_args(argv)
+    # intermixed: before Python 3.12 a plain parse gives CREDENTIALS only what stands
+    # right after URL, and "URL --restore TOKEN" was refused as an unknown argument
+    args = parser.parse_intermixed_args(argv)
     if len(args.credentials) > 2:
         parser.error("give URL TOKEN, or URL USER PASSWORD")
     if args.login is not None and args.credentials:
