@@ -1097,7 +1097,6 @@ async def server_restart(request: Request) -> Response:
                  else "Your session ended. Sign in again."}, status_code=403)
         return RedirectResponse("/servers", status_code=303)
 
-    import os
     import threading
 
     # The portal lives in the process that is about to exit: if config.toml
@@ -1124,18 +1123,17 @@ async def server_restart(request: Request) -> Response:
     admin_app.restart_needed = False
     client_ip = request.client.host if request.client else ""
     write_audit("server_restart", user=session.user, ip=client_ip)
-    logger.info("Restart requested by %s — exiting process to trigger respawn", session.user)
+    logger.info("Restart requested by %s - stopping the process so that it is started again", session.user)
 
-    # Exit after a short delay so the HTTP response gets flushed first.
-    # os._exit bypasses Python cleanup (atexit, finally), which is fine
-    # since we are about to be respawned. Logs that matter were already
-    # flushed by the logger above.
-    def _exit() -> None:
-        import time
-        time.sleep(1)
-        os._exit(1)
-
-    threading.Thread(target=_exit, daemon=True).start()
+    # The process still ends with os._exit(1) (see above for the status), but
+    # no longer on the spot: that lost what the usage statistics and the
+    # token activity had counted since their last write (up to 30 seconds)
+    # and cut every running call. zabbix_mcp.stopping waits a second so that
+    # this answer goes out, stops the listeners as a stop signal does, lets
+    # the orderly stop write its files, and ends the process after a few
+    # seconds whatever is still running: the button always restarts.
+    from zabbix_mcp import stopping
+    threading.Thread(target=stopping.restart, name="zabbix-mcp-restart", daemon=True).start()
     return JSONResponse({"status": "restarting"})
 
 

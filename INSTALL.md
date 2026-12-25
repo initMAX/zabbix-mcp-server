@@ -143,7 +143,7 @@ sudo ./deploy/install.sh [COMMAND] [OPTIONS]
 | `/etc/zabbix-mcp/assets/` | Uploaded logos |
 | `/etc/zabbix-mcp/tls/` | TLS certificates and keys |
 | `/etc/zabbix-mcp/templates/` | Custom report templates |
-| `/etc/zabbix-mcp/state/` | Update-check cache (`version-cache.json`), stored charts (`charts/`) and the digests of OAuth refresh tokens (`oauth-refresh-tokens.jsonl`), each created on first use |
+| `/etc/zabbix-mcp/state/` | Update-check cache (`version-cache.json`), stored charts (`charts/`), the digests of OAuth refresh tokens (`oauth-refresh-tokens.jsonl`) and the last use of each MCP token (`token-activity.json`), each created on first use |
 | `/etc/logrotate.d/zabbix-mcp` | Logrotate config (`/etc/logrotate.d/zabbix-mcp-server` before v1.42; moved by the next install or update, because that path belongs to the Zabbix 8.0 package of the same name) |
 
 ### Data directory

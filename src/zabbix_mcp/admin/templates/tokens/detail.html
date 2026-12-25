@@ -215,8 +215,8 @@
             </div>
             {% endif %}
             <div class="settings-row" style="grid-template-columns: 140px 1fr;">
-                <div class="settings-label">Since the start</div>
-                <div><strong>{{ token.use_count | default(0) }}</strong> authenticated {{ 'request' if (token.use_count | default(0)) == 1 else 'requests' }}</div>
+                <div class="settings-label">In Total</div>
+                <div><strong>{{ token.use_count | default(0) }}</strong> authenticated {{ 'request' if (token.use_count | default(0)) == 1 else 'requests' }}{% if token.use_count and token.use_count_since %} since <time datetime="{{ token.use_count_since }}" class="js-local-time">{{ token.use_count_since }}</time>{% endif %}</div>
             </div>
             <div class="settings-row" style="grid-template-columns: 140px 1fr;">
                 <div class="settings-label">Last Used</div>

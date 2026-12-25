@@ -1146,6 +1146,13 @@ class AdminApp:
 
     async def _admin_health(self, request: Request) -> Response:
         """Health check endpoint — no auth required."""
+        from zabbix_mcp import stopping
+        if stopping.restarting():
+            # The restart dialog polls this to learn that the server is back.
+            # The process that is stopping gets a few seconds to finish its
+            # calls and must not be taken for the new one.
+            return JSONResponse({"status": "restarting", "portal": "admin", "version": __version__},
+                                status_code=503, headers={"Retry-After": "2"})
         return JSONResponse({"status": "ok", "portal": "admin", "version": __version__})
 
     async def _mcp_status(self, request: Request) -> Response:

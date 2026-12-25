@@ -26,6 +26,7 @@ import re
 import hashlib
 import hmac
 import logging
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -251,10 +252,13 @@ class TokenInfo:
     # consent, not written by an operator: it then ranks below the
     # Zabbix entry's and ``[server]``'s zone instead of above them.
     timezone_implicit: bool = False
-    # Runtime stats (in-memory only, not persisted)
+    # What the token did: counted in memory and, over HTTP, kept over a
+    # restart in state/token-activity.json (zabbix_mcp.token_activity).
     last_used_at: str | None = None
     last_used_ip: str | None = None
     use_count: int = 0
+    # when the counting of use_count began (ISO 8601, UTC); None while 0
+    use_count_since: str | None = None
 
     @property
     def is_expired(self) -> bool:
@@ -291,6 +295,15 @@ class TokenStore:
         #: called with the reason when a token is refused; None while nobody
         #: counts (zabbix_mcp.observability)
         self.on_rejected: Any = None
+        # Last use over a restart (zabbix_mcp.token_activity). None: memory only.
+        self._activity: Any = None
+        #: token id -> entry of a token that is not loaded at the moment (read
+        #: from the file, or gone at a reload): given back to a token with the
+        #: same id and secret, forgotten after KEEP_UNKNOWN_SECONDS
+        self._idle: dict[str, dict[str, Any]] = {}
+        self._activity_dirty = False
+        self._activity_stop = threading.Event()
+        self._activity_thread: threading.Thread | None = None
 
     def rejected(self, reason: str) -> None:
         """A request came with a token that is refused, for the metrics."""
@@ -446,6 +459,9 @@ class TokenStore:
                     info.last_used_at = existing.last_used_at
                     info.last_used_ip = existing.last_used_ip
                     info.use_count = existing.use_count
+                    info.use_count_since = existing.use_count_since
+                else:
+                    self._give_back(info)
 
                 new_tokens[token_hash] = info
                 new_by_id[token_id] = info
@@ -458,6 +474,15 @@ class TokenStore:
                 logger.error("Token '%s' could not be loaded and is skipped: %s: %s",
                              token_id, type(exc).__name__, exc)
 
+        if self._activity is not None:
+            # A token that is gone from this load (deleted, or skipped for a
+            # line that does not load) keeps its numbers for a while: they
+            # are back when the same token is.
+            for token_id, old in self._by_id.items():
+                kept = new_by_id.get(token_id)
+                if old.use_count and (kept is None or kept.token_hash != old.token_hash):
+                    self._idle[token_id] = self._entry_of(old)
+                    self._activity_dirty = True
         self._tokens = new_tokens
         self._by_id = new_by_id
         logger.info("Loaded %d tokens from config", len(new_tokens))
@@ -484,6 +509,12 @@ class TokenStore:
             read_only=False,
             is_legacy=True,
         )
+        existing = self._by_id.get("_legacy")
+        if existing is not None and existing.token_hash == token_hash:
+            info.last_used_at, info.last_used_ip = existing.last_used_at, existing.last_used_ip
+            info.use_count, info.use_count_since = existing.use_count, existing.use_count_since
+        else:
+            self._give_back(info)
         self._tokens[token_hash] = info
         self._by_id["_legacy"] = info
         logger.info("Loaded legacy auth token")
@@ -568,10 +599,109 @@ class TokenStore:
         # Update runtime stats
         info.use_count += 1
         info.last_used_at = datetime.now(timezone.utc).isoformat()
+        if info.use_count_since is None:
+            info.use_count_since = info.last_used_at
         if client_ip:
             info.last_used_ip = client_ip
+        # written by the flush thread, never here: a request does not wait for the disk
+        self._activity_dirty = True
 
         return info
+
+    # -- last use over a restart ---------------------------------------------
+
+    def keep_activity(self, activity_file: Any) -> None:
+        """Keep last use, last address and the count of every token in
+        *activity_file* (``token_activity.TokenActivityFile``) and take over
+        what an earlier run of the server wrote there. Call it before the
+        tokens are loaded, or after: both give the tokens their numbers."""
+        self._activity = activity_file
+        self._idle.update(activity_file.load())
+        for info in list(self._by_id.values()):
+            if not info.use_count:
+                self._give_back(info)
+
+    @staticmethod
+    def _entry_of(info: TokenInfo) -> dict[str, Any]:
+        from zabbix_mcp.token_activity import secret_mark
+        return {"at": info.last_used_at, "ip": info.last_used_ip, "n": info.use_count,
+                "since": info.use_count_since, "k": secret_mark(info.token_hash)}
+
+    def _give_back(self, info: TokenInfo) -> None:
+        """The numbers kept for the id of *info*, if they are of this very
+        secret: a token that got a new secret, or another token created under
+        the id of a deleted one, starts from nothing."""
+        entry = self._idle.get(info.id)
+        if entry is None:
+            return
+        from zabbix_mcp.token_activity import secret_mark
+        if not hmac.compare_digest(str(entry.get("k", "")), secret_mark(info.token_hash)):
+            return
+        del self._idle[info.id]
+        info.last_used_at = entry.get("at")
+        info.last_used_ip = entry.get("ip")
+        info.use_count = int(entry.get("n") or 0)
+        info.use_count_since = entry.get("since")
+
+    def activity_entries(self) -> dict[str, dict[str, Any]]:
+        """What the file holds after the next write: every loaded token that
+        was used, and for a while the tokens that are not loaded."""
+        from zabbix_mcp.token_activity import KEEP_UNKNOWN_SECONDS, MAX_ENTRIES, parse_time
+        oldest = datetime.now(timezone.utc).timestamp() - KEEP_UNKNOWN_SECONDS
+        entries: dict[str, dict[str, Any]] = {}
+        for token_id, entry in list(self._idle.items()):
+            used = parse_time(entry.get("at"))
+            if used is None or used.timestamp() < oldest:
+                self._idle.pop(token_id, None)
+            else:
+                entries[token_id] = entry
+        for info in list(self._by_id.values()):
+            if info.use_count and info.last_used_at:
+                entries[info.id] = self._entry_of(info)
+            else:
+                # the id belongs to a token that was never used: an older
+                # entry under it is of another secret and is not shown again
+                entries.pop(info.id, None)
+        if len(entries) > MAX_ENTRIES:
+            # the most recently used ones stay (ISO times of one zone sort as text)
+            newest = sorted(entries, key=lambda token_id: str(entries[token_id].get("at")), reverse=True)
+            entries = {token_id: entries[token_id] for token_id in newest[:MAX_ENTRIES]}
+        return entries
+
+    def flush_activity(self) -> None:
+        """Write what changed since the last write. Never raises."""
+        activity = self._activity
+        if activity is None or not self._activity_dirty:
+            return
+        # cleared first: a request that comes during the write is written next time
+        self._activity_dirty = False
+        try:
+            written = activity.write(self.activity_entries())
+        except Exception:  # noqa: BLE001 - nothing about a token depends on this file
+            logger.exception("Token activity: write failed")
+            written = False
+        if not written:
+            self._activity_dirty = True
+
+    def start_activity_flush(self, seconds: float | None = None) -> None:
+        """Write the activity every *seconds* (default: the module's
+        FLUSH_SECONDS) in a daemon thread, until ``stop_activity_flush``."""
+        if self._activity is None or self._activity_thread is not None:
+            return
+        from zabbix_mcp.token_activity import FLUSH_SECONDS
+        wait = FLUSH_SECONDS if seconds is None else seconds
+
+        def _run() -> None:
+            while not self._activity_stop.wait(wait):
+                self.flush_activity()
+
+        self._activity_thread = threading.Thread(target=_run, name="zabbix-mcp-token-activity", daemon=True)
+        self._activity_thread.start()
+
+    def stop_activity_flush(self) -> None:
+        """End the thread and write what is left."""
+        self._activity_stop.set()
+        self.flush_activity()
 
     def list_tokens(self) -> list[TokenInfo]:
         """Return all tokens (for admin UI)."""

@@ -5808,6 +5808,15 @@ class _StopNotificationStreams:
 _UVICORN_SERVERS: list[Any] = []
 
 
+def _stop_listeners() -> None:
+    """Tell every uvicorn server of this process to stop, as a stop signal
+    does: no new connections, running requests get ``_STOP_GRACE_SECONDS``
+    (the caller decides how long it waits for that), then the lifespan ends
+    and ``run_server`` writes what it writes at a stop."""
+    for server in list(_UVICORN_SERVERS):
+        server.should_exit = True
+
+
 def _reload_tls(cert: str, key: str) -> int:
     """Load *cert* / *key* into the running servers; new connections get them.
 
@@ -7816,6 +7825,20 @@ def run_server(
     # Initialize token store (multi-token auth)
     from zabbix_mcp.token_store import TokenStore, MultiTokenVerifier
     token_store = TokenStore()
+    if transport in ("http", "sse"):
+        # Last use of each token is kept over a restart (state/token-activity.json):
+        # "Never" on the Tokens page must mean never, not "not since the restart".
+        try:
+            from zabbix_mcp import paths as _activity_paths
+            from zabbix_mcp.token_activity import FILE_NAME as _ACTIVITY_FILE_NAME, TokenActivityFile
+            try:
+                _activity_paths.ensure_dir(_activity_paths.state_dir(), _activity_paths.SUBDIR_MODES["state"])
+            except OSError as exc:
+                logger.warning("Token activity: %s cannot be created (%s); \"Last Used\" is lost at a restart.",
+                               _activity_paths.state_dir(), exc)
+            token_store.keep_activity(TokenActivityFile(_activity_paths.state_dir() / _ACTIVITY_FILE_NAME))
+        except Exception:  # noqa: BLE001 - a display in the portal never stops a start
+            logger.exception("Token activity is not kept over a restart")
 
     # Load tokens from [tokens.*] config sections
     # Whether the file asks for token authentication, whatever came of
@@ -8612,6 +8635,7 @@ def run_server(
                             # this is the last place to write what was counted
                             if usage_stats is not None:
                                 await asyncio.to_thread(usage_stats.flush)
+                            await asyncio.to_thread(token_store.stop_activity_flush)
                             await asyncio.to_thread(watch.stop)
                             cleanup_task.cancel()
                             try:
@@ -8711,6 +8735,17 @@ def run_server(
             health_monitor.start()
             if usage_stats is not None:
                 usage_stats.start()
+            token_store.start_activity_flush()
+            # The Restart button of the portal (zabbix_mcp.stopping) stops the
+            # listeners as a signal does and lets the stop below run; these
+            # are what it writes itself when a running call holds that up.
+            # Not client_manager.close(): calls may still be running then.
+            from zabbix_mcp import stopping as _stopping
+            if usage_stats is not None:
+                _stopping.on_stop("usage statistics", usage_stats.flush)
+            _stopping.on_stop("token activity", token_store.flush_activity)
+            _stopping.on_stop("telemetry", watch.stop)
+            _stopping.on_drain(_stop_listeners)
             logger.info("#### Zabbix MCP Server started successfully ####")
             _serve(asgi_app, uvicorn_kwargs, notification_streams)
         else:
@@ -8721,5 +8756,11 @@ def run_server(
     finally:
         if usage_stats is not None:
             usage_stats.flush()         # what was counted since the last write
+        token_store.stop_activity_flush()
         watch.stop()
         client_manager.close()
+        if transport in ("http", "sse"):
+            # after a restart asked for in the portal this ends the process
+            # with the status that makes the service manager start it again
+            from zabbix_mcp import stopping as _stopping_done
+            _stopping_done.stop_finished()
