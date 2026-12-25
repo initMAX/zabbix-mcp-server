@@ -124,7 +124,9 @@ async def dashboard(request: Request) -> Response:
     # the newest 20, rotated files included (the same reader as the Audit Log page)
     try:
         from zabbix_mcp.admin.views.audit import _read_audit_entries
-        recent_audit, _total = _read_audit_entries(limit=20)
+        import asyncio
+        # the end of the log only, and off the event loop (see _audit_records)
+        recent_audit, _total = await asyncio.to_thread(_read_audit_entries, limit=20, newest_only=20)
     except Exception:  # noqa: BLE001 - the dashboard is shown without it
         recent_audit = []
 

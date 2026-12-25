@@ -78,6 +78,7 @@ class TestEverySettingIsClassified(unittest.TestCase):
         "telemetry": config_mod.TelemetryConfig,
         "admin.ai": config_mod.AdminAIConfig,
         "oauth": config_mod.OAuthConfig,
+        "limits": config_mod.LimitsConfig,
     }
 
     def _fields(self) -> set[str]:

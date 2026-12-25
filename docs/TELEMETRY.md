@@ -60,7 +60,7 @@ The path is on the MCP port, behind the same checks as everything else there: `a
 ## The series
 
 ```text
-zabbix_mcp_build_info{version="1.51"} 1
+zabbix_mcp_build_info{version="1.51.1"} 1
 zabbix_mcp_tool_calls_total{caller="Zabbix monitoring",kind="token",tool="host_get",result="ok"} 288
 zabbix_mcp_tool_calls_total{caller="Zabbix monitoring",kind="token",tool="host_get",result="error"} 0
 zabbix_mcp_tool_duration_seconds_bucket{tool="host_get",le="0.1"} 270

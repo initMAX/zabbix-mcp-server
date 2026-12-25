@@ -57,6 +57,8 @@ RECENT_CALLS = 500
 FLUSH_SECONDS = 30.0
 #: how many different callers are kept per day; a caller beyond that is counted as "(other)"
 MAX_CALLERS = 2000
+#: the longest name of a portal user written next to an OAuth client (subject_of)
+SUBJECT_MAX_CHARS = 120
 OTHER = "(other)"
 
 _FILE_RE = re.compile(r"^usage-(\d{4}-\d{2}-\d{2})\.json$")
@@ -296,10 +298,16 @@ class UsageStats:
 
     def flush(self) -> None:
         """Write the days that changed; drop the days beyond the retention."""
-        if self.directory is None:
+        if self.directory is None or not self._owner:
+            # Nothing is written (no directory, or another server instance
+            # writes it), but what is kept in memory is still pruned: without
+            # that it grew for the life of the process, and after MAX_CALLERS
+            # ids every new caller was counted as "(other)".
+            try:
+                self._prune_memory()
+            except Exception:  # noqa: BLE001
+                logger.exception("Usage statistics: prune failed")
             return
-        if not self._owner:
-            return          # another server instance writes this directory
         dirty: dict[str, dict[str, list[int]]] = {}
         callers = None
         try:
@@ -321,7 +329,7 @@ class UsageStats:
             if not dirty and callers is None and self._writable:
                 self._prune_files(cutoff)
                 return
-            self.directory.mkdir(parents=True, exist_ok=True)
+            _make_private_dir(self.directory)
             for day, buckets in dirty.items():
                 self._write(self.directory / f"usage-{day}.json", {"day": day, "buckets": buckets})
             if callers is not None:
@@ -342,15 +350,30 @@ class UsageStats:
         except Exception:  # noqa: BLE001
             logger.exception("Usage statistics: flush failed")
 
+    def _prune_memory(self) -> None:
+        """Drop the days and the callers beyond the retention from memory."""
+        limit = time.time() - self.retention_days * 86400
+        cutoff = _day(limit)
+        with self._lock:
+            for day in [d for d in self._days if d < cutoff]:
+                del self._days[day]
+                self._dirty.discard(day)
+            for cid in [c for c, info in self._callers.items() if (info.get("last") or 0) < limit]:
+                del self._callers[cid]
+
     @staticmethod
     def _write(path: Path, data: dict) -> None:
         tmp = path.with_name(path.name + ".tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, separators=(",", ":"))
+        # Created with its final mode and only if it is not there: opened by
+        # name under the process umask, the file was readable by others until
+        # the chmod, and a link somebody placed at this name was written through.
         try:
-            os.chmod(tmp, 0o640)
-        except OSError:
-            pass  # chmod not permitted here: the file keeps the mode it was created with
+            os.unlink(tmp)          # what an interrupted write left behind
+        except FileNotFoundError:
+            pass
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o640)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, separators=(",", ":"))
         os.replace(tmp, path)
 
     def _prune_files(self, cutoff: str) -> None:
@@ -371,7 +394,7 @@ class UsageStats:
         except ImportError:         # Windows: no lock, as before
             return
         try:
-            self.directory.mkdir(parents=True, exist_ok=True)
+            _make_private_dir(self.directory)
             handle = open(self.directory / ".lock", "a")
         except OSError:
             return                  # not writable: flush() reports it
@@ -426,6 +449,33 @@ class UsageStats:
                                                "last": info.get("last") if isinstance(info.get("last"), (int, float)) else None}
         except Exception:  # noqa: BLE001 - the names are a nicety; the ids are in the buckets
             pass
+
+
+def _make_private_dir(directory: Path) -> None:
+    """Create *directory* for the service user and its group only (0750). One
+    that exists is left as it is."""
+    if directory.is_dir():
+        return
+    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(directory, 0o750)
+    except OSError:
+        pass  # chmod not permitted here: the directory is used as it is
+
+
+def subject_of(token_info: Any) -> str | None:
+    """The portal user behind an OAuth access token, or None.
+
+    ``caller_of`` names the OAuth client, which is what the statistics count
+    by. Several users can sign in through one client, so a record of who did
+    something (the audit log) needs this next to it.
+    """
+    token_id = str(getattr(token_info, "id", "") or "")
+    name = str(getattr(token_info, "name", "") or "")
+    if not token_id.startswith("oauth:") or not name.startswith(token_id + ":"):
+        return None
+    subject = clean_id(name[len(token_id) + 1:], SUBJECT_MAX_CHARS)
+    return subject if subject and subject != ANONYMOUS else None
 
 
 def _local_offset() -> int:

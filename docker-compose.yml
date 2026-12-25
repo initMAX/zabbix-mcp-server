@@ -31,6 +31,13 @@ services:
     env_file:
       - path: .env
         required: false
+    # MCP_AUTH_TOKEN is always defined in the container, empty when .env does
+    # not set it. It is used only where config.toml refers to it
+    # (auth_token = "${MCP_AUTH_TOKEN}"). There an empty value is a
+    # configuration error while nothing else authenticates clients (no
+    # [tokens.*], no OAuth): the server does not start without the token the
+    # file asks for. Without that line (the default) no token is required;
+    # requests a browser sends under a foreign host name are then refused.
     environment:
       - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN:-}
       - ADMIN_PORT=${ADMIN_PORT:-9090}

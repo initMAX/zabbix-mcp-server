@@ -40,6 +40,7 @@ from __future__ import annotations
 import fnmatch
 import logging
 import re
+import secrets
 import smtplib
 import ssl
 import time
@@ -80,7 +81,10 @@ def _safe_component(value: str, fallback: str = "report") -> str:
 def build_filename(report_type: str, hostgroupid: str) -> str:
     """Server-side filename: caller never supplies a path component."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    return f"zabbix-{_safe_component(report_type)}-{_safe_component(hostgroupid, 'group')}-{stamp}.pdf"
+    # a part nobody can guess: two reports of one type and group in the same
+    # second (two servers, two callers) are two files
+    return (f"zabbix-{_safe_component(report_type)}-{_safe_component(hostgroupid, 'group')}-{stamp}-"
+            f"{secrets.token_hex(4)}.pdf")
 
 
 def save_report(pdf_bytes: bytes, output_dir: str, filename: str) -> str:
@@ -104,7 +108,14 @@ def save_report(pdf_bytes: bytes, output_dir: str, filename: str) -> str:
     # caller-supplied name must never walk out of the directory.
     if not target.is_relative_to(base):
         raise DeliveryError("Refusing to write outside [reporting].output_dir.")
-    target.write_bytes(pdf_bytes)
+    try:
+        # never over a file that is there: it is somebody's report
+        with open(target, "xb") as handle:
+            handle.write(pdf_bytes)
+    except FileExistsError:
+        raise DeliveryError(
+            f"A report named {target.name} is already in [reporting].output_dir and was not replaced. "
+            "Generate the report again.") from None
     try:
         target.chmod(0o640)
     except OSError:
@@ -196,10 +207,15 @@ def send_report_email(
             smtp.send_message(msg, to_addrs=[r.strip() for r in recipients])
     except DeliveryError:
         raise
-    except Exception as exc:  # noqa: BLE001 - surfaced to the operator
+    except Exception as exc:  # noqa: BLE001 - the detail is for the operator
         logger.exception("Sending report email failed")
-        # Keep the message operator-useful but free of credentials.
-        raise DeliveryError(f"SMTP delivery failed: {type(exc).__name__}: {exc}") from None
+        # The text goes to the caller of the tool and into the audit row. What
+        # the mail server said (its banner and replies, a name that does not
+        # resolve, the certificate it showed, the sender it refused) describes
+        # the operator's network and stays in the log above.
+        raise DeliveryError(
+            f"SMTP delivery failed ({type(exc).__name__}). The reply of the mail server is in the "
+            "server log; check [reporting.email].") from None
 
     logger.info("Report %s emailed to %s", filename, ", ".join(recipients))
     return list(recipients)

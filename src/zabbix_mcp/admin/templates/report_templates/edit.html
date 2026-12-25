@@ -501,6 +501,7 @@ function fromCanvas(html) {
 {% raw %}function unsafeMarkup(s) {
     s = s || '';
     if (/<\s*\/?\s*(script|iframe|frame|frameset|object|embed|applet|base|portal)(?=[\s\/>]|$)/i.test(s)) return true;
+    if (/<\s*meta(?=[\s\/])[^<>]*?http-equiv\s*=\s*["']?\s*refresh/i.test(s)) return true;
     if (/[\s"'\/](on[a-z]+|srcdoc|formaction|data-gjs-[\w-]*)\s*=/i.test(s)) return true;
     // entities decoded twice in an inert document (DOMParser runs nothing, loads nothing)
     var decoded = s;
@@ -787,7 +788,15 @@ function renderPreview() {
             });
         })
         .then(function(res) {
-            var rendered = res.text;
+            // Read with fetch, the answer has lost its Content-Security-Policy
+            // header, and a document in srcdoc takes the policy of this page,
+            // which lets images, styles and fonts load from anywhere: a
+            // template could make the browser of whoever previews it call
+            // hosts of its author's choosing. The policy of the preview is put
+            // in front as a <meta>, as the template list does.
+            var rendered = '<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="' +
+                {{ (preview_csp or "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:") | tojson }} +
+                '">' + res.text.replace(/^\s*<!DOCTYPE[^>]*>/i, '');
             // sandbox="" without allow-same-origin / allow-scripts: the template's own
             // markup cannot run script or reach this page
             document.getElementById('preview-frame').srcdoc = rendered;

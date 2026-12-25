@@ -56,6 +56,19 @@ def _parse_timezone(raw) -> tuple[str, str | None]:
         return "", f"Time zone is invalid: {exc}"
 
 
+def _drop_oauth_grants(admin_app, username: str) -> None:
+    """End what OAuth clients were given in the name of *username* (see
+    ``ZmcpOAuthProvider.drop_subject``). Without OAuth there is nothing to end."""
+    provider = getattr(admin_app, "oauth_provider", None)
+    drop = getattr(provider, "drop_subject", None)
+    if drop is None:
+        return
+    try:
+        drop(username)
+    except Exception:  # noqa: BLE001 - the change of the user is saved; the tokens are still refused while it holds
+        logger.exception("Could not remove the OAuth tokens of '%s'", username)
+
+
 def _get_admin_users(config_path: str) -> dict:
     """Read [admin.users.*] from config."""
     if not TOMLKIT_AVAILABLE:
@@ -339,7 +352,8 @@ async def user_detail(request: Request) -> Response:
             from zabbix_mcp.admin.auth import password_fingerprint as _fingerprint
             if is_self:
                 session.password_fingerprint = _fingerprint(str(user_section.get("password_hash", "")))
-                session.role = str(user_section.get("role", session.role))
+                from zabbix_mcp.admin.auth import portal_role
+                session.role = portal_role(user_section.get("role", session.role))
             admin_app.sessions.destroy_user_sessions(
                 username, keep=request.cookies.get("admin_session") if is_self else None)
 
@@ -354,10 +368,34 @@ async def user_detail(request: Request) -> Response:
             logger.info("User '%s' updated by %s", username, session.user)
             client_ip = request.client.host if request.client else ""
             _now_disabled = bool(disable and not is_self)
+            details: dict = {"disabled": _now_disabled} if _now_disabled != was_disabled else {}
+            # The bearer tokens this user was shown keep working whatever happens
+            # to the account. When the account loses something (disabled, a lower
+            # role, a password set by somebody else) the admin is told which
+            # tokens there are, here and in the audit log.
+            _ranks = {"viewer": 0, "operator": 1, "admin": 2}
+            demoted = (new_role in _ranks
+                       and _ranks[new_role] < _ranks.get(str(current_role), 0))
+            reviewed: list[str] = []
+            if (_now_disabled and not was_disabled) or demoted or (new_password and not is_self):
+                from zabbix_mcp.admin.views.tokens import tokens_created_by
+                reviewed = tokens_created_by(admin_app, username)
+                if reviewed:
+                    details["tokens_created_by_user"] = reviewed
+            # A lower role, or a disabled account, ends what the user's OAuth
+            # clients were given before. They were only refused while the change
+            # held: put back, every token nobody had presented in between
+            # worked again.
+            if demoted or (_now_disabled and not was_disabled):
+                _drop_oauth_grants(admin_app, username)
             write_audit("user_edit", user=session.user, target_type="user", target_id=username,
-                        details=({"disabled": _now_disabled} if _now_disabled != was_disabled else None),
+                        details=details or None,
                         ip=client_ip)
-            return admin_app.flash_redirect(f"/users/{username}", *admin_app.saved_message("User updated.", session.user))
+            message, kind = admin_app.saved_message("User updated.", session.user)
+            if reviewed:
+                from zabbix_mcp.admin.views.tokens import created_tokens_note
+                message, kind = message + created_tokens_note(reviewed), "warning"
+            return admin_app.flash_redirect(f"/users/{username}", message, kind)
         except Exception as e:
             logger.error("Failed to update user: %s", e)
             return admin_app.flash_redirect(f"/users/{username}", f"Failed to update: {e}", "danger")
@@ -430,13 +468,24 @@ async def user_bulk_delete(request: Request) -> Response:
                 missing.append(uid)
         save_config_document(admin_app.config_path, doc)
         client_ip = request.client.host if request.client else ""
+        from zabbix_mcp.admin.views.tokens import created_tokens_note, tokens_created_by
+        reviewed: list[str] = []
         for uid in deleted:
-            write_audit("user_delete", user=session.user, target_type="user", target_id=uid, ip=client_ip)
+            # the tokens a deleted user was shown keep working: named for the admin (see user_detail)
+            theirs = tokens_created_by(admin_app, uid)
+            reviewed.extend(theirs)
+            _drop_oauth_grants(admin_app, uid)
+            write_audit("user_delete", user=session.user, target_type="user", target_id=uid,
+                        details={"tokens_created_by_user": theirs} if theirs else None, ip=client_ip)
         logger.info("Bulk-deleted %d user(s) by %s: %s", len(deleted), session.user, deleted)
         msg = f"Deleted {len(deleted)} user(s)."
         if missing:
             msg += f" Skipped (not found): {', '.join(missing)}."
-        return admin_app.flash_redirect("/users", *admin_app.saved_message(msg, session.user))
+        message, kind = admin_app.saved_message(msg, session.user)
+        if reviewed:
+            note = created_tokens_note(sorted(set(reviewed))).replace("This user", "These users")
+            message, kind = message + note, "warning"
+        return admin_app.flash_redirect("/users", message, kind)
     except Exception as e:
         logger.error("Bulk-delete users failed: %s", e)
         return admin_app.flash_redirect("/users", f"Bulk-delete failed: {e}", "danger")
@@ -482,8 +531,16 @@ async def user_delete(request: Request) -> Response:
         save_config_document(admin_app.config_path, doc)
         logger.info("User '%s' deleted by %s", username, session.user)
         client_ip = request.client.host if request.client else ""
-        write_audit("user_delete", user=session.user, target_type="user", target_id=username, ip=client_ip)
-        return admin_app.flash_redirect("/users", *admin_app.saved_message(f"User '{username}' deleted.", session.user))
+        # the tokens a deleted user was shown keep working: named for the admin (see user_detail)
+        from zabbix_mcp.admin.views.tokens import created_tokens_note, tokens_created_by
+        reviewed = tokens_created_by(admin_app, username)
+        _drop_oauth_grants(admin_app, username)
+        write_audit("user_delete", user=session.user, target_type="user", target_id=username,
+                    details={"tokens_created_by_user": reviewed} if reviewed else None, ip=client_ip)
+        message, kind = admin_app.saved_message(f"User '{username}' deleted.", session.user)
+        if reviewed:
+            message, kind = message + created_tokens_note(reviewed), "warning"
+        return admin_app.flash_redirect("/users", message, kind)
     except Exception as e:
         logger.error("Failed to delete user: %s", e)
         return admin_app.flash_redirect("/users", f"Failed to delete user: {e}", "danger")

@@ -17,6 +17,7 @@
 
 """Admin portal authentication: password hashing, sessions, login."""
 
+import contextlib
 import hashlib
 import hmac
 import os
@@ -113,6 +114,23 @@ def generate_password(length: int = 16) -> str:
     return "".join(secrets.choice(alphabet) for _ in range(length))
 
 
+PORTAL_ROLES = ("admin", "operator", "viewer")
+
+
+def portal_role(value: object) -> str:
+    """The role a session is given for what config.toml says: the value itself
+    when it is one of the three roles, ``viewer`` for anything else.
+
+    The portal only ever writes the three, but the file is also edited by
+    hand, and a role spelled ``Viewer`` or ``readonly`` was no role the
+    handlers knew: the ones that refused only ``viewer`` let it create and
+    regenerate tokens and write report templates. Nothing is guessed from a
+    misspelling (``Admin`` is not an admin): the least role is the safe one.
+    """
+    role = str(value) if value is not None else ""
+    return role if role in PORTAL_ROLES else "viewer"
+
+
 @dataclass
 class Session:
     """Admin portal session."""
@@ -186,7 +204,8 @@ def user_still_valid(config_path: str | None, username: str, role: str | None,
     from zabbix_mcp.config import user_disabled
     if user is None or user_disabled(user):
         return False
-    if role is not None and str(user.get("role", "viewer")) != str(role):
+    # compared as the roles they count as: a session holds portal_role() of the value
+    if role is not None and portal_role(user.get("role", "viewer")) != portal_role(role):
         return False
     if fingerprint and password_fingerprint(user.get("password_hash", "")) != fingerprint:
         return False
@@ -223,7 +242,7 @@ class SessionManager:
             now = time.time()
             session = Session(
                 user=user,
-                role=role,
+                role=portal_role(role),
                 token=token,
                 created_at=now,
                 expires_at=now + self.SESSION_DURATION,
@@ -273,6 +292,28 @@ class SessionManager:
             logger.debug("Cleaned up %d expired sessions", len(expired))
 
 
+# Failed sign-ins against one account from all addresses together, within
+# LoginRateLimiter.WINDOW. A hundred times what one address gets: an account
+# that a whole team shares, where a few people mistype every minute, stays far
+# below it, and a caller who changes address for every guess is held to it.
+MAX_ACCOUNT_ATTEMPTS = 500
+# An account name is counted by its first characters (it is text from a form),
+# and the accounts counted are swept of the idle ones above this many.
+ACCOUNT_KEY_LENGTH = 64
+MAX_ACCOUNTS_REMEMBERED = 500
+
+
+class _Attempt(float):
+    """The time of one failed attempt, with the account it was for."""
+
+    __slots__ = ("account",)
+
+    def __new__(cls, when: float, account: str = "") -> "_Attempt":
+        attempt = super().__new__(cls, when)
+        attempt.account = account
+        return attempt
+
+
 class LoginRateLimiter:
     """Brute-force protection: sliding-window attempt counter per IP.
 
@@ -285,10 +326,21 @@ class LoginRateLimiter:
 
     MAX_ATTEMPTS = 5
     WINDOW = 300  # 5 minutes rolling window
+    #: password checks of one address that may run at the same moment
+    MAX_IN_FLIGHT = 50
 
     def __init__(self) -> None:
         self._attempts: dict[str, list[float]] = {}
+        # account name -> failed attempts against it, whatever the address
+        self._account_attempts: dict[str, list[float]] = {}
+        # address -> password checks that run at the moment (see checking())
+        self._in_flight: dict[str, int] = {}
         self._lock = threading.Lock()
+
+    @staticmethod
+    def _account_key(account: str | None) -> str:
+        # as typed, but bounded: this is text from a login form
+        return str(account or "").strip()[:ACCOUNT_KEY_LENGTH]
 
     def _purge(self, ip: str, now: float) -> list[float]:
         """Return attempts for ip within WINDOW (may mutate in-place)."""
@@ -299,27 +351,83 @@ class LoginRateLimiter:
             self._attempts.pop(ip, None)
         return attempts
 
-    def check(self, ip: str) -> bool:
-        """Returns True if the IP is allowed to attempt login."""
+    def check(self, ip: str, account: str | None = None) -> bool:
+        """Returns True if the IP is allowed to attempt login - and, when
+        *account* is given, that account has not been guessed at too often."""
         with self._lock:
             now = time.time()
             attempts = self._purge(ip, now)
-            return len(attempts) < self.MAX_ATTEMPTS
+            if len(attempts) >= self.MAX_ATTEMPTS:
+                return False
+            # The password is checked off the event loop, and requests sent at
+            # the same moment all pass a count of the answered ones: without a
+            # bound on those that run, one burst was any number of guesses.
+            # People behind one address (an office, a proxy that is not in
+            # trusted_proxies) do sign in at the same moment, so the bound is
+            # far above MAX_ATTEMPTS.
+            if self._in_flight.get(ip, 0) >= self.MAX_IN_FLIGHT:
+                return False
+            key = self._account_key(account)
+            if not key:
+                return True
+            against = [t for t in self._account_attempts.get(key, []) if now - t < self.WINDOW]
+            return len(against) < MAX_ACCOUNT_ATTEMPTS
 
-    def record_attempt(self, ip: str) -> None:
-        """Record a failed login attempt."""
+    @contextlib.contextmanager
+    def checking(self, ip: str):
+        """Around the password check of one sign-in from *ip*: entered right
+        after :meth:`check` said yes (no ``await`` between the two), left once
+        the answer is there, before the attempt is recorded or reset."""
+        with self._lock:
+            self._in_flight[ip] = self._in_flight.get(ip, 0) + 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                left = self._in_flight.get(ip, 0) - 1
+                if left > 0:
+                    self._in_flight[ip] = left
+                else:
+                    self._in_flight.pop(ip, None)
+
+    def record_attempt(self, ip: str, account: str | None = None) -> None:
+        """Record a failed login attempt, against *account* when it is given."""
         with self._lock:
             now = time.time()
             attempts = self._purge(ip, now)
-            attempts.append(now)
+            key = self._account_key(account)
+            attempts.append(_Attempt(now, key))
             self._attempts[ip] = attempts
             # Periodic cleanup: remove stale IPs to prevent memory leak
             if len(self._attempts) > 500:
                 stale = [k for k, v in self._attempts.items() if not v or now - v[-1] > self.WINDOW]
                 for k in stale:
                     del self._attempts[k]
+            if key:
+                against = [t for t in self._account_attempts.get(key, []) if now - t < self.WINDOW]
+                against.append(now)
+                self._account_attempts[key] = against
+                if len(self._account_attempts) > MAX_ACCOUNTS_REMEMBERED:
+                    for k in [k for k, v in self._account_attempts.items() if not v or now - v[-1] > self.WINDOW]:
+                        del self._account_attempts[k]
 
-    def reset(self, ip: str) -> None:
-        """Reset attempts after successful login."""
+    def reset(self, ip: str, account: str | None = None) -> None:
+        """Reset attempts after successful login.
+
+        With *account*, only the failures against that account are forgotten:
+        the ones this address made, and the count kept for the account. The
+        guesses the address made at other accounts stay. Without it, signing
+        in with an account of one's own between the guesses at another one
+        cleared the count every time.
+        """
         with self._lock:
-            self._attempts.pop(ip, None)
+            key = self._account_key(account)
+            if not key:
+                self._attempts.pop(ip, None)
+                return
+            kept = [t for t in self._attempts.get(ip, []) if getattr(t, "account", "") != key]
+            if kept:
+                self._attempts[ip] = kept
+            else:
+                self._attempts.pop(ip, None)
+            self._account_attempts.pop(key, None)

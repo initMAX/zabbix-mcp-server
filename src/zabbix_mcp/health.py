@@ -37,8 +37,10 @@ above, for the servers that token may use. The admin portal shows all of it.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
+import re
 import socket
 import ssl
 import threading
@@ -156,7 +158,10 @@ class ServerHealth:
 def _iso(ts: float | int | None) -> str | None:
     if not ts:
         return None
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+    try:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+    except (OverflowError, OSError, ValueError):
+        return None                 # not a time any clock shows
 
 
 def overall(servers: list[ServerHealth]) -> str:
@@ -218,12 +223,44 @@ def api_url(url: str) -> str:
     return url if url.endswith("/api_jsonrpc.php") else url + "/api_jsonrpc.php"
 
 
+# What apiinfo.version answers: "7.0.0", "6.4.21", "8.0.0alpha1", "7.2.0rc2".
+# The answer needs no credentials, so anything at that URL can give it; it is
+# kept, shown in the portal and written to the log, and so has to be a version.
+_VERSION_RE = re.compile(r"\d{1,3}\.\d{1,3}(\.\d{1,5})?[0-9A-Za-z.+_-]{0,24}")
+
+#: the largest API answer the health check reads
+_MAX_ANSWER_BYTES = 2_000_000
+
+
 def _version_tuple(version: str) -> tuple[int, int]:
     try:
         major, minor = version.split(".")[:2]
         return int(major), int("".join(ch for ch in minor if ch.isdigit()) or 0)
     except (ValueError, IndexError):
         return (0, 0)
+
+
+#: a token's expires_at at or past this (the year 4147) is no time
+_EXPIRES_AT_MAX = 2 ** 36
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is the answer, it is not followed. urllib's own handler
+    requested the address a 301/302/303 names (any http, https or ftp one, at
+    every check) before the answer could be told to be somebody else's."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        raise ValueError("the answer came from another address (a redirect)")
+
+
+#: the body of one answer is read for at most this many times the timeout
+_READ_DEADLINE_FACTOR = 3
+
+#: One check of one server ends after this many times health_check_timeout,
+#: whatever the server does. A check is up to four requests, each with one
+#: repeat, and the timeout bounds a single socket operation only: ten times
+#: it is more than a server that answers at all ever needs.
+TOTAL_DEADLINE_FACTOR = 10
 
 
 class _Rpc:
@@ -238,6 +275,10 @@ class _Rpc:
         self.url = api_url(url)
         self.timeout = timeout
         self._context = _build_ssl_context(verify_ssl) if self.url.startswith("https://") else None
+        handlers: list[Any] = [_NoRedirect()]
+        if self._context is not None:
+            handlers.append(urllib.request.HTTPSHandler(context=self._context))
+        self._opener = urllib.request.build_opener(*handlers)
         from urllib.parse import urlsplit
         parts = urlsplit(self.url)
         self._origin = f"{parts.scheme}://{parts.netloc}"
@@ -257,17 +298,42 @@ class _Rpc:
             "Content-Type": "application/json-rpc",
             "User-Agent": _BROWSER_UA,
             "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "en-US,en;q=0.9",
             "Origin": self._origin,
             "Referer": self._origin + "/",
         }
         if token and in_body:
             body["auth"] = token
-        elif token:
-            headers["Authorization"] = f"Bearer {token}"
         request = urllib.request.Request(self.url, json.dumps(body).encode(), headers)
+        if token and not in_body:
+            # Not a header that follows a redirect: urllib sends a request's
+            # ordinary headers on to wherever a 301/302/303 points, another
+            # host included, and this is the server's own Zabbix API token
+            # (the same rule as in ClientManager).
+            request.add_unredirected_header("Authorization", f"Bearer {token}")
+        # The timeout of urlopen is per socket operation: an answer that
+        # arrives a few bytes at a time, each within the timeout, never ended.
+        # The body is read against a deadline of its own.
+        deadline = time.monotonic() + self.timeout * _READ_DEADLINE_FACTOR
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout, context=self._context) as response:
-                raw = response.read(2_000_000)
+            with self._opener.open(request, timeout=self.timeout) as response:
+                final_url = response.geturl() if hasattr(response, "geturl") else None
+                if isinstance(final_url, str) and final_url.split("#")[0] != self.url:
+                    # somebody else's page: not the health of this Zabbix server
+                    raise ValueError("the answer came from another address (a redirect)")
+                chunks: list[bytes] = []
+                size = 0
+                while size < _MAX_ANSWER_BYTES:
+                    if time.monotonic() > deadline:
+                        raise TimeoutError("timed out")
+                    # read1: what has arrived, not "wait until this much has"
+                    reader = getattr(response, "read1", None) or response.read
+                    chunk = reader(min(65536, _MAX_ANSWER_BYTES - size))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    size += len(chunk)
+                raw = b"".join(chunks)
         except urllib.error.HTTPError as e:
             e.close()       # the body of an error page is not read, and not left open
             raise
@@ -302,6 +368,10 @@ class HealthMonitor:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._login_retry_at: dict[str, float] = {}
+        #: name -> the thread of a check that did not end by its deadline
+        self._overdue: dict[str, threading.Thread] = {}
+        #: name -> the thread of a password-login check that did not end in time
+        self._legacy_waiting: dict[str, threading.Thread] = {}
         self._on_demand: dict[str, threading.Lock] = {}
         self.started_at = time.time()
         self.last_run_at: float | None = None
@@ -375,7 +445,7 @@ class HealthMonitor:
         started = time.monotonic()
         try:
             srv = self._cm.get_server_config(name)
-            self._probe(srv, current)
+            self._probe_by_deadline(srv, current)
             current.status = OK
         except Exception as exc:  # noqa: BLE001 - every failure is a result
             current.status, current.reason = classify(exc)
@@ -398,10 +468,40 @@ class HealthMonitor:
                 self._state[name] = current
         return current
 
+    def _probe_by_deadline(self, srv: Any, health: ServerHealth) -> None:
+        """``_probe`` with an end: the check of one server must not hold up
+        the check of all the others (``check_all`` waits for every one).
+
+        The probe runs in a thread of its own on a copy of *health*, which is
+        taken over only when the probe ended in time. A probe that is still
+        waiting when its server is checked again is not joined by a second
+        one: the server is reported as timed out until that thread is gone.
+        """
+        name = getattr(srv, "name", "")
+        waiting = self._overdue.get(name)
+        if waiting is not None:
+            if waiting.is_alive():
+                raise TimeoutError("timed out (the previous check is still waiting for an answer)")
+            self._overdue.pop(name, None)
+        scratch = copy.copy(health)
+        done: list[BaseException | None] = []
+        worker = threading.Thread(target=lambda: done.append(_capture(lambda: self._probe(srv, scratch))),
+                                  name="zabbix-mcp-health-probe", daemon=True)
+        worker.start()
+        worker.join(self.timeout * TOTAL_DEADLINE_FACTOR)
+        if not done:
+            self._overdue[name] = worker
+            raise TimeoutError("timed out")
+        vars(health).update(vars(scratch))
+        if done[0] is not None:
+            raise done[0]
+
     def _probe(self, srv: Any, health: ServerHealth) -> None:
         rpc = _Rpc(srv.url, srv.verify_ssl, self.timeout, retry_pause=self.RETRY_PAUSE)
         started = time.monotonic()
         version = str(rpc.call("apiinfo.version", {}))
+        if not _VERSION_RE.fullmatch(version):
+            raise ValueError("the answer to apiinfo.version is not a Zabbix version")
         health.response_ms = int((time.monotonic() - started) * 1000)
         health.version = version
         if getattr(srv, "legacy_auth", False):
@@ -439,11 +539,20 @@ class HealthMonitor:
                     self._cm._reconnect(name).host.get(limit=1, output=["hostid"])
                 else:
                     raise
+        # A check that is still waiting is not joined by a second one: each
+        # waits for the connection lock of all servers, and one more was left
+        # behind at every check for as long as the login did not answer.
+        waiting = self._legacy_waiting.get(name)
+        if waiting is not None:
+            if waiting.is_alive():
+                raise TimeoutError("timed out (the previous check is still waiting for an answer)")
+            self._legacy_waiting.pop(name, None)
         done: list[BaseException | None] = []
         worker = threading.Thread(target=lambda: done.append(_capture(_ask)), daemon=True)
         worker.start()
         worker.join(self.timeout)
         if not done:
+            self._legacy_waiting[name] = worker
             raise TimeoutError("timed out")
         if done[0] is not None:
             failure = _ApiError(str(done[0]))
@@ -486,7 +595,11 @@ class HealthMonitor:
                 health.token_name = ""
                 return
             health._tokenid = str(row["tokenid"])
-            health.token_expires_at = int(row.get("expires_at") or 0)
+            expires_at = int(row.get("expires_at") or 0)
+            if not 0 <= expires_at < _EXPIRES_AT_MAX:
+                # not a time: /health would fail on it at every request
+                raise ValueError("expires_at is out of range")
+            health.token_expires_at = expires_at
             health.token_name = str(row.get("name", ""))
         except Exception as exc:  # noqa: BLE001
             logger.debug("Token expiry of '%s' not known: %s", srv.name, exc)

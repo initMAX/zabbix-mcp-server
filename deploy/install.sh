@@ -54,6 +54,12 @@ GUARD_ALIASES=("zabbix-mcp")
 RECOVER_NAME="zabbix-mcp-initmax-recover"
 PACKAGED_UNIT_DIRS=("/usr/lib/systemd/system" "/lib/systemd/system")
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+# Every Python this script starts itself gets -I (isolated mode). "python -c",
+# "python -" and "python -m" put the directory the operator stands in first on
+# the module path: run from a directory another account can write (the log
+# directory of the service, /tmp), "import secrets" or "import tomlkit" loaded
+# that account's file as root. -I leaves the current directory, PYTHONPATH
+# and the user's site-packages out; the venv's own packages are still found.
 DEFAULT_PORT=8080
 PYTHON_BIN=""
 DRY_RUN=false
@@ -97,7 +103,7 @@ get_configured_host() {
     local config_file="$CONFIG_DIR/config.toml"
     if [[ -f "$config_file" ]]; then
         local host
-        host=$(_server_section "$config_file" | grep -E '^\s*host\s*=' | head -1 | sed -e 's/^[^=]*=//' -e 's/#.*$//' | tr -d ' \t"'\''')
+        host=$(_server_section "$config_file" | grep -E '^\s*host\s*=' | head -1 | sed -e 's/^[^=]*=//' -e 's/#.*$//' | LC_ALL=C tr -d ' \t"'\''\000-\037\177')
         if [[ -n "$host" ]]; then
             echo "$host"
             return
@@ -109,10 +115,14 @@ get_configured_host() {
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
-info()  { echo -e "\e[1;34m>>>\e[0m $*"; }
-ok()    { echo -e "\e[1;32m>>>\e[0m $*"; }
-warn()  { echo -e "\e[1;33m>>>\e[0m $*"; }
-error() { echo -e "\e[1;31m>>>\e[0m $*" >&2; }
+# Only the coloured prefix is a format: the text is printed as it stands. With
+# "echo -e" a backslash sequence in a value from config.toml or in a line of
+# server.log (a user name from a failed login) became an escape sequence on
+# root's terminal.
+info()  { printf '\e[1;34m>>>\e[0m %s\n' "$*"; }
+ok()    { printf '\e[1;32m>>>\e[0m %s\n' "$*"; }
+warn()  { printf '\e[1;33m>>>\e[0m %s\n' "$*"; }
+error() { printf '\e[1;31m>>>\e[0m %s\n' "$*" >&2; }
 
 # Detect host IP addresses (IPv4 + IPv6)
 _get_host_ips() {
@@ -532,7 +542,8 @@ check_permissions() {
                 mkdir -p "$LOG_DIR"
             fi
             for p in "${fix_paths[@]}"; do
-                chown "$SERVICE_USER:$SERVICE_USER" "$p"
+                # -h: the entry itself, never what a link in its place points to
+                chown -h "$SERVICE_USER:$SERVICE_USER" "$p"
             done
             ok "Permissions fixed."
         else
@@ -547,6 +558,70 @@ check_permissions() {
             warn "  chown $SERVICE_USER:$SERVICE_USER $p"
         done
     fi
+}
+
+# server.log and audit.log are for the service user and its group only.
+# server.log holds the id of every stored report, which is all a download
+# link needs, and the user name of every failed sign-in; audit.log says who
+# called which tool. The directory and the files used to be created with the
+# umask of root (0755 / 0644), readable by every account of the host.
+#
+# Only the access of "other" is taken away, so a mode the operator made
+# stricter stays, and the owner is not touched: the service keeps writing its
+# own logs. Run on install and on update (rotated files included). Nothing
+# here stops the run: without the directory there is nothing to do.
+secure_log_modes() {
+    if [[ ! -d "$LOG_DIR" ]]; then
+        return 0
+    fi
+    chmod o-rwx "$LOG_DIR" || warn "Could not restrict $LOG_DIR - run: chmod 750 $LOG_DIR"
+    find "$LOG_DIR" -maxdepth 1 -type f -exec chmod o-rwx {} + \
+        || warn "Could not restrict the log files - run: chmod 640 $LOG_DIR/*"
+    return 0
+}
+
+# $CONFIG_DIR and $LOG_DIR belong to the service account, and this script
+# runs as root. A symbolic link put there by that account (a server process
+# somebody took over) led root's copy, chown, chmod or rewrite to a file of
+# the account's choosing: /etc/shadow read into a file it owns, a file under
+# /etc/cron.d handed to it. Nothing this installer creates there is a link,
+# apart from the two request-tls makes inside tls/, so a link in one of these
+# places stops the run before anything is written.
+refuse_links() {
+    local path
+    for path in "$@"; do
+        if [[ -L "$path" ]]; then
+            error "$path is a symbolic link."
+            error "The installer runs as root and does not write, chown or chmod through a link in a"
+            error "directory the service account owns. Put the file or directory itself in its place"
+            error "(or remove the link), then run this command again. Nothing was changed."
+            exit 1
+        fi
+    done
+    return 0
+}
+
+# copy_as_new SRC DST: copy SRC to DST as a file that this step creates, or
+# fail. DST lies in a directory the service account owns, so its name can be
+# taken in advance by a link. A plain redirect follows such a link, and so
+# does one under noclobber when the link points to a device or a FIFO. The
+# copy is therefore written in a directory only root can enter, next to
+# $CONFIG_DIR, and given its name with a hard link: link(2) never follows DST
+# and fails when anything has that name. Where no hard link can be made (the
+# config directory is a file system of its own) the noclobber redirect is the
+# fallback, for a name that does not exist.
+copy_as_new() {
+    local src="$1" dst="$2" hold
+    [[ -f "$src" && ! -L "$src" ]] || return 1
+    if hold=$(mktemp -d "$(dirname "$CONFIG_DIR")/.zabbix-mcp-copy.XXXXXX" 2>/dev/null); then
+        if (umask 077; cat "$src" > "$hold/copy") 2>/dev/null && ln "$hold/copy" "$dst" 2>/dev/null; then
+            rm -rf "$hold"
+            return 0
+        fi
+        rm -rf "$hold"
+    fi
+    [[ -e "$dst" || -L "$dst" ]] && return 1
+    (set -o noclobber; umask 077; cat "$src" > "$dst") 2>/dev/null
 }
 
 # --------------------------------------------------------------------------- #
@@ -684,6 +759,9 @@ LimitNOFILE=65535
 # Logging — application writes to log_file from config.toml directly.
 # Startup errors (before logging init) go to journal:
 #   journalctl -u zabbix-mcp-server
+# The files it creates (server.log, audit.log) are not for other accounts
+# of the host: owner and group only.
+UMask=0027
 
 # Security hardening
 NoNewPrivileges=yes
@@ -748,8 +826,11 @@ install_logrotate() {
     # server.log only. The glob *.log took audit.log with it: copytruncate
     # emptied it every night, and it is the only source of the portal's
     # audit page (the audit writer rotates its own file by size).
+    # su: the directory belongs to the service account, so the rotation runs
+    # as that account and not as root among entries the account can replace.
     cat > "$LOGROTATE_FILE" <<'LOGROTATE'
 /var/log/zabbix-mcp/server.log {
+    su zabbix-mcp zabbix-mcp
     daily
     rotate 30
     compress
@@ -1106,7 +1187,7 @@ check_venv_health() {
         return 1
     fi
     local py_ver
-    if ! py_ver=$("$py" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null); then
+    if ! py_ver=$("$py" -I -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null); then
         warn "Venv health: $py exists but cannot run (likely a dangling symlink)"
         return 1
     fi
@@ -1143,9 +1224,9 @@ check_venv_health() {
 # with the distribution's own hint, after the installer had already created
 # the user and the directories (a stock Debian 12 server, v1.44 and before).
 ensure_venv_module() {
-    "$PYTHON_BIN" -c "import ensurepip" 2>/dev/null && return 0
+    "$PYTHON_BIN" -I -c "import ensurepip" 2>/dev/null && return 0
     local ver
-    ver=$("$PYTHON_BIN" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo "3")
+    ver=$("$PYTHON_BIN" -I -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo "3")
     if command -v apt-get >/dev/null 2>&1; then
         spin "Installing the venv module of Python ${ver} (python${ver}-venv)" bash -c "
             apt-get install -y python${ver}-venv \
@@ -1153,7 +1234,7 @@ ensure_venv_module() {
             || apt-get install -y python3-venv
         " || true
     fi
-    if ! "$PYTHON_BIN" -c "import ensurepip" 2>/dev/null; then
+    if ! "$PYTHON_BIN" -I -c "import ensurepip" 2>/dev/null; then
         error "$PYTHON_BIN cannot create a virtual environment: its venv module is incomplete (no ensurepip)."
         if command -v apt-get >/dev/null 2>&1; then
             error "Install it and run the installer again:  sudo apt-get install python${ver}-venv"
@@ -1179,8 +1260,12 @@ install_package() {
             fi
             warn "Recreating venv at $INSTALL_DIR/venv from scratch"
             # Capture a diagnostic of the broken state before destroying it
-            local diag="/tmp/zabbix-mcp-broken-venv-$(date +%Y%m%d_%H%M%S).txt"
-            {
+            # mktemp: a new file under a name nobody could prepare. A fixed
+            # name in /tmp could be a link another account had put there, and
+            # root wrote through it.
+            local diag
+            diag=$(mktemp "${TMPDIR:-/tmp}/zabbix-mcp-broken-venv-$(date +%Y%m%d_%H%M%S).XXXXXXXX" 2>/dev/null || true)
+            [[ -n "$diag" ]] && {
                 echo "# Captured by zabbix-mcp installer when recreating broken venv"
                 echo "# Date: $(date)"
                 echo "# Reason: check_venv_health failed (see installer log above)"
@@ -1196,14 +1281,18 @@ install_package() {
                 echo "## bin/pip list"
                 "$INSTALL_DIR/venv/bin/pip" list 2>&1 || true
             } > "$diag" 2>/dev/null || true
-            ok "Diagnostic saved to $diag"
+            if [[ -n "$diag" ]]; then
+                ok "Diagnostic saved to $diag"
+            else
+                warn "No diagnostic of the broken venv was saved (mktemp failed)"
+            fi
             rm -rf "$INSTALL_DIR/venv"
         fi
     fi
 
     if [[ ! -d "$INSTALL_DIR/venv" ]]; then
         ensure_venv_module
-        spin "Creating virtual environment" "$PYTHON_BIN" -m venv "$INSTALL_DIR/venv"
+        spin "Creating virtual environment" "$PYTHON_BIN" -I -m venv "$INSTALL_DIR/venv"
     fi
 
     spin "Upgrading pip" "$INSTALL_DIR/venv/bin/pip" install --upgrade pip --quiet
@@ -1213,7 +1302,7 @@ install_package() {
     #   install: default ON (include reporting)
     #   update:  detect whether reporting is already installed
     if [[ "$INSTALL_REPORTING" == "auto" ]]; then
-        if [[ -d "$INSTALL_DIR/venv" ]] && "$INSTALL_DIR/venv/bin/python" -c "import weasyprint" 2>/dev/null; then
+        if [[ -d "$INSTALL_DIR/venv" ]] && "$INSTALL_DIR/venv/bin/python" -I -c "import weasyprint" 2>/dev/null; then
             INSTALL_REPORTING=true   # already installed → keep it
         elif $had_reporting; then
             INSTALL_REPORTING=true   # was installed in the venv recreated above → keep it
@@ -1261,7 +1350,7 @@ install_package() {
     fi
 
     # Check if reporting is available
-    if "$INSTALL_DIR/venv/bin/python" -c "import weasyprint, jinja2" 2>/dev/null; then
+    if "$INSTALL_DIR/venv/bin/python" -I -c "import weasyprint, jinja2" 2>/dev/null; then
         ok "PDF reporting: enabled"
     else
         info "PDF reporting: disabled (install with --with-reporting to enable)"
@@ -1322,6 +1411,10 @@ do_install() {
     info "=== Zabbix MCP Server - Installation ==="
     echo
 
+    # Before anything is replaced: a later step would stop here with the
+    # package and the unit already installed.
+    refuse_links "$CONFIG_DIR/config.toml"
+
     # Verify we're in the repo
     if [[ ! -f "$SCRIPT_DIR/pyproject.toml" ]]; then
         error "Cannot find pyproject.toml in $SCRIPT_DIR"
@@ -1345,12 +1438,26 @@ do_install() {
     # Directories
     info "Creating directories..."
     mkdir -p "$INSTALL_DIR" "$CONFIG_DIR" "$LOG_DIR"
+    # On a run over an existing installation the two directories already
+    # belong to the service account, and nothing in them is followed: what is
+    # chowned is the entry itself (-h), a link is not chmod-ed, server.log is
+    # not created through one, and a config.toml that is a link stops the run
+    # (it is written below and by the steps after).
+    refuse_links "$CONFIG_DIR/config.toml"
     mkdir -p "$CONFIG_DIR/assets" "$CONFIG_DIR/tls"
     chown "$SERVICE_USER:$SERVICE_USER" "$LOG_DIR"
-    chown "$SERVICE_USER:$SERVICE_USER" "$CONFIG_DIR" "$CONFIG_DIR/assets" "$CONFIG_DIR/tls"
-    chmod 750 "$CONFIG_DIR" "$CONFIG_DIR/tls"
-    touch "$LOG_DIR/server.log"
-    chown "$SERVICE_USER:$SERVICE_USER" "$LOG_DIR/server.log"
+    chown "$SERVICE_USER:$SERVICE_USER" "$CONFIG_DIR"
+    chown -h "$SERVICE_USER:$SERVICE_USER" "$CONFIG_DIR/assets" "$CONFIG_DIR/tls"
+    chmod 750 "$CONFIG_DIR"
+    # chmod has no "-h": a link in place of tls/ is left alone
+    [[ -L "$CONFIG_DIR/tls" ]] || chmod 750 "$CONFIG_DIR/tls"
+    if [[ ! -e "$LOG_DIR/server.log" && ! -L "$LOG_DIR/server.log" ]]; then
+        # created with its owner and mode in one step; "touch" followed a link
+        install -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0640 /dev/null "$LOG_DIR/server.log"
+    else
+        chown -h "$SERVICE_USER:$SERVICE_USER" "$LOG_DIR/server.log"
+    fi
+    secure_log_modes
 
     # Config - copy BEFORE install_package so a slow/failing pip install
     # does not leave the user without /etc/zabbix-mcp/config.toml.
@@ -1366,7 +1473,7 @@ do_install() {
             warn "Failed to set transport to http - edit $CONFIG_DIR/config.toml manually."
         fi
         chmod 600 "$CONFIG_DIR/config.toml"
-        chown "$SERVICE_USER:$SERVICE_USER" "$CONFIG_DIR/config.toml"
+        chown -h "$SERVICE_USER:$SERVICE_USER" "$CONFIG_DIR/config.toml"
     else
         warn "Config already exists at $CONFIG_DIR/config.toml - not overwriting."
     fi
@@ -1462,6 +1569,10 @@ do_install() {
 do_update() {
     info "=== Zabbix MCP Server - Update ==="
     echo
+
+    # Before anything is replaced: a later step would stop here with the
+    # package, the unit and the logrotate rule already new.
+    refuse_links "$CONFIG_DIR/config.toml"
 
     if [[ ! -d "$INSTALL_DIR/venv" ]]; then
         error "No existing installation found at $INSTALL_DIR"
@@ -1568,7 +1679,12 @@ do_update() {
     fi
 
     # Check and fix file permissions (catches issues from failed earlier installs)
+    refuse_links "$CONFIG_DIR/config.toml"
     check_permissions
+    # Logs of an installation made before v1.51.1 are readable by everybody
+    secure_log_modes
+    # A renewal hook written before v1.51.1 acted on every certificate of the host
+    refresh_tls_hook
 
     # Setup admin portal if not yet configured
     backup_config
@@ -1748,7 +1864,7 @@ do_uninstall() {
 # --------------------------------------------------------------------------- #
 _generate_password() {
     # Generate a random 16-char password using Python (always available after install)
-    "$INSTALL_DIR/venv/bin/python" -c "
+    "$INSTALL_DIR/venv/bin/python" -I -c "
 import secrets, string
 alphabet = string.ascii_letters + string.digits
 print(''.join(secrets.choice(alphabet) for _ in range(16)))
@@ -1758,7 +1874,7 @@ print(''.join(secrets.choice(alphabet) for _ in range(16)))
 _hash_password() {
     local password="$1"
     # Pass password via stdin to avoid shell/Python injection via special characters
-    printf '%s' "$password" | "$INSTALL_DIR/venv/bin/python" -c "
+    printf '%s' "$password" | "$INSTALL_DIR/venv/bin/python" -I -c "
 import hashlib, os, sys
 password = sys.stdin.read()
 salt = os.urandom(16)
@@ -1791,11 +1907,14 @@ setup_admin() {
     password_hash=$(_hash_password "$admin_password")
 
     # Add admin user to config.toml using tomlkit (safe for $-containing hashes, no duplicates)
-    "$INSTALL_DIR/venv/bin/python" -c "
+    # The hash goes in on standard input like the password before it: an
+    # argument is readable by every account in the process list, and a hash
+    # of a password somebody chose can be guessed at offline.
+    printf '%s' "$password_hash" | "$INSTALL_DIR/venv/bin/python" -I -c "
 import sys
 
 config_file = sys.argv[1]
-password_hash = sys.argv[2]
+password_hash = sys.stdin.read()
 
 try:
     import tomlkit
@@ -1838,9 +1957,9 @@ except ImportError:
             f.write(block)
     else:
         print('Warning: [admin.users.admin] already exists, skipping (install tomlkit for safe update)')
-" "$config_file" "$password_hash"
+" "$config_file"
 
-    chown "$SERVICE_USER:$SERVICE_USER" "$config_file"
+    chown -h "$SERVICE_USER:$SERVICE_USER" "$config_file"
 
     # Match the URL list to the actual bind host. With the default
     # `host = 127.0.0.1` the server is loopback-only and listing the
@@ -1902,15 +2021,18 @@ except ImportError:
     local title_line
     title_line=$(printf '%*s%s%*s' $title_pad '' "$title" $((w - title_pad - ${#title})) '')
 
+    # Only the frame is a format. A line holds [server].host of config.toml
+    # (and the password): with "echo -e" a backslash sequence in it became an
+    # escape sequence on root's terminal.
     echo
-    echo -e "  \e[1;32m╔${bar}╗\e[0m"
-    echo -e "  \e[1;32m║\e[0m${title_line}\e[1;32m║\e[0m"
-    echo -e "  \e[1;32m╠${bar}╣\e[0m"
+    printf '  \e[1;32m╔%s╗\e[0m\n' "$bar"
+    printf '  \e[1;32m║\e[0m%s\e[1;32m║\e[0m\n' "$title_line"
+    printf '  \e[1;32m╠%s╣\e[0m\n' "$bar"
     for line in "${lines[@]}"; do
         local pad=$((w - ${#line}))
-        echo -e "  \e[1;32m║\e[0m${line}$(printf '%*s' $pad '')\e[1;32m║\e[0m"
+        printf '  \e[1;32m║\e[0m%s%*s\e[1;32m║\e[0m\n' "$line" "$pad" ''
     done
-    echo -e "  \e[1;32m╚${bar}╝\e[0m"
+    printf '  \e[1;32m╚%s╝\e[0m\n' "$bar"
     echo
 }
 
@@ -1922,7 +2044,7 @@ validate_config() {
     fi
     local result
     local exit_code=0
-    result=$("$INSTALL_DIR/venv/bin/python" -c "
+    result=$("$INSTALL_DIR/venv/bin/python" -I -c "
 import sys
 config_path = sys.argv[1]
 
@@ -1988,6 +2110,11 @@ if raw is not None:
 
 print('OK')
 " "$config_file" 2>&1) || exit_code=$?
+    # The answer quotes values of config.toml, a file the service account
+    # writes: it is text for the operator, not something for root's terminal
+    # to act on (an escape sequence rewrote what was printed above). Line
+    # breaks and tabs stay.
+    result=$(printf '%s' "$result" | LC_ALL=C tr -d '\000-\010\013-\037\177')
     # (|| exit_code: under set -e a failing assignment ended the script right
     # here when the function was called on its own, so "test-config" on an
     # invalid file exited 1 without printing why)
@@ -2008,12 +2135,31 @@ print('OK')
 }
 
 backup_config() {
-    # Create timestamped backup of config.toml before modifications
+    # Create timestamped backup of config.toml before modifications.
+    #
+    # The directory belongs to the service account and the name of the backup
+    # can be told in advance: a link or a file prepared under that name made
+    # root's "cp" write the config over the target of the link, or into a
+    # file the account owns. The backup is therefore created by this step and
+    # by nothing else (copy_as_new: a hard link to a copy made where only root
+    # writes, which follows no link and takes no existing name), for root
+    # alone; a name that is taken gets a number. A config.toml that is a link is refused: the steps after this
+    # one rewrite the file and hand it to the service account.
     local config_file="$CONFIG_DIR/config.toml"
+    refuse_links "$config_file"
     if [[ -f "$config_file" ]]; then
-        local backup="${config_file}.bak.$(date +%Y%m%d_%H%M%S)"
-        cp "$config_file" "$backup"
-        info "Config backup: $backup"
+        local stamp backup n
+        stamp=$(date +%Y%m%d_%H%M%S)
+        for n in "" .1 .2 .3 .4 .5 .6 .7 .8 .9; do
+            backup="${config_file}.bak.${stamp}${n}"
+            if copy_as_new "$config_file" "$backup"; then
+                info "Config backup: $backup"
+                return 0
+            fi
+        done
+        error "Could not create a backup of $config_file (tried ${config_file}.bak.${stamp} and nine more names)."
+        error "Nothing was changed in config.toml. Check the free space and what is in $CONFIG_DIR, then run again."
+        exit 1
     fi
 }
 
@@ -2030,7 +2176,7 @@ migrate_legacy_token() {
         # Read with a TOML parser: cutting the line with sed took a
         # trailing comment into the token and cut a token with "=" in it,
         # so the hash written below was of another string.
-        auth_token=$("$INSTALL_DIR/venv/bin/python" -c "
+        auth_token=$("$INSTALL_DIR/venv/bin/python" -I -c "
 import sys
 try:
     import tomllib
@@ -2043,7 +2189,7 @@ sys.stdout.write(value if isinstance(value, str) else '')
         if [[ -n "$auth_token" && "$auth_token" != '${'* ]]; then
             info "Migrating legacy auth_token to [tokens.legacy]..."
             # Use tomlkit for safe, idempotent write
-            printf '%s' "$auth_token" | "$INSTALL_DIR/venv/bin/python" -c "
+            printf '%s' "$auth_token" | "$INSTALL_DIR/venv/bin/python" -I -c "
 import sys, hashlib
 
 config_file = sys.argv[1]
@@ -2107,11 +2253,17 @@ migrate_report_templates() {
     local new_dir="$CONFIG_DIR/templates"
     local config_file="$CONFIG_DIR/config.toml"
 
+    # Root copies into this directory: not through a link (see refuse_links)
+    if [[ -L "$new_dir" ]]; then
+        warn "$new_dir is a symbolic link - report templates are not migrated or created there by the installer."
+        return 0
+    fi
+
     # Always ensure new dir exists with correct ownership (covers fresh installs too)
     if [[ ! -d "$new_dir" ]]; then
         mkdir -p "$new_dir"
-        chown "$SERVICE_USER:$SERVICE_USER" "$new_dir"
-        chmod 750 "$new_dir"
+        chown -h "$SERVICE_USER:$SERVICE_USER" "$new_dir"
+        [[ -L "$new_dir" ]] || chmod 750 "$new_dir"
     fi
 
     # No legacy directory -> nothing to migrate
@@ -2138,14 +2290,17 @@ migrate_report_templates() {
         local base
         base=$(basename "$src")
         local dst="$new_dir/$base"
-        if [[ -e "$dst" ]]; then
+        if [[ -e "$dst" || -L "$dst" ]]; then
             warn "  $base already exists at $new_dir, leaving source untouched"
             skipped=$((skipped + 1))
             continue
         fi
-        if cp -p "$src" "$dst"; then
-            chown "$SERVICE_USER:$SERVICE_USER" "$dst"
-            chmod 640 "$dst"
+        # the copy is a new file of root's making, never a link or a file
+        # somebody put under this name a moment ago; a source that became a
+        # link is not read (copy_as_new)
+        if copy_as_new "$src" "$dst"; then
+            chown -h "$SERVICE_USER:$SERVICE_USER" "$dst"
+            [[ -L "$dst" ]] || chmod 640 "$dst"
             rm -f "$src"
             moved=$((moved + 1))
         else
@@ -2156,7 +2311,7 @@ migrate_report_templates() {
 
     # Rewrite [report_templates.*].template_file paths in config.toml.
     if [[ -f "$config_file" ]] && [[ -x "$INSTALL_DIR/venv/bin/python" ]]; then
-        if "$INSTALL_DIR/venv/bin/python" - "$config_file" "$old_dir" "$new_dir" <<'PY'
+        if "$INSTALL_DIR/venv/bin/python" -I - "$config_file" "$old_dir" "$new_dir" <<'PY'
 import sys
 config_file, old_dir, new_dir = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
@@ -2237,7 +2392,7 @@ do_generate_token() {
 
     # Generate token + hash using Python
     local result
-    result=$("$INSTALL_DIR/venv/bin/python" -c "
+    result=$("$INSTALL_DIR/venv/bin/python" -I -c "
 import secrets, hashlib
 raw = 'zmcp_' + secrets.token_hex(32)
 hash_str = 'sha256:' + hashlib.sha256(raw.encode()).hexdigest()
@@ -2257,7 +2412,7 @@ print(hash_str)
             exit 1
         fi
 
-        "$INSTALL_DIR/venv/bin/python" -c "
+        "$INSTALL_DIR/venv/bin/python" -I -c "
 import json, sys
 config_file = sys.argv[1]
 token_id = sys.argv[2]
@@ -2401,10 +2556,11 @@ do_set_admin_password() {
     password_hash=$(_hash_password "$password")
 
     # Update or create [admin.users.admin] in config using tomlkit (safe, no duplicates)
-    "$INSTALL_DIR/venv/bin/python" -c "
+    # on standard input, not as an argument (see setup_admin)
+    printf '%s' "$password_hash" | "$INSTALL_DIR/venv/bin/python" -I -c "
 import sys
 config_file = sys.argv[1]
-password_hash = sys.argv[2]
+password_hash = sys.stdin.read()
 
 try:
     import tomlkit
@@ -2444,10 +2600,116 @@ except ImportError:
         content += '\n[admin.users.admin]\npassword_hash = \"' + password_hash + '\"\nrole = \"admin\"\n'
     with open(config_file, 'w') as f:
         f.write(content)
-" "$config_file" "$password_hash"
+" "$config_file"
 
     ok "Admin password updated successfully."
     info "Restart the server to apply: sudo systemctl restart $SERVICE_NAME"
+}
+
+# The certbot deploy hook of this server, for the certificate of one hostname.
+#
+# certbot runs every hook in renewal-hooks/deploy for every certificate of
+# the host that was renewed, with RENEWED_LINEAGE set to the directory of
+# that certificate. The hook used to take whatever lineage it was given: at
+# the next renewal the private key of every other certificate of the host
+# (the Zabbix frontend, a mail server) became readable by the service group,
+# and with it by anybody who can make the server read a file. Now the
+# lineage request-tls was run for is written into the hook, and a renewal of
+# any other certificate ends the hook before it touches anything.
+#
+# $1 is a hostname that passed the check of do_request_tls (letters, digits,
+# dots, hyphens): it is written into a script that root runs.
+write_tls_hook() {
+    local hostname="$1"
+    if [[ ! "$hostname" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
+        error "Not a hostname: the renewal hook was not written."
+        return 1
+    fi
+    local hook_dir="$LETSENCRYPT_DIR/renewal-hooks/deploy"
+    mkdir -p "$hook_dir"
+    local hook_path="$hook_dir/zabbix-mcp-server.sh"
+    cat > "$hook_path" <<HOOK
+#!/usr/bin/env bash
+# Reload zabbix-mcp-server after a successful Let's Encrypt renewal.
+# Auto-installed by zabbix-mcp-server install.sh request-tls.
+#
+# certbot runs this hook for every certificate of the host that is renewed
+# and names it in RENEWED_LINEAGE. The hook is for one certificate, the one
+# request-tls was run for: the renewal of any other certificate is none of
+# its business, and it ends before it changes a file or restarts anything.
+set -e
+ZMCP_LINEAGE="$LETSENCRYPT_DIR/live/$hostname"
+ZMCP_ARCHIVE="$LETSENCRYPT_DIR/archive/$hostname"
+lineage="\${RENEWED_LINEAGE:-}"
+lineage="\${lineage%/}"
+if [[ -n "\$lineage" && "\$lineage" != "\$ZMCP_LINEAGE" ]]; then
+    exit 0
+fi
+if [[ -n "\$lineage" && -d "\$ZMCP_ARCHIVE" ]]; then
+    # certbot resets privkey to 0600 root:root on every renewal,
+    # so we re-grant read to \$SERVICE_USER here. Without this the
+    # service would crash on the next boot with PermissionError.
+    # 0440 = read-only for both root and service user; root keeps
+    # full access via CAP_DAC_OVERRIDE; certbot only ever writes
+    # NEW privkeyN.pem files, so the read-only mode is safe.
+    chgrp "$SERVICE_USER" "\$ZMCP_ARCHIVE"/privkey*.pem 2>/dev/null || true
+    chmod 0440 "\$ZMCP_ARCHIVE"/privkey*.pem 2>/dev/null || true
+fi
+# Re-apply the 0710 root:\$SERVICE_USER directory mode in case certbot
+# reset it. Group has --x (traversal only) - the service user can open
+# /etc/letsencrypt/live/<host>/<file> by full path but cannot 'ls' the
+# directory, so even an MCP RCE cannot enumerate which domains live
+# on the host.
+chgrp "$SERVICE_USER" "$LETSENCRYPT_DIR/live" "$LETSENCRYPT_DIR/archive" 2>/dev/null || true
+chmod 0710 "$LETSENCRYPT_DIR/live" "$LETSENCRYPT_DIR/archive" 2>/dev/null || true
+systemctl reload-or-restart "$SERVICE_NAME" 2>/dev/null || systemctl restart "$SERVICE_NAME"
+HOOK
+    chmod 755 "$hook_path"
+}
+
+# On update: a hook written by request-tls of an earlier version (it acted on
+# every renewed certificate) is written again for the one certificate this
+# server uses. Which one that is, is read from the link request-tls left in
+# $CONFIG_DIR/tls. Private keys of other certificates the old hook already
+# handed to the service group are named, not changed: the operator may have
+# pointed [server].tls_key_file at one of them by hand.
+refresh_tls_hook() {
+    local hook="$LETSENCRYPT_DIR/renewal-hooks/deploy/zabbix-mcp-server.sh"
+    if [[ ! -f "$hook" || -L "$hook" ]] || ! grep -q 'install.sh request-tls' "$hook" 2>/dev/null; then
+        return 0
+    fi
+    if grep -q '^ZMCP_LINEAGE=' "$hook" 2>/dev/null; then
+        return 0    # already for one certificate
+    fi
+    local link="$CONFIG_DIR/tls/privkey.pem" target="" hostname=""
+    local pattern="^$LETSENCRYPT_DIR/live/([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)/privkey\\.pem\$"
+    if [[ -L "$link" ]]; then
+        target=$(readlink "$link" 2>/dev/null || true)
+        if [[ "$target" =~ $pattern ]]; then
+            hostname="${BASH_REMATCH[1]}"
+        fi
+    fi
+    if [[ -z "$hostname" ]] || ! write_tls_hook "$hostname"; then
+        warn "The certbot renewal hook $hook was written by an earlier version: at a renewal it makes the"
+        warn "private key of EVERY certificate of this host readable by the group $SERVICE_USER. The certificate"
+        warn "this server uses could not be told from $link, so the hook was left as it is."
+        warn "Run again:  sudo $0 request-tls --hostname <the name of this server>"
+        return 0
+    fi
+    ok "Certbot renewal hook rewritten: it now acts on the certificate of $hostname only ($hook)"
+    local key others=()
+    while IFS= read -r -d '' key; do
+        [[ "$key" == "$LETSENCRYPT_DIR/archive/$hostname/"* ]] || others+=("$key")
+    done < <(find "$LETSENCRYPT_DIR/archive" -mindepth 2 -maxdepth 2 -type f -name 'privkey*.pem' -group "$SERVICE_USER" -print0 2>/dev/null)
+    if (( ${#others[@]} > 0 )); then
+        warn "The old hook made these private keys of OTHER certificates readable by the group $SERVICE_USER:"
+        for key in "${others[@]}"; do
+            warn "  $key"
+        done
+        warn "Unless [server].tls_key_file of this server points at one of them, put certbot's modes back:"
+        warn "  sudo chgrp root <file> && sudo chmod 0600 <file>"
+    fi
+    return 0
 }
 
 # --------------------------------------------------------------------------- #
@@ -2455,6 +2717,8 @@ except ImportError:
 # install a deploy-hook so renewal automatically restarts the MCP server.
 # --------------------------------------------------------------------------- #
 do_request_tls() {
+    # before certbot is asked for anything: these are refused further down as well
+    refuse_links "$CONFIG_DIR/tls" "$CONFIG_DIR/config.toml"
     local hostname=""
     local email=""
     local mode="auto"  # auto | standalone | webroot
@@ -2485,6 +2749,13 @@ do_request_tls() {
     if [[ "$hostname" != *.* ]] || [[ "$hostname" =~ ^[0-9.]+$ ]]; then
         error "--hostname must be a fully-qualified domain that resolves to this host."
         error "  Got: '$hostname' (looks like an IP or unqualified name; Let's Encrypt will reject it)"
+        exit 1
+    fi
+
+    # Letters, digits, dots and hyphens only: the name becomes part of paths
+    # and is written into the renewal hook, a script root runs.
+    if [[ ! "$hostname" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || (( ${#hostname} > 253 )); then
+        error "--hostname may hold letters, digits, dots and hyphens only (one name, no wildcard)."
         exit 1
     fi
 
@@ -2558,6 +2829,7 @@ do_request_tls() {
         error "certbot reported success but the expected files are missing: $fullchain"
         exit 1
     fi
+    refuse_links "$CONFIG_DIR/tls" "$CONFIG_DIR/config.toml"
     mkdir -p "$CONFIG_DIR/tls"
     ln -sfn "$fullchain" "$CONFIG_DIR/tls/fullchain.pem"
     ln -sfn "$privkey"   "$CONFIG_DIR/tls/privkey.pem"
@@ -2595,11 +2867,20 @@ do_request_tls() {
         # public_url, and the restart below then left the service down.
         local tls_python="python3"
         [[ -x "$INSTALL_DIR/venv/bin/python" ]] && tls_python="$INSTALL_DIR/venv/bin/python"
-        cp -p "$CONFIG_DIR/config.toml" "$CONFIG_DIR/config.toml.pre-tls"
-        "$tls_python" - "$CONFIG_DIR/config.toml" "$CONFIG_DIR/tls/fullchain.pem" "$CONFIG_DIR/tls/privkey.pem" "$hostname" <<'PY'
-import re, sys
+        # The copy is root's own file outside the directory of the service
+        # account. It used to be config.toml.pre-tls next to the config, a
+        # fixed name: a link prepared there was written through by "cp -p",
+        # which also gave the target the owner and mode of config.toml.
+        local pre_tls
+        pre_tls=$(mktemp "${TMPDIR:-/tmp}/zabbix-mcp-config-pre-tls.XXXXXX")
+        cat "$CONFIG_DIR/config.toml" > "$pre_tls"
+        "$tls_python" -I - "$CONFIG_DIR/config.toml" "$CONFIG_DIR/tls/fullchain.pem" "$CONFIG_DIR/tls/privkey.pem" "$hostname" <<'PY'
+import os, re, sys
 path, cert, key, hostname = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
-c = open(path).read()
+# the file itself, never what a link in its place points to
+nofollow = getattr(os, "O_NOFOLLOW", 0)
+with os.fdopen(os.open(path, os.O_RDONLY | nofollow), "r") as f:
+    c = f.read()
 # public_url = "http://<this hostname>..." becomes https: the same address, now served with TLS
 m = re.search(r'^([ \t]*public_url[ \t]*=[ \t]*")http://(' + re.escape(hostname) + r')((?::\d+)?/?")', c, re.MULTILINE | re.IGNORECASE)
 if m:
@@ -2614,15 +2895,20 @@ def upsert(c, key_name, value):
     return re.sub(r'(\[server\][ \t]*\n)', r'\1' + new_line + '\n', c, count=1)
 c = upsert(c, "tls_cert_file", cert)
 c = upsert(c, "tls_key_file", key)
-open(path, "w").write(c)
+with os.fdopen(os.open(path, os.O_WRONLY | os.O_TRUNC | nofollow), "w") as f:
+    f.write(c)
 print("config.toml: tls_cert_file + tls_key_file written")
 PY
         if validate_config; then
             ok "Updated $CONFIG_DIR/config.toml ([server].tls_cert_file / tls_key_file)"
-            rm -f "$CONFIG_DIR/config.toml.pre-tls"
+            rm -f "$pre_tls"
         else
-            cp -p "$CONFIG_DIR/config.toml.pre-tls" "$CONFIG_DIR/config.toml"
-            rm -f "$CONFIG_DIR/config.toml.pre-tls"
+            # written back into the file as it is (owner and mode stay), not through a link
+            if [[ -L "$CONFIG_DIR/config.toml" ]] || ! cat "$pre_tls" > "$CONFIG_DIR/config.toml"; then
+                error "config.toml could not be put back. The copy made before the change is kept: $pre_tls"
+                exit 1
+            fi
+            rm -f "$pre_tls"
             error "config.toml was put back as it was: with the TLS settings the server would not start (see above)."
             error "The certificate is in $CONFIG_DIR/tls/. Fix the setting named above (usually [server].public_url"
             error "has to be the https:// address), then run request-tls again."
@@ -2633,42 +2919,8 @@ PY
     # Install a certbot deploy-hook so a renewed cert auto-restarts the
     # MCP server.  Hook lives at /etc/letsencrypt/renewal-hooks/deploy/
     # and runs once per renewal, after certbot updates the symlinks.
-    local hook_dir="/etc/letsencrypt/renewal-hooks/deploy"
-    mkdir -p "$hook_dir"
-    local hook_path="$hook_dir/zabbix-mcp-server.sh"
-    cat > "$hook_path" <<HOOK
-#!/usr/bin/env bash
-# Reload zabbix-mcp-server after a successful Let's Encrypt renewal.
-# Auto-installed by zabbix-mcp-server install.sh request-tls.
-#
-# RENEWED_DOMAINS / RENEWED_LINEAGE are exported by certbot. Use them
-# to scope our chgrp to the lineage that actually rotated, instead of
-# touching every cert on the box. Idempotent: re-runs are safe.
-set -e
-if [[ -n "\${RENEWED_LINEAGE:-}" ]]; then
-    archive_dir="/etc/letsencrypt/archive/\$(basename "\$RENEWED_LINEAGE")"
-    if [[ -d "\$archive_dir" ]]; then
-        # certbot resets privkey to 0600 root:root on every renewal,
-        # so we re-grant read to \$SERVICE_USER here. Without this the
-        # service would crash on the next boot with PermissionError.
-        # 0440 = read-only for both root and service user; root keeps
-        # full access via CAP_DAC_OVERRIDE; certbot only ever writes
-        # NEW privkeyN.pem files, so the read-only mode is safe.
-        chgrp "$SERVICE_USER" "\$archive_dir"/privkey*.pem 2>/dev/null || true
-        chmod 0440 "\$archive_dir"/privkey*.pem 2>/dev/null || true
-    fi
-fi
-# Re-apply the 0710 root:\$SERVICE_USER directory mode in case certbot
-# reset it. Group has --x (traversal only) - the service user can open
-# /etc/letsencrypt/live/<host>/<file> by full path but cannot 'ls' the
-# directory, so even an MCP RCE cannot enumerate which domains live
-# on the host.
-chgrp "$SERVICE_USER" /etc/letsencrypt/live /etc/letsencrypt/archive 2>/dev/null || true
-chmod 0710 /etc/letsencrypt/live /etc/letsencrypt/archive 2>/dev/null || true
-systemctl reload-or-restart "$SERVICE_NAME" 2>/dev/null || systemctl restart "$SERVICE_NAME"
-HOOK
-    chmod 755 "$hook_path"
-    ok "Renewal hook: $hook_path (re-applies privkey perms on every renewal)"
+    write_tls_hook "$hostname"
+    ok "Renewal hook: $LETSENCRYPT_DIR/renewal-hooks/deploy/zabbix-mcp-server.sh (re-applies privkey perms when the certificate of $hostname is renewed)"
 
     # Make sure certbot's renewal timer is enabled (most distro packages
     # ship one; just nudge it on).
@@ -2705,7 +2957,7 @@ HOOK
 # touching the process, where a bare SIGHUP would end a server that has no
 # handler for it.
 signal_reload() {
-    if ! "$INSTALL_DIR/venv/bin/python" -c "import zabbix_mcp.reload" 2>/dev/null; then
+    if ! "$INSTALL_DIR/venv/bin/python" -I -c "import zabbix_mcp.reload" 2>/dev/null; then
         error "The installed server is older than v1.45 and cannot reload its configuration."
         error "Update first:  sudo ./deploy/install.sh update   (or restart: sudo systemctl restart $SERVICE_NAME)"
         return 1
@@ -2715,8 +2967,13 @@ signal_reload() {
         return 1
     fi
     local log_file="$LOG_DIR/server.log"
+    # The answer is the line the reload itself writes for this signal, from
+    # the start of the line on: time, level, the logger zabbix_mcp.reload,
+    # "(SIGHUP)". Any line with "Configuration reload" in it was taken before,
+    # and a user name typed into the portal's sign-in form is in the log too.
+    local answer='^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2},[0-9]{3} \[[A-Z]+\] zabbix_mcp\.reload: Configuration reload \(SIGHUP\)'
     local before=0
-    [[ -f "$log_file" ]] && before=$(grep -c "Configuration reload" "$log_file" 2>/dev/null || true)
+    [[ -f "$log_file" ]] && before=$(grep -cE "$answer" "$log_file" 2>/dev/null || true)
     local since
     since=$(date '+%Y-%m-%d %H:%M:%S')
     if ! systemctl reload "$SERVICE_NAME" 2>/dev/null; then
@@ -2728,20 +2985,23 @@ signal_reload() {
     local line="" i
     for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
         sleep 0.5
-        if [[ -f "$log_file" ]] && [[ "$(grep -c "Configuration reload" "$log_file" 2>/dev/null || true)" -gt "${before:-0}" ]]; then
-            line=$(grep "Configuration reload" "$log_file" | tail -1)
+        if [[ -f "$log_file" ]] && [[ "$(grep -cE "$answer" "$log_file" 2>/dev/null || true)" -gt "${before:-0}" ]]; then
+            line=$(grep -E "$answer" "$log_file" | tail -1)
             break
         fi
         if command -v journalctl >/dev/null 2>&1; then
-            line=$(journalctl -u "$SERVICE_NAME" --since "$since" --no-pager 2>/dev/null | grep "Configuration reload" | tail -1 || true)
+            # -o cat: the message alone, so that the line starts as it does in the file
+            line=$(journalctl -u "$SERVICE_NAME" --since "$since" --no-pager -o cat 2>/dev/null | grep -E "$answer" | tail -1 || true)
             [[ -n "$line" ]] && break
         fi
     done
+    # what the line carries from config.toml is text, not something for the terminal to act on
+    line=$(printf '%s' "$line" | LC_ALL=C tr -d '\000-\037\177')
     if [[ -z "$line" ]]; then
         warn "The reload was requested; no answer in the log yet. Check: tail $log_file (or journalctl -u $SERVICE_NAME)"
         return 0
     fi
-    if [[ "$line" == *"failed"* ]]; then
+    if [[ "$line" == *"zabbix_mcp.reload: Configuration reload (SIGHUP) failed"* ]]; then
         error "${line#*zabbix_mcp.reload: }"
         return 1
     fi

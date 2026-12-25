@@ -120,7 +120,12 @@ _SECRET_TEXT = (
     # https://user:password@host
     (re.compile(r"(://)[^/\s@]+@"), rf"\1{MASK}@"),
     # password=..., "api_token": "...", X-Secret: ...
-    (re.compile(rf"([\w.\-]*(?:{_CREDENTIAL_NAME.pattern})[\w.\-]*[\"']?\s*[:=]\s*)"
+    # Tried at the start of a name only, and only for a name that a value
+    # follows. It finds what it found without the two conditions, but without
+    # them every position of a long run of name characters was a start, and a
+    # run that repeats "key" took minutes for a few thousand characters.
+    (re.compile(r"(?<![\w.\-])(?=[\w.\-]+[\"']?\s*[:=]\s*[^\s,;])"
+                rf"([\w.\-]*(?:{_CREDENTIAL_NAME.pattern})[\w.\-]*[\"']?\s*[:=]\s*)"
                 r"(\"[^\"]*\"|'[^']*'|[^\s,;]+)", re.IGNORECASE), rf"\1{MASK}"),
 )
 
@@ -159,10 +164,15 @@ class _Cleaner:
     def text(self, text: str, values: list[str], complete: bool) -> str:
         """By the rules of the audit log (nothing of the arguments in
         *values*), then credentials masked."""
-        from zabbix_mcp.server import _without_arguments
+        from zabbix_mcp.server import _cut_error_text, _without_arguments
+        keep = self.keep()
+        # Only the start of a long text is looked at, as in the audit log: the
+        # patterns below ran over all of it, and it is as long as its writer
+        # made it. Cut before a credential or an argument, never inside one.
+        text, cut = _cut_error_text(text, [*values, *(s for s in self._secrets() if len(s) >= 6)], keep)
         # masked first as well: the second step shortens the text, and half a
         # credential is not recognised as one
-        return self.mask(_without_arguments(self.mask(text), values, complete, self.keep()))
+        return self.mask(_without_arguments(self.mask(text), values, complete, keep, cut=cut))
 
     def error(self, error: BaseException, hide: Any) -> str:
         from zabbix_mcp.server import _argument_strings

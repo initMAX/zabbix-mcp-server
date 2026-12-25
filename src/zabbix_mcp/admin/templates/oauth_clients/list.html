@@ -225,12 +225,16 @@
                     <td class="text-sm text-muted">{% if c.client_id_issued_at %}<time class="js-local-time" data-epoch="{{ c.client_id_issued_at }}">{{ c.issued_human }}</time>{% else %}{{ c.issued_human }}{% endif %}</td>
                     {% if can_revoke %}
                     <td>
+                        {% if c.above_role %}
+                        <span class="text-sm text-muted" tabindex="0" data-tooltip="This client may ask for rights your role cannot hand out; only an admin can revoke it.">Admin only</span>
+                        {% else %}
                         <form id="revoke-form-{{ loop.index }}" method="post" action="/oauth-clients/{{ c.id | urlencode }}/revoke" style="display:inline;">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                             <button type="button" class="btn btn-sm btn-danger js-revoke-oauth-client"
                                     data-form-id="revoke-form-{{ loop.index }}"
                                     data-client-name="{{ c.name }}" aria-label="Revoke {{ c.name }}">Revoke</button>
                         </form>
+                        {% endif %}
                     </td>
                     {% endif %}
                 </tr>

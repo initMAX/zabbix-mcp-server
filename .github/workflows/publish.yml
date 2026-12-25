@@ -38,11 +38,17 @@ jobs:
       packages: write
     outputs:
       version: ${{ steps.version.outputs.version }}
+      # the commit the tag named when its version was checked: the later jobs
+      # fetch the tag again and publish only when it still names this commit
+      sha: ${{ steps.version.outputs.sha }}
     steps:
       - name: Checkout the tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          # refs/tags/: a tag and nothing else. The bare name of a run started
+          # by hand could also be a branch or a commit, and that was built
+          # and published as a release.
+          ref: refs/tags/${{ env.TAG }}
 
       - name: The tag, pyproject.toml and server.json name the same version
         id: version
@@ -56,6 +62,7 @@ jobs:
           [ "$(jq -r '.packages[0].identifier' server.json)" = "${IMAGE}:${version}" ] \
             || { echo "server.json does not point at ${IMAGE}:${version}"; exit 1; }
           echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -88,6 +95,10 @@ jobs:
     # environment pypi) and switched it on with the repository variable
     # PYPI_PUBLISH = true. No token is stored: PyPI trusts the workflow's OIDC identity.
     name: Package to PyPI
+    # After the image job, which checks that the tag, pyproject.toml and
+    # server.json name the same version: a tag that fails that check is not
+    # uploaded to PyPI either.
+    needs: image
     if: vars.PYPI_PUBLISH == 'true'
     runs-on: ubuntu-latest
     environment: pypi
@@ -98,7 +109,17 @@ jobs:
       - name: Checkout the tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: refs/tags/${{ env.TAG }}
+      - name: The tag still names the commit the image job checked
+        # A tag can be moved between the jobs (this one may wait for an
+        # approval): what is published is the commit whose version was checked.
+        env:
+          CHECKED_SHA: ${{ needs.image.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [ -n "${CHECKED_SHA}" ] || { echo "the image job named no commit"; exit 1; }
+          [ "$(git rev-parse HEAD)" = "${CHECKED_SHA}" ] \
+            || { echo "tag ${TAG} no longer names ${CHECKED_SHA}: nothing is published"; exit 1; }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
@@ -124,7 +145,18 @@ jobs:
       - name: Checkout the tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: The tag still names the commit the image job checked
+        # A tag can be moved between the jobs (this one may wait for an
+        # approval): what is published is the commit whose version was checked.
+        env:
+          CHECKED_SHA: ${{ needs.image.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [ -n "${CHECKED_SHA}" ] || { echo "the image job named no commit"; exit 1; }
+          [ "$(git rev-parse HEAD)" = "${CHECKED_SHA}" ] \
+            || { echo "tag ${TAG} no longer names ${CHECKED_SHA}: nothing is published"; exit 1; }
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4

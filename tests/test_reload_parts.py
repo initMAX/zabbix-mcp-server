@@ -689,8 +689,9 @@ class TestOAuthProvider(unittest.TestCase):
 
     def test_a_file_that_could_not_be_read_leaves_the_clients(self):
         table = {"one": object()}
-        provider = self._provider(lambda: dict(table))
-        table.clear()                       # what the loader returns when it cannot read the file
+        readable = [True]
+        provider = self._provider(lambda: dict(table) if readable[0] else None)
+        readable[0] = False                 # None is what the loader returns when it cannot read the file
         with self.assertLogs("zabbix_mcp.oauth", level="WARNING"):
             provider.reload_clients({"one"})
         self.assertEqual(list(provider._clients), ["one"])

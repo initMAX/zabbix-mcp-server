@@ -720,6 +720,8 @@ class TestGraphRenderWithAStore(_StoreCase):
 
     def test_the_link_does_not_depend_on_the_name_of_the_graph(self):
         def boom(params):
+            if "selectHosts" not in params:
+                return [{"graphid": "42"}]      # the check that the graph exists is answered
             raise RuntimeError("graph.get refused")
         answer = self.render(manager=_Manager(_config(), {"graph.get": boom}), graphid="42", store=self.keep)
         self.assertIn("url", answer)

@@ -11,7 +11,10 @@
 
 from __future__ import annotations
 
+import hmac as _hmac
 import logging
+import secrets as _secrets
+import time as _time
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -27,6 +30,7 @@ import jinja2
 from zabbix_mcp import __version__
 from zabbix_mcp.admin.audit_writer import write_audit
 from zabbix_mcp.admin.auth import SessionManager, LoginRateLimiter
+from zabbix_mcp.admin.log_text import log_safe
 from zabbix_mcp.config import FORWARDED_BY, ignored_forwarded_warner, resolve_forwarded, trusted_proxy_matcher
 
 if TYPE_CHECKING:
@@ -43,6 +47,42 @@ _FLASH_MAX_ENCODED = 3000
 
 TEMPLATE_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"
+
+# A flash message travels in a cookie, and a cookie can be set from outside
+# (a sibling subdomain, a plain-HTTP origin of the same site): only a message
+# this process signed is shown. The key lives as long as the process; a
+# message is read within seconds of being written.
+_FLASH_KEY = _secrets.token_bytes(32)
+#: how long a sign-in form stays valid (see AdminApp._login_form_token)
+_LOGIN_FORM_SECONDS = 24 * 3600
+#: what the logs show in place of a name typed at a failed sign-in that is no account
+UNKNOWN_LOGIN_NAME = "(unknown user)"
+
+
+def _flash_signature(encoded: str, flash_type: str) -> str:
+    return _hmac.new(_FLASH_KEY, f"{flash_type}\n{encoded}".encode("utf-8", "replace"), "sha256").hexdigest()
+
+
+def _same_origin(headers: dict) -> bool | None:
+    """Whether a browser sent this request from a page of the portal itself.
+
+    None when nothing says the request comes from a browser (no ``Origin``,
+    no ``Sec-Fetch-Site``): a script. ``Sec-Fetch-Site`` is the browser's own
+    statement and is believed; it is only sent to HTTPS and localhost
+    origins. Without it the ``Origin`` is compared with the ``Host`` the
+    request names, which differ behind a proxy that rewrites ``Host``.
+    """
+    site = headers.get(b"sec-fetch-site", b"").decode("latin-1").strip().lower()
+    origin = headers.get(b"origin", b"").decode("latin-1").strip().lower()
+    if site:
+        return site in ("same-origin", "none")
+    if not origin:
+        return None
+    from urllib.parse import urlsplit
+    try:
+        return urlsplit(origin).netloc == headers.get(b"host", b"").decode("latin-1").strip().lower()
+    except ValueError:
+        return False
 
 
 def _peer_ip(scope: dict) -> str:
@@ -96,15 +136,41 @@ class _ForwardedMiddleware:
         await self.app(resolved, receive, send)
 
 
+def _same_text(expected: str, given: str) -> bool:
+    """Whether *given* (a cookie, a header or a form field) is *expected*, in
+    constant time. ``hmac.compare_digest`` raises TypeError for a str with a
+    character outside ASCII: one such cookie, planted from a sibling
+    subdomain, made every page answer 500, the sign-in page included.
+    Compared as bytes, such a value is simply not the expected one."""
+    import hmac as _hmac_mod
+    return _hmac_mod.compare_digest(str(expected).encode("utf-8", "replace"),
+                                    str(given).encode("utf-8", "replace"))
+
+
+class _BodyTooLarge(Exception):
+    """The request body passed the limit of its route while it was read."""
+
+
 class _BodyLimitMiddleware:
     """Refuse a request body larger than its route can use (HTTP 413).
 
     Nothing limited the body: Starlette caps one form field at 1 MB but takes
     a thousand of them, and the login form is parsed before the credentials
     are looked at, so one unauthenticated POST of a few hundred megabytes was
-    held in memory by the process that also serves MCP. The body is read up
-    to the limit before the app sees the request, so an oversized one is
-    never parsed, with or without a Content-Length.
+    held in memory by the process that also serves MCP.
+
+    The body is counted while the application reads it and is never held
+    here. This layer used to read the whole body up to the limit before it
+    called the application, so it sat in memory before the rate limit and
+    before any handler had looked at the session: a few hundred slow
+    connections without a session held 8 MB each. Now a body is read only
+    when a handler asks for it, and the handlers ask after the session check.
+
+    A request without a valid session gets the small limit on every path:
+    the only form such a request may post is a sign-in.
+
+    The limit holds for every method: it used to look at POST, PUT and PATCH
+    only, and a HEAD with a body reached the form parser of a GET+POST route.
     """
 
     LOGIN = 64 * 1024
@@ -122,6 +188,23 @@ class _BodyLimitMiddleware:
             return self.UPLOAD
         return self.FORM
 
+    def _has_session(self, scope: Any) -> bool:
+        """Whether the request carries a session the portal knows.
+
+        Without a portal behind this layer (it is built around a bare
+        application in places) there is nobody to ask, and the limit of the
+        route holds."""
+        admin_app = getattr(self.state, "admin_app", None)
+        if admin_app is None:
+            return True
+        try:
+            from starlette.requests import cookie_parser
+            cookie = b"; ".join(v for k, v in scope.get("headers", []) if k == b"cookie").decode("latin-1")
+            token = cookie_parser(cookie).get("admin_session", "")
+            return bool(token) and admin_app.sessions.validate_session(token) is not None
+        except Exception:
+            return False
+
     @staticmethod
     async def _refuse(send: Any) -> None:
         body = b"Request body too large"
@@ -133,43 +216,72 @@ class _BodyLimitMiddleware:
         await send({"type": "http.response.body", "body": body})
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] != "http" or scope.get("method") not in ("POST", "PUT", "PATCH"):
+        if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        limit = self._limit(scope.get("path", ""))
+        route_limit = self._limit(scope.get("path", ""))
         for name, value in scope.get("headers", []):
             if name == b"content-length":
                 try:
-                    if int(value) > limit:
+                    if int(value) > route_limit:
                         await self._refuse(send)
                         return
                 except ValueError:
                     pass  # not a number: the body itself is counted below
-        chunks: list[Any] = []
-        size = 0
-        trailing = None
-        while True:
+        # What a handler may read. A request without a session is still handed
+        # on when it declares more than the small limit: its handler answers
+        # with the way to the sign-in page and reads nothing.
+        limit = route_limit if self._has_session(scope) else min(route_limit, self.LOGIN)
+        state = {"size": 0, "started": False, "refused": False}
+
+        async def counted_receive() -> Any:
+            if state["refused"]:
+                raise _BodyTooLarge()
             message = await receive()
-            if message["type"] != "http.request":
-                trailing = message
-                break
-            chunks.append(message)
-            size += len(message.get("body", b""))
-            if size > limit:
-                await self._refuse(send)
-                return
-            if not message.get("more_body", False):
-                break
-        if trailing is not None:
-            chunks.append(trailing)
-        pending = list(chunks)
+            if message["type"] == "http.request":
+                state["size"] += len(message.get("body", b""))
+                if state["size"] > limit:
+                    state["refused"] = True
+                    if not state["started"]:
+                        await self._refuse(send)
+                    raise _BodyTooLarge()
+            return message
 
-        async def replay() -> Any:
-            if pending:
-                return pending.pop(0)
-            return await receive()
+        async def guarded_send(message: Any) -> None:
+            if state["refused"]:
+                return             # the 413 is the answer; whatever a handler still says is dropped
+            if message["type"] == "http.response.start":
+                state["started"] = True
+            await send(message)
 
-        await self.app(scope, replay, send)
+        try:
+            await self.app(scope, counted_receive, guarded_send)
+        except _BodyTooLarge:
+            pass
+        except Exception:
+            if not state["refused"]:
+                raise              # an error of the application, not of the limit
+
+
+class _HeadAsGetMiddleware:
+    """Hand a HEAD request to the routes as the GET it stands for.
+
+    Starlette adds HEAD to every route that lists GET, and the form pages
+    tell "show the form" from "save it" by ``method == "GET"``. A HEAD was
+    therefore handled as a submission, and neither the CSRF check nor the POST
+    rate limit counts a HEAD. The server leaves the body out of the answer to
+    a HEAD by itself; it goes by the method the client sent, which is why the
+    scope is copied here and not changed.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+        self.state = app.state     # the layers hand the Starlette state outwards
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] == "http" and scope.get("method") == "HEAD":
+            scope = dict(scope, method="GET")
+        await self.app(scope, receive, send)
 
 
 class _PostRateLimitMiddleware:
@@ -200,6 +312,16 @@ class _PostRateLimitMiddleware:
         if scope["type"] == "http":
             method = scope.get("method", "GET")
             path = scope.get("path", "")
+            if method == "POST" and dict(scope.get("headers", [])).get(
+                    b"sec-fetch-site", b"").strip().lower() == b"cross-site":
+                # A form another site makes the browser send. No page of the
+                # portal is posted to from elsewhere, and counted here such
+                # posts used up the limit of the address they came from: the
+                # people at that address then got 429 on every form.
+                resp = Response("This request was sent by a page of another site and was not accepted. "
+                                "Open the portal and use its own pages.", status_code=403)
+                await resp(scope, receive, send)
+                return
             if method == "POST" and not (
                 path.startswith("/servers/") and path.endswith(self.EXEMPT_SUFFIXES)
             ):
@@ -388,7 +510,7 @@ class _CsrfMiddleware:
             return
 
         # Extract submitted token from header or form body.
-        submitted = headers.get(b"x-csrf-token", b"").decode()
+        submitted = headers.get(b"x-csrf-token", b"").decode("utf-8", "replace")
         if not submitted:
             # Read body for form submissions. We have to buffer the body
             # and re-emit it to downstream so form handlers still see it.
@@ -440,7 +562,7 @@ class _CsrfMiddleware:
             receive = new_receive
 
         import hmac as _hmac
-        if not submitted or not _hmac.compare_digest(submitted, session.csrf_token):
+        if not submitted or not _same_text(session.csrf_token, submitted):
             logger.warning("CSRF validation failed for user '%s' path=%s", session.user, path)
             if _wants_html(headers):
                 # a form posted by a browser: a page, not raw JSON
@@ -509,7 +631,14 @@ class AdminApp:
         signing_key = secrets.token_hex(32)
         self.sessions = SessionManager(signing_key)
         self.rate_limiter = LoginRateLimiter()
-        self._flash_signing_key = secrets.token_bytes(32)
+        if oauth_provider is not None:
+            # One count for both doors: the OAuth sign-in on the MCP port checks
+            # the same passwords, and with a counter of its own it doubled the
+            # guesses an address had.
+            from zabbix_mcp import oauth_login
+            oauth_login.share_login_limiter(self.rate_limiter)
+        self._flash_signing_key = _FLASH_KEY
+        self._login_form_key = secrets.token_bytes(32)
 
         # Trusted reverse proxies from config; X-Forwarded-* is only
         # honored when the direct peer is in this list (_ForwardedMiddleware).
@@ -803,6 +932,7 @@ class AdminApp:
         app.state.admin_app = self
 
         # Wrap (innermost first):
+        #   0. a HEAD is routed as a GET, never as a form submission
         #   1. CSRF validates the body
         #   2. POST rate limit rejects before body decode
         #   3. Security headers add Cache-Control / X-Frame / nosniff
@@ -810,7 +940,7 @@ class AdminApp:
         #      circuit doesn't strip them - the wrapped send hook
         #      runs after the inner app produces the response).
         tls_on = bool(getattr(self.config.server, "tls_cert_file", None))
-        csrf_app = _CsrfMiddleware(app)
+        csrf_app = _CsrfMiddleware(_HeadAsGetMiddleware(app))
         rate_app = _PostRateLimitMiddleware(csrf_app)
         #   4. Body size: nothing reads more of a request than its form may hold
         limited_app = _BodyLimitMiddleware(rate_app)
@@ -868,6 +998,11 @@ class AdminApp:
         flash_cookie = request.cookies.get("_flash")
         flash_type_cookie = request.cookies.get("_flash_type")
         flash_fits = bool(flash_cookie) and len(flash_cookie) < _FLASH_MAX_ENCODED
+        if flash_cookie and not _same_text(
+                _flash_signature(flash_cookie, flash_type_cookie or "info"),
+                request.cookies.get("_flash_sig", "")):
+            # not written by this server (or by one before a restart): not shown, and cleared below
+            flash_fits = False
         if flash_cookie:
             from urllib.parse import unquote as _unquote
             flash_cookie = _unquote(flash_cookie)
@@ -888,6 +1023,7 @@ class AdminApp:
         if flash_cookie:
             response.delete_cookie("_flash")
             response.delete_cookie("_flash_type")
+            response.delete_cookie("_flash_sig")
         return response
 
     @staticmethod
@@ -916,6 +1052,8 @@ class AdminApp:
             encoded = _quote("".join(kept) + "...", safe=" ")
         response.set_cookie("_flash", encoded, max_age=10, httponly=True, samesite="strict")
         response.set_cookie("_flash_type", flash_type, max_age=10, httponly=True, samesite="strict")
+        response.set_cookie("_flash_sig", _flash_signature(encoded, flash_type), max_age=10, httponly=True,
+                            samesite="strict")
         return response
 
     def refuse(self, session: Any, back: str, need: str) -> RedirectResponse:
@@ -1125,30 +1263,48 @@ class AdminApp:
 
     async def _login(self, request: Request) -> Response:
         """Handle login GET (form) and POST (submit)."""
-        if request.method == "GET":
+        if request.method != "POST":
             # Already logged in?
             if self._get_session(request):
                 return RedirectResponse("/", status_code=303)
-            return self.render("login.html", request)
+            return self._login_page(request)
 
         # POST — process login
         form = await request.form()
         username = str(form.get("username", ""))
         password = str(form.get("password", ""))
         client_ip = request.client.host if request.client else "unknown"
+
+        # A sign-in form posted by a page of another site, with any name and
+        # password: every such post was a failed attempt of the address of
+        # whoever had that page open, and five of them kept that address out
+        # of the portal. A post from a browser has to come from the portal's
+        # own sign-in page; nothing is counted for one that does not. A script
+        # (no Origin, no Sec-Fetch-Site) signs in as before.
+        same_origin = _same_origin(dict(request.scope.get("headers", [])))
+        if same_origin is False and not self._login_form_valid(request, form, client_ip):
+            if request.headers.get("sec-fetch-site", "").strip().lower() in ("cross-site", "same-site"):
+                return Response("This sign-in was sent by a page of another site and was not accepted. "
+                                "Open the portal and sign in there.", status_code=403)
+            # Origin and Host differ (a proxy that rewrites Host) and the form's
+            # own token is missing or old: the page again, with a new one
+            return self._login_page(request, {
+                "username": username[:64],
+                "error": "The sign-in form expired. Enter your password again.",
+            }, status_code=403)
         if len(username) > 64 or len(password) > 1024:
             # No account has such a name. Refused before it is logged: the
             # name of a failed login goes to the audit log and the server
             # log, and a megabyte of it per attempt pushed real entries out.
             self.rate_limiter.check(client_ip)
-            return self.render("login.html", request, {
+            return self._login_page(request, {
                 "username": username[:64],       # what was typed stays in the field
                 "error": "Invalid username or password.",
             }, status_code=401)
 
         # Rate limit check
-        if not self.rate_limiter.check(client_ip):
-            return self.render("login.html", request, {
+        if not self.rate_limiter.check(client_ip, username):
+            return self._login_page(request, {
                 "username": username[:64],       # what was typed stays in the field
                 "error": "Too many login attempts. Please wait 5 minutes.",
             }, status_code=429)
@@ -1175,13 +1331,33 @@ class AdminApp:
         # A disabled user is refused here, with the same words as a wrong
         # password: the session check would end the session on the next
         # request anyway, after a "login_success" row that was not one.
-        if (not verify_password_timed(password, (user_data or {}).get("password_hash") or None)
-                or not user_data or user_disabled(user_data)):
-            self.rate_limiter.record_attempt(client_ip)
-            # people type their password there
-            logger.warning("Failed login attempt for user '%s' from %s", username, client_ip, extra={"not_sent": (0,)})
-            write_audit("login_failure", user=username, ip=client_ip)
-            return self.render("login.html", request, {
+        # The check is one scrypt run (about 0.4 s and 128 MB). It ran here,
+        # on the event loop: every page of the portal waited for each attempt.
+        # Now on the threads the OAuth sign-in checks passwords on, with the
+        # same bound on how many may wait.
+        stored_hash = (user_data or {}).get("password_hash") or None
+        with self.rate_limiter.checking(client_ip):
+            matches = await self._off_the_loop(lambda: verify_password_timed(password, stored_hash))
+        if matches is None:
+            response = self._login_page(request, {
+                "username": username[:64],
+                "error": "The server is checking many sign-ins at the moment. Try again in a few seconds.",
+            }, status_code=503)
+            response.headers["Retry-After"] = "10"
+            return response
+        if not matches or not user_data or user_disabled(user_data):
+            # counted for the address, and remembered with the account it was
+            # for: a sign-in to another account does not wipe it (see reset below)
+            self.rate_limiter.record_attempt(client_ip, username)
+            # People type their password into the name field. A name that is
+            # no account of this portal is therefore written to neither log:
+            # the server log is exported, and the audit log is read by every
+            # portal role. The name of an existing account is no secret there.
+            shown = username if user_data else UNKNOWN_LOGIN_NAME
+            logger.warning("Failed login attempt for user '%s' from %s", log_safe(shown), client_ip,
+                           extra={"not_sent": (0,)})
+            write_audit("login_failure", user=shown, ip=client_ip)
+            return self._login_page(request, {
                 "username": username[:64],       # what was typed stays in the field
                 "error": "Invalid username or password.",
             }, status_code=401)
@@ -1194,9 +1370,18 @@ class AdminApp:
         if old_token:
             self.sessions.destroy_session(old_token)
 
-        self.rate_limiter.reset(client_ip)
-        role = user_data.get("role", "viewer")
-        from zabbix_mcp.admin.auth import password_fingerprint
+        # Only the failures for this account are forgiven. All of them were:
+        # whoever had any account signed in after every four guesses at
+        # another one, and the limit of five never counted.
+        self.rate_limiter.reset(client_ip, username)
+        from zabbix_mcp.admin.auth import password_fingerprint, portal_role
+        written_role = user_data.get("role", "viewer")
+        role = portal_role(written_role)
+        if role != written_role:
+            logger.warning(
+                "Admin user '%s' has the role %r in config.toml, which is not admin, operator or viewer: "
+                "signed in as a viewer. Correct it in [admin.users.%s].",
+                username, str(written_role)[:40], username)
         session_token = self.sessions.create_session(
             username, role, client_ip, password_fingerprint(user_data.get("password_hash", "")))
         logger.info("Admin login: user '%s' from %s (role: %s)", username, client_ip, role)
@@ -1224,6 +1409,60 @@ class AdminApp:
             secure=request.url.scheme == "https",
             max_age=self.sessions.SESSION_DURATION,
         )
+        return response
+
+    @staticmethod
+    async def _off_the_loop(check: Any) -> bool | None:
+        """The answer of *check* (a password check) run on a worker thread;
+        None when too many sign-ins wait already (see
+        oauth_login._verify_off_the_loop, whose threads and whose count of
+        waiting checks these are)."""
+        import asyncio
+        from zabbix_mcp import oauth_login as _door
+        with _door._verify_count_lock:
+            if _door._verify_in_flight >= _door._VERIFY_THREADS + _door._MAX_VERIFY_WAITING:
+                return None
+            _door._verify_in_flight += 1
+        try:
+            return bool(await asyncio.get_running_loop().run_in_executor(_door._verify_threads(), check))
+        finally:
+            with _door._verify_count_lock:
+                _door._verify_in_flight -= 1
+
+    def _login_form_token(self, client_ip: str) -> str:
+        """The value a sign-in form carries, in a hidden field and in a cookie.
+
+        ``<time>.<nonce>.<signature>``, signed with a key of this process over
+        the time, the nonce and the address the form was sent to. It is asked
+        for only where the browser does not say by itself that the post comes
+        from the portal's own page (see ``_login``). Bound to the address: a
+        value somebody else fetched and planted as a cookie does not fit.
+        """
+        issued = str(int(_time.time()))
+        nonce = _secrets.token_urlsafe(16)
+        signature = _hmac.new(self._login_form_key, f"{issued}.{nonce}.{client_ip}".encode(), "sha256").hexdigest()
+        return f"{issued}.{nonce}.{signature}"
+
+    def _login_form_valid(self, request: Request, form: Any, client_ip: str) -> bool:
+        token = str(form.get("login_token", "") or "")
+        cookie = request.cookies.get("login_form", "")
+        if not token or not cookie or not _same_text(cookie, token):
+            return False
+        issued, _, rest = token.partition(".")
+        nonce, _, signature = rest.partition(".")
+        expected = _hmac.new(self._login_form_key, f"{issued}.{nonce}.{client_ip}".encode(), "sha256").hexdigest()
+        if not _same_text(expected, signature):
+            return False
+        return issued.isdigit() and 0 <= _time.time() - int(issued) <= _LOGIN_FORM_SECONDS
+
+    def _login_page(self, request: Request, context: dict | None = None, status_code: int = 200) -> Response:
+        """The sign-in page, with a form token of its own (``_login_form_token``)."""
+        client_ip = request.client.host if request.client else "unknown"
+        token = self._login_form_token(client_ip)
+        response = self.render("login.html", request, {**(context or {}), "login_token": token},
+                               status_code=status_code)
+        response.set_cookie("login_form", token, max_age=_LOGIN_FORM_SECONDS, httponly=True, samesite="strict",
+                            secure=request.url.scheme == "https", path="/login")
         return response
 
     async def _logout(self, request: Request) -> Response:

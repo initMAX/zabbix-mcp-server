@@ -128,7 +128,8 @@ class TestUninstallLeftovers(unittest.TestCase):
         self.assertTrue(self.hook.exists())
 
     def test_the_hook_marker_is_the_one_request_tls_writes(self):
-        self.assertIn(HOOK_MARK, _function("do_request_tls"))
+        self.assertIn(HOOK_MARK, _function("write_tls_hook"))
+        self.assertIn('write_tls_hook "$hostname"', _function("do_request_tls"))
 
     def test_private_keys_and_directories_leave_the_service_group(self):
         self._uninstall_steps()

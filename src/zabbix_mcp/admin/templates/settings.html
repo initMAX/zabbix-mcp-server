@@ -1272,6 +1272,45 @@
     </form>
 </div>
 
+<!-- Section 7: Limits ([limits], generated from zabbix_mcp.limits.LIMITS) -->
+<div class="settings-section" id="limits">
+    <h2 class="settings-section-title"><span aria-hidden="true">&#x1F4CF;</span> Limits</h2>
+    <div class="form-hint apply-hint" style="margin-bottom:12px;"></div>
+    <div class="form-hint" style="margin-bottom:16px;">
+        What one request, one caller or one report may take of this server: sizes, deadlines and places in a queue.
+        The defaults are generous; raise one when a legitimate use reaches it (the message it gets names the limit).
+        An empty field means the default. Only values that differ from the default are written to
+        <code>[limits]</code> in <code>config.toml</code>.
+    </div>
+    <form method="post" action="/settings/limits">
+        {% if not (current_user_role == 'admin') %}<div class="form-hint" role="note" style="margin-bottom:8px;">Read only: only an administrator can change these settings.</div>{% endif %}
+        <fieldset class="plain-fieldset"{% if not (current_user_role == 'admin') %} disabled{% endif %}>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="_cfg_mtime" value="{{ config_mtime | default('') }}">
+        {% for group, entries in limit_groups | default([]) %}
+        <h3 style="font-size:14px; margin:20px 0 4px;">{{ group }}</h3>
+        {% for entry in entries %}
+        <div class="settings-row">
+            <div class="settings-label"><label for="set-limit-{{ entry.name }}">{{ entry.label }}</label> <span class="tooltip-icon" tabindex="0" data-tooltip="In config.toml: [limits] {{ entry.name }}. A higher value lets one caller take more of this server; a lower one refuses earlier.">&#x1F6C8;</span>{{ restart_mark('limits', [entry.name]) }}</div>
+            <div>
+                <div style="display:flex; align-items:center; gap:8px;">
+                    <input autocomplete="off" id="set-limit-{{ entry.name }}" type="number" name="{{ entry.name }}" class="form-input" value="{{ settings['limit_' ~ entry.name] | default('') }}" placeholder="{{ entry.default }}" min="{{ entry.minimum }}" max="{{ entry.maximum }}" step="1" inputmode="numeric" aria-describedby="set-limit-{{ entry.name }}-hint" style="max-width:160px;">
+                    <span class="text-muted">{{ entry.unit }}</span>
+                </div>
+                <div class="form-hint" id="set-limit-{{ entry.name }}-hint" style="font-variant-numeric:tabular-nums;">{{ entry.help }} Default&nbsp;{{ '{:,}'.format(entry.default) }}; {{ '{:,}'.format(entry.minimum) }} to {{ '{:,}'.format(entry.maximum) }}&nbsp;{{ entry.unit }}.</div>
+            </div>
+        </div>
+        {% endfor %}
+        {% endfor %}
+        {% if current_user_role == 'admin' %}
+        <div style="margin-top:16px;">
+            <button type="submit" class="btn btn-primary btn-sm">Save Limits</button>
+        </div>
+        {% endif %}
+        </fieldset>
+    </form>
+</div>
+
 <!-- Hidden upload forms (outside all section forms to avoid nesting) -->
 <form id="upload-logo-form" method="post" action="/settings/upload/logo" enctype="multipart/form-data" style="display:none;">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

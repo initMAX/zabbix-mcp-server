@@ -40,11 +40,11 @@
             {# A viewer may look, not change: the whole form is disabled, so
                nothing looks editable and nothing can be typed and then lost. #}
             {# can_manage: false for a viewer, and for an operator on a token
-               whose scopes are above the role (the handlers refuse both). #}
+               whose scopes or rights are above the role (the handlers refuse both). #}
             {% set _manage = can_manage | default(current_user_role != 'viewer') %}
             <fieldset {% if not _manage %}disabled{% endif %} style="border:0; padding:0; margin:0; min-width:0;">
             {% if not _manage and current_user_role != 'viewer' %}
-            <div class="form-hint" role="note" style="margin-bottom:12px;">This token has scopes your role cannot hand out; only an admin can change it.</div>
+            <div class="form-hint" role="note" style="margin-bottom:12px;">This token has rights your role cannot hand out; only an admin can change it.</div>
             {% endif %}
             {% if current_user_role == 'viewer' %}
             <div class="form-hint" role="note" style="margin-bottom:12px;">Read-only view: your role (viewer) cannot change a token.</div>
@@ -229,6 +229,10 @@
             <div class="settings-row" style="grid-template-columns: 140px 1fr;">
                 <div class="settings-label">Created</div>
                 <div class="text-sm">{% if token.created_at %}<time datetime="{{ token.created_at }}" class="js-local-time">{{ token.created_at }}</time>{% else %}-{% endif %}</div>
+            </div>
+            <div class="settings-row" style="grid-template-columns: 140px 1fr;">
+                <div class="settings-label">Created by <span class="tooltip-icon" tabindex="0" data-tooltip="The portal user who created this token or last regenerated it: the one who was shown its secret. The token keeps working when that user is deleted, disabled or demoted.">&#x1F6C8;</span></div>
+                <div class="text-sm" id="token-created-by">{{ token.created_by or '-' }}</div>
             </div>
             <div class="settings-row" style="grid-template-columns: 140px 1fr;">
                 <div class="settings-label">Time zone</div>

@@ -85,10 +85,19 @@ _LEAVES_A_TRACE: dict[str, tuple[bool, bool]] = {
 }
 
 # Tools whose call makes Zabbix contact what the caller names: a script on a
-# host or a URL, a directory server given in the call.
+# host or a URL, a directory server given in the call. And the tools that set
+# such a thing up for later: a connector streams events and values to the URL
+# in it, a media type sends to the server or runs the webhook or script in it,
+# a script and an action run commands and send messages where they say. A
+# client that asks the user less for a call announced as closed must not take
+# these for one.
 OPEN_WORLD: frozenset[str] = frozenset({
     "script_execute",
     "userdirectory_test",
+    "connector_create", "connector_update",
+    "mediatype_create", "mediatype_update",
+    "script_create", "script_update",
+    "action_create", "action_update",
 })
 
 
@@ -102,12 +111,14 @@ def annotations_for(tool_name: str, read_only: bool) -> dict[str, Any]:
     trace = _LEAVES_A_TRACE.get(tool_name)
     if read_only and trace is None:
         return {"readOnlyHint": True, "openWorldHint": open_world}
-    destructive, idempotent = trace if trace is not None else WRITE_VERBS.get(verb(tool_name), (True, False))
+    known = trace if trace is not None else WRITE_VERBS.get(verb(tool_name))
+    # a verb nobody classified is announced as the worst case in every hint
+    destructive, idempotent = known if known is not None else (True, False)
     return {
         "readOnlyHint": False,
         "destructiveHint": destructive,
         "idempotentHint": idempotent,
-        "openWorldHint": open_world,
+        "openWorldHint": open_world or known is None,
     }
 
 

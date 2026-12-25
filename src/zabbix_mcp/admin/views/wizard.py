@@ -213,10 +213,30 @@ def _expand_scope_tools(scopes: list[str]) -> list[str]:
 
 
 
+def host_key(session) -> str:
+    """What a wizard link has to carry for its ``override_host`` to be used.
+
+    The host of the snippet can be typed on the page, and the page is
+    reloaded with it in the address. An address can also be a link somebody
+    sends: ``/wizard?...&override_host=evil.example`` showed a signed-in
+    operator a client config, a curl test and an OAuth sign-in address that
+    all pointed at the sender's host. The page puts this value into its own
+    links; it is derived from the session's CSRF token, which no other site
+    and no other user knows.
+    """
+    import hashlib
+    import hmac
+    secret = str(getattr(session, "csrf_token", "") or "")
+    if not secret:
+        return ""       # no key: no host from a link is taken
+    return hmac.new(secret.encode(), b"wizard override_host", hashlib.sha256).hexdigest()[:32]
+
+
 def _resolve_url_context(
     admin_app,
     transport: str,
     override_host: str | None,
+    host_confirmed: bool = False,
 ) -> dict:
     """Build the context for URL composition: scheme, host, port,
     detected IPs (when host = 0.0.0.0), final URL.
@@ -263,11 +283,19 @@ def _resolve_url_context(
     # Pick effective host
     detected_ips: list[str] = []
     needs_override = raw_host in ("0.0.0.0", "::")
+    override_refused = ""
     if needs_override:
         detected_ips = _get_host_ips()
+        # A host from the address of the page is used when it is one of this
+        # machine's own addresses, or when the page itself wrote the link
+        # (host_key). Anything else is shown as refused, not used.
+        if override_host and not host_confirmed and override_host not in detected_ips:
+            override_refused, override_host = override_host, None
         host = override_host or detected_ips[0]
     else:
-        host = override_host or raw_host
+        # The server listens on one address and the page offers no host to
+        # choose: an override_host in the address is not used at all.
+        host = raw_host
 
     url = _compose_url(scheme, host, port, transport)
     return {
@@ -280,6 +308,7 @@ def _resolve_url_context(
         "url": url,
         "origin": url.rsplit("/", 1)[0] if url.rsplit("/", 1)[-1] in ("mcp", "sse") else url,
         "public_url_locked": False,
+        "override_refused": override_refused,
     }
 
 
@@ -560,7 +589,18 @@ async def wizard_view(request: Request) -> Response:
             effective_transport = server_transport
         else:
             effective_transport = supported[0]
-        url_ctx = _resolve_url_context(admin_app, effective_transport, override_host or None)
+        import hmac as _hmac
+        # In a worker thread: with the server on 0.0.0.0 this runs "hostname -I"
+        # (up to two seconds) and may ask the resolver, and every page of the
+        # portal waited for it.
+        import asyncio
+        import functools
+        url_ctx = await asyncio.to_thread(functools.partial(
+            _resolve_url_context,
+            admin_app, effective_transport, override_host or None,
+            host_confirmed=bool(host_key(session))
+            and _hmac.compare_digest(str(qp.get("hk") or "").encode("utf-8", "replace"),
+                                     host_key(session).encode())))
         # Pick a config path to show in instructions (first OS by default)
         cfg_paths = selected_client.get("config_paths", {})
         if cfg_paths:
@@ -650,6 +690,7 @@ async def wizard_view(request: Request) -> Response:
         "client_id": client_id,
         # Step 4 data
         "url_ctx": url_ctx,
+        "wizard_host_key": host_key(session),
         # the sign-in page is at the root of the MCP port, not under /mcp
         "oauth_login_path": str(getattr(getattr(admin_app.config, "oauth", None), "login_path", "")
                                 or "/oauth/login"),

@@ -116,6 +116,33 @@ def _is_url(value: Any) -> bool:
     return isinstance(value, str) and _URL.match(value) is not None
 
 
+# A media address that is a key and not an address: one run of 24 or more
+# letters, digits, "-" and "_" with both letters and digits in it (the
+# integration key of a paging service, the user key of a push service, which
+# a webhook media type reads through {ALERT.SENDTO}). An e-mail address, a
+# phone number, a chat or channel ID and a name are not of that form.
+_KEY_LIKE = re.compile(r"\s*(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{24,}\s*")
+
+
+def _is_address_credential(value: Any) -> bool:
+    """A media address that is a credential: an http(s) address (an incoming
+    webhook), or a key in the place of an address."""
+    return isinstance(value, str) and (_URL.match(value) is not None or _KEY_LIKE.fullmatch(value) is not None)
+
+
+def _proxy_has_password(value: Any) -> bool:
+    """``http_proxy`` written as ``[scheme://]user:password@host[:port]`` with
+    a password that is neither empty nor a macro."""
+    if not isinstance(value, str):
+        return False
+    authority = value.strip().partition("://")[2] if "://" in value else value.strip()
+    authority = authority.split("/", 1)[0]
+    userinfo, at, _host = authority.rpartition("@")
+    if not at or ":" not in userinfo:
+        return False
+    return _is_secret(userinfo.partition(":")[2])
+
+
 def _is_credential_name(name: Any, value: Any) -> bool:
     text = str(name)
     return bool(_CREDENTIAL_NAME.search(text)) or (bool(_ADDRESS_NAME.search(text)) and _is_url(value))
@@ -131,13 +158,32 @@ def _mask_secret(value: Any, row: dict) -> Any:
 
 
 def _mask_address(value: Any, row: dict) -> Any:
-    """``sendto``: an http(s) address is a credential, an e-mail address or a
-    phone number is data. An e-mail media holds a list of addresses."""
+    """``sendto``: an http(s) address is a credential, and so is a key kept
+    in the place of an address; an e-mail address or a phone number is data.
+    An e-mail media holds a list of addresses."""
     if isinstance(value, list):
-        if not any(_is_url(v) for v in value):
+        if not any(_is_address_credential(v) for v in value):
             return value
-        return [MASK if _is_url(v) else v for v in value]
-    return MASK if _is_url(value) else value
+        return [MASK if _is_address_credential(v) else v for v in value]
+    return MASK if _is_address_credential(value) else value
+
+
+def _mask_proxy(value: Any, row: dict) -> Any:
+    """``http_proxy``: the address of a proxy is data, one with a password in
+    it is masked as a whole (a write that sends the marker back is refused)."""
+    return MASK if _proxy_has_password(value) else value
+
+
+# The keys of one name and value record, next to its IDs: a webhook parameter,
+# a header or query field from 7.0 on, the parameter of a script media type.
+_RECORD_KEYS = frozenset({"name", "value", "sortorder", "type"})
+
+
+def _is_record(value: dict) -> bool:
+    """One ``{"name": ..., "value": ...}`` record, as opposed to an object
+    keyed by names in which one of the names happens to be "value"."""
+    return "value" in value and all(
+        isinstance(key, str) and (key in _RECORD_KEYS or key.endswith("id")) for key in value)
 
 
 def _mask_pairs(value: Any, unnamed: bool) -> Any:
@@ -155,12 +201,15 @@ def _mask_pairs(value: Any, unnamed: bool) -> Any:
             elif unnamed and _is_secret(entry):
                 value[index] = MASK
     elif isinstance(value, dict):
-        if "value" in value:
+        record = _is_record(value)
+        if "value" in value and (record or "name" in value):
             named = "name" in value
             if (_is_credential_name(value["name"], value["value"]) if named else unnamed) \
                     and _is_secret(value["value"]):
                 value["value"] = MASK
-        else:
+        if not record:
+            # an object keyed by names ({"token": ..., "value": ...}): every
+            # key is judged by its own name, a key called "value" included
             for name, entry in value.items():
                 if _is_credential_name(name, entry) and _is_secret(entry):
                     value[name] = MASK
@@ -233,8 +282,10 @@ def _mask_audit_details(value: Any, row: dict) -> Any:
 
 #: A credential as one text: everything but an empty value and macros.
 SECRET = "secret"
-#: ``sendto``: masked when it is an http(s) address.
+#: ``sendto``: masked when it is an http(s) address or a key in its place.
 ADDRESS = "address"
+#: ``http_proxy``: masked when the address carries a password.
+PROXY = "proxy"
 #: Name and value pairs: a value is masked when its name says it is a
 #: credential (password, passwd, token, secret, key, auth, bearer, cookie; or
 #: webhook / endpoint with an http(s) address as the value).
@@ -253,6 +304,7 @@ AUDIT_DETAILS = "audit_details"
 _RULES: dict[str, Callable[[Any, dict], Any]] = {
     SECRET: _mask_secret,
     ADDRESS: _mask_address,
+    PROXY: _mask_proxy,
     NAMED: _mask_named,
     PARAMETERS: _mask_parameters,
     LINES: _mask_lines,
@@ -280,6 +332,8 @@ _ITEM_FIELDS = {
     "query_fields": NAMED,
     # Script and Browser items: the parameters handed to the script
     "parameters": NAMED,
+    # HTTP agent: the proxy, which may be written with its user and password
+    "http_proxy": PROXY,
 }
 
 # Host, template (which answers with the same properties since 6.0) and proxy
@@ -342,6 +396,8 @@ MASKED_FIELDS: dict[str, dict[str, str]] = {
         "headers": NAMED,
         # scenario variables: {password} = ...
         "variables": NAMED,
+        # the proxy of the scenario, which may be written with its user and password
+        "http_proxy": PROXY,
     },
     "httpstep": {
         "headers": NAMED,
@@ -383,6 +439,8 @@ MASKED_FIELDS: dict[str, dict[str, str]] = {
         # bearer token
         "token": SECRET,
         "ssl_key_password": SECRET,
+        # the proxy of the connector, which may be written with its user and password
+        "http_proxy": PROXY,
     },
     "authentication": {
         # LDAP bind password (5.2 to 6.0; in the user directory from 6.2 on)
@@ -481,6 +539,10 @@ NESTED_OBJECTS: dict[str, str] = {
     "macros": "usermacro",
     # action.get selectOperations on 5.0 and 5.2
     "opcommand": "opcommand",
+    # event.get selectRelatedObject: the item or LLD rule of an internal
+    # event. The other objects an event can belong to (trigger, discovered
+    # host or service, service) have none of the item fields.
+    "relatedobject": "item",
 }
 
 # Methods whose answers hold measured values only, in numbers that make a
@@ -489,8 +551,10 @@ _VALUES_ONLY = frozenset({"history", "trend"})
 
 
 def _is_id_map(node: dict) -> bool:
-    """``preservekeys``: the objects keyed by their ID instead of in a list."""
-    return bool(node) and all(isinstance(v, dict) for v in node.values()) \
+    """``preservekeys``: the objects keyed by their ID instead of in a list.
+    Also the answer of script.getscriptsbyhosts / getscriptsbyevents: a list
+    of scripts under each host or event ID."""
+    return bool(node) and all(isinstance(v, (dict, list)) for v in node.values()) \
         and all(str(k).isdigit() for k in node)
 
 
@@ -498,7 +562,7 @@ def _is_id_map(node: dict) -> bool:
 
 def _alert_addresses(row: dict) -> list[str]:
     value = row.get("sendto")
-    return [v for v in (value if isinstance(value, list) else [value]) if _is_url(v)]
+    return [v.strip() for v in (value if isinstance(value, list) else [value]) if _is_address_credential(v)]
 
 
 def _mask_node(node: Any, kind: str | None) -> None:
@@ -533,6 +597,29 @@ def _mask_node(node: Any, kind: str | None) -> None:
                     node[key] = value.replace(spelled, MASK)
 
 
+def _mask_export_values(node: Any) -> None:
+    """Mask the credentials in objects written the way an export writes them
+    (the 'before' and 'after' of configuration.importcompare). What is a
+    credential here is what gets an export refused: a single-value field of
+    the table, or a name and value pair whose name says so."""
+    if isinstance(node, list):
+        for item in node:
+            _mask_export_values(item)
+        return
+    if not isinstance(node, dict):
+        return
+    if isinstance(node.get("value"), str) and "name" in node \
+            and _is_credential_name(node["name"], node["value"]) and _is_secret(node["value"]):
+        node["value"] = MASK
+    for key, value in node.items():
+        if isinstance(value, (dict, list)):
+            _mask_export_values(value)
+        elif isinstance(key, str) and key.lower() in _EXPORT_SECRET_KEYS and _is_secret(value):
+            node[key] = MASK
+        elif isinstance(key, str) and key.lower() in _EXPORT_PROXY_KEYS and _proxy_has_password(value):
+            node[key] = MASK
+
+
 def mask_answer(method: str, result: Any) -> Any:
     """*result*, the answer of Zabbix to *method*, with the values of the
     fields in ``MASKED_FIELDS`` replaced by ``MASK``. The answer is changed
@@ -540,6 +627,12 @@ def mask_answer(method: str, result: Any) -> Any:
     obj, _, verb = str(method).lower().partition(".")
     if obj == "configuration" and verb == "export":
         _refuse_export_with_credentials(result)
+        return result
+    if obj == "configuration" and verb == "importcompare":
+        # a comparison is read, not imported, so it is masked and not refused;
+        # its objects carry the field names of an export, under keys
+        # (updated, removed, before, after) the table walk knows nothing of
+        _mask_export_values(result)
         return result
     if obj in _VALUES_ONLY or not isinstance(result, (dict, list)):
         return result
@@ -590,11 +683,68 @@ def _find_marker(node: Any, kind: str | None, path: str, found: list[str]) -> No
 # configuration import: YAML (key: '********'), JSON ("key": "********") and
 # XML (<key>********</key>). The export formats name their fields differently
 # from the API, so every key is looked at, not only those of the table.
-_MARKER_IN_SOURCE = re.compile(
-    r"""["']?(?P<yaml>[A-Za-z_][A-Za-z0-9_]*)["']?\s*:\s*["']?""" + re.escape(MASK) + r"""["']?\s*(?:[,}\]]|$)"""
-    r"""|<(?P<xml>[A-Za-z_][A-Za-z0-9_]*)>\s*""" + re.escape(MASK) + r"""\s*</""",
-    re.MULTILINE,
-)
+#
+# Looked for by hand, from each marker outwards, and not with one pattern over
+# the source: a pattern that begins with a name of any length was tried at
+# every character of a long run of letters and read the rest of the run each
+# time (seconds for 20 000 letters, hours for a source of megabytes). From a
+# marker, each character between it and the one before is read once.
+_SPACE_RUN = re.compile(r"\s*")
+_NAME_RUN = re.compile(r"[A-Za-z0-9_]*")
+#: a longer name is shown by its first characters; more names than this are counted
+_MARKER_KEY_CHARS = 64
+_MARKER_KEYS_NAMED = 20
+
+
+def _run_start(source: str, end: int, run: re.Pattern) -> int:
+    """Where the run of *run* characters that ends at *end* starts."""
+    size = 64
+    while True:
+        start = max(0, end - size)
+        length = run.match(source[start:end][::-1]).end()
+        if length < end - start or start == 0:
+            return end - length
+        size *= 4
+
+
+def _name_before(source: str, end: int) -> tuple[str, int]:
+    """(the name that ends at *end*, where it starts): the letters, digits and
+    underscores in front of *end*, without the digits at its start."""
+    start = _run_start(source, end, _NAME_RUN)
+    while start < end and source[start] in "0123456789":
+        start += 1
+    return source[start:min(end, start + _MARKER_KEY_CHARS)], start
+
+
+def _marker_keys(source: str) -> list[str]:
+    """The keys of *source* whose value is the marker and nothing else, sorted."""
+    keys: set[str] = set()
+    at = source.find(MASK)
+    while at != -1:
+        end = at + len(MASK)
+        # what precedes: a quote, white space, then "key:" or "<key>"
+        quoted = source[at - 1:at] in ("'", '"') if at else False
+        before = _run_start(source, at - 1 if quoted else at, _SPACE_RUN)
+        opener = source[before - 1:before] if before else ""
+        if opener == ":":
+            # what follows: a quote, white space, then the end of the value
+            after = _SPACE_RUN.match(source, end + 1 if source[end:end + 1] in ("'", '"') else end)
+            if (after.end() == len(source) or source[after.end()] in ",}]"
+                    or "\n" in source[after.start():after.end()]):
+                before = _run_start(source, before - 1, _SPACE_RUN)
+                if source[before - 1:before] in ("'", '"') and before:
+                    before -= 1
+                name, _ = _name_before(source, before)
+                if name:
+                    keys.add(name)
+        elif opener == ">" and not quoted and source.startswith("</", _SPACE_RUN.match(source, end).end()):
+            name, start = _name_before(source, before - 1)
+            # the name is all that stands between "<" and ">"
+            if name and start and source[start - 1] == "<":
+                keys.add(name)
+        at = source.find(MASK, at + 1)
+    return sorted(keys)
+
 
 _WHAT_TO_DO = (
     "Leave the field out: on an update Zabbix keeps the value it has stored (a list such as parameters, "
@@ -610,10 +760,13 @@ def refuse_marker(method: str, params: Any) -> None:
     if obj == "configuration" and verb in ("import", "importcompare"):
         source = params.get("source") if isinstance(params, dict) else None
         if isinstance(source, str) and MASK in source:
-            keys = sorted({m.group("yaml") or m.group("xml") for m in _MARKER_IN_SOURCE.finditer(source)})
+            keys = _marker_keys(source)
             if keys:
+                named = ", ".join(keys[:_MARKER_KEYS_NAMED])
+                if len(keys) > _MARKER_KEYS_NAMED:
+                    named += f" and {len(keys) - _MARKER_KEYS_NAMED} more"
                 raise MaskedSecretError(
-                    f"{method} was not sent: the value of {', '.join(keys)} in the source is '{MASK}', the "
+                    f"{method} was not sent: the value of {named} in the source is '{MASK}', the "
                     "marker this server returns in place of a stored credential ([server].mask_secrets is "
                     "on), not the credential. The import would store the marker. Put the real value into "
                     "the source, or take the field out of it."
@@ -638,19 +791,39 @@ def refuse_marker(method: str, params: Any) -> None:
 _EXPORT_SECRET_KEYS = frozenset(
     {field for fields in MASKED_FIELDS.values() for field, rule in fields.items() if rule == SECRET}
 )
-_EXPORT_KEYS = "|".join(sorted(map(re.escape, _EXPORT_SECRET_KEYS), key=len, reverse=True))
-_EXPORT_SECRETS = (
-    # YAML: "key: value" on a line of its own
-    re.compile(rf"^[ \t-]*(?P<key>{_EXPORT_KEYS})[ \t]*:[ \t]*(?P<value>\S.*?)[ \t]*$", re.MULTILINE),
-    # JSON
-    re.compile(rf'"(?P<key>{_EXPORT_KEYS})"\s*:\s*"(?P<value>(?:[^"\\]|\\.)*)"'),
-    # XML
-    re.compile(rf"<(?P<key>{_EXPORT_KEYS})>(?P<value>[^<]*)</"),
+# ... and those that hold one only when a password is written into them.
+_EXPORT_PROXY_KEYS = frozenset(
+    {field for fields in MASKED_FIELDS.values() for field, rule in fields.items() if rule == PROXY}
 )
+
+
+#: the value of a YAML line: from its first character that is no white space to
+#: its last that is no space or tab
+_YAML_VALUE = r"\S(?:.*[^ \t\n])?"
+
+
+def _export_patterns(keys: frozenset[str]) -> tuple[re.Pattern, ...]:
+    names = "|".join(sorted(map(re.escape, keys), key=len, reverse=True))
+    return (
+        # YAML: "key: value" on a line of its own. The value ends at its last
+        # character that is no space or tab, and is written so that it is found
+        # in one pass: as "\S.*?" in front of "[ \t]*$" it was tried at every
+        # space of a run inside the value, which read the rest of the run each
+        # time (a second for 20 000 spaces in one line of an export).
+        re.compile(rf"^[ \t-]*(?P<key>{names})[ \t]*:[ \t]*(?P<value>{_YAML_VALUE})[ \t]*$", re.MULTILINE),
+        # JSON
+        re.compile(rf'"(?P<key>{names})"\s*:\s*"(?P<value>(?:[^"\\]|\\.)*)"'),
+        # XML
+        re.compile(rf"<(?P<key>{names})>(?P<value>[^<]*)</"),
+    )
+
+
+_EXPORT_SECRETS = _export_patterns(_EXPORT_SECRET_KEYS)
+_EXPORT_PROXIES = _export_patterns(_EXPORT_PROXY_KEYS)
 _EXPORT_PAIRS = (
     # YAML: "name: X" followed by "value: Y" (headers, parameters, variables)
-    re.compile(r"^[ \t-]*name[ \t]*:[ \t]*(?P<key>\S.*?)[ \t]*\n[ \t]*value[ \t]*:[ \t]*(?P<value>\S.*?)[ \t]*$",
-               re.MULTILINE),
+    re.compile(rf"^[ \t-]*name[ \t]*:[ \t]*(?P<key>{_YAML_VALUE})[ \t]*\n"
+               rf"[ \t]*value[ \t]*:[ \t]*(?P<value>{_YAML_VALUE})[ \t]*$", re.MULTILINE),
     # JSON
     re.compile(r'"name"\s*:\s*"(?P<key>(?:[^"\\]|\\.)*)"\s*,\s*"value"\s*:\s*"(?P<value>(?:[^"\\]|\\.)*)"'),
     # XML
@@ -673,6 +846,10 @@ def credentials_in_export(result: Any) -> list[str]:
     for pattern in _EXPORT_SECRETS:
         for match in pattern.finditer(text):
             if _is_secret(_unquoted(match.group("value"))) and match.group("key") not in found:
+                found.append(match.group("key"))
+    for pattern in _EXPORT_PROXIES:
+        for match in pattern.finditer(text):
+            if _proxy_has_password(_unquoted(match.group("value"))) and match.group("key") not in found:
                 found.append(match.group("key"))
     for pattern in _EXPORT_PAIRS:
         for match in pattern.finditer(text):

@@ -54,6 +54,11 @@ from zabbix_mcp.token_store import TELEMETRY_SIGNALS, telemetry_switch
 
 logger = logging.getLogger("zabbix_mcp.admin")
 
+# The token lifetimes one client may be given on its page (seconds).
+_MIN_CLIENT_TTL_SECONDS = 60
+_MAX_CLIENT_ACCESS_TTL_SECONDS = 30 * 24 * 3600
+_MAX_CLIENT_REFRESH_TTL_SECONDS = 365 * 24 * 3600
+
 
 def _ts_human(ts: int | None) -> str:
     """Render a Unix epoch as ``YYYY-MM-DD HH:MM UTC`` for the table."""
@@ -63,6 +68,75 @@ def _ts_human(ts: int | None) -> str:
         return datetime.fromtimestamp(int(ts), tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     except (ValueError, TypeError, OSError):
         return ""
+
+
+def _client_above_role(role: str, scope) -> bool:
+    """Whether a client registered with *scope* is one that *role* may not
+    re-scope, change the settings of, or revoke.
+
+    The same rule as for a static token (``tokens._above_role``): a role
+    changes only what it could have handed out itself. A client with no scope
+    may ask for everything, and so does one that registered itself while
+    ``[oauth].default_scopes`` is ``["*"]``. Without this an operator emptied
+    the address list an admin had put on such a client, raised its token
+    lifetimes to 30 and 365 days, narrowed its scope, or revoked it.
+    """
+    if role == "admin":
+        return False
+    if role != "operator":
+        return True
+    from zabbix_mcp.admin.views.tokens import _beyond_role
+    names = scope.split() if isinstance(scope, str) else None
+    return bool(_beyond_role(role, names or None))
+
+
+def _client_refused(admin_app, role: str, client_id: str) -> bool:
+    """:func:`_client_above_role` for *client_id* as config.toml has it right
+    now and as the running server has it: either one above the role refuses.
+
+    Asked right before the change, with no await between it and the write, so
+    a scope written into the file since the page was loaded counts. A file
+    that cannot be read refuses everybody but an admin.
+    """
+    if role == "admin":
+        return False
+    try:
+        table = (load_config_document(admin_app.config_path).get("oauth_clients") or {}).get(client_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("oauth_clients: cannot load config: %s", exc)
+        return True
+    if table is not None and _client_above_role(role, table.get("scope")):
+        return True
+    provider = admin_app.oauth_provider
+    live = provider._clients.get(client_id) if provider is not None else None
+    return live is not None and _client_above_role(role, getattr(live, "scope", None))
+
+
+def _client_known(admin_app, client_id: str) -> bool:
+    """Whether *client_id* names a client: a ``[oauth_clients.<id>]`` section
+    or one the running server holds. The id is a part of the address, so it
+    is any text: without this, a change or a revoke of a client that never
+    existed was answered with "done", written to the audit log under that
+    text and passed on to the server log.
+    """
+    provider = admin_app.oauth_provider
+    if provider is not None and client_id in provider._clients:
+        return True
+    try:
+        return client_id in (load_config_document(admin_app.config_path).get("oauth_clients") or {})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("oauth_clients: cannot load config: %s", exc)
+        return False
+
+
+def _not_found(admin_app) -> Response:
+    return admin_app.flash_redirect("/oauth-clients", "OAuth client not found.", flash_type="warning")
+
+
+def _dropped_text(dropped: dict | None) -> str:
+    """What a narrower scope took away, for the message and the audit row."""
+    parts = [f"{count} {kind}" for kind, count in (dropped or {}).items() if count]
+    return ", ".join(parts)
 
 
 def _list_registered_clients(admin_app) -> list[dict]:
@@ -100,11 +174,21 @@ def _list_registered_clients(admin_app) -> list[dict]:
             except Exception:
                 pass  # the counts are informational: they stay 0
 
+        # A client that registered itself with more than [oauth].default_scopes
+        # allows now is held to it by the running server: the page shows the
+        # scope in force, not the one still written in the file.
+        scope = body.get("scope") or ""
+        live = provider._clients.get(cid) if provider is not None else None
+        if live is not None and getattr(live, "_scope_cut_to_ceiling", False):
+            scope = getattr(live, "scope", None) or scope
+
         rows.append({
             "id": cid,
             "name": body.get("client_name") or cid,
             "redirect_uris": [str(u) for u in ru],
-            "scope": body.get("scope") or "",
+            "scope": scope,
+            # what decides who may change the client (see _client_refused)
+            "scope_in_file": body.get("scope") or "",
             "grant_types": body.get("grant_types") or [],
             "token_endpoint_auth_method": body.get("token_endpoint_auth_method") or "none",
             "client_id_issued_at": body.get("client_id_issued_at"),
@@ -129,6 +213,9 @@ async def oauth_clients_list(request: Request) -> Response:
 
     oauth_enabled = bool(getattr(admin_app.config.oauth, "enabled", False))
     clients = _list_registered_clients(admin_app)
+    for row in clients:
+        # no Revoke button on a client the handler would refuse
+        row["above_role"] = _client_above_role(session.role, row["scope_in_file"])
     # What the file says, when it is not what is running: the switch takes a
     # restart either way, and the page says which way it is waiting.
     file_enabled = oauth_enabled
@@ -201,6 +288,7 @@ async def oauth_client_detail(request: Request, _resubmit: dict | None = None) -
         )
 
     active_scopes = (client["scope"] or "").split() or ["*"]
+    above_role = _client_above_role(session.role, client["scope_in_file"])
     cfg_oauth = admin_app.config.oauth
     ctx = {
         "active": "oauth-clients",
@@ -211,8 +299,10 @@ async def oauth_client_detail(request: Request, _resubmit: dict | None = None) -
         "default_refresh_ttl": cfg_oauth.refresh_token_ttl_seconds,
         "telemetry_active": telemetry_active(admin_app),
         "telemetry_values": client["telemetry"] | ((_resubmit or {}).get("telemetry") or {}),
-        "can_edit": session.role in ("admin", "operator"),
-        "can_revoke": session.role in ("admin", "operator"),
+        "can_edit": not above_role,
+        "can_revoke": not above_role,
+        # an operator is told why the forms are missing; a viewer has none anyway
+        "above_role_hint": above_role and session.role == "operator",
     }
     if _resubmit:
         if "scopes" in _resubmit:
@@ -246,8 +336,22 @@ async def oauth_client_scope_update(request: Request) -> Response:
             flash_type="danger",
         )
 
+    if not _client_known(admin_app, client_id):
+        return _not_found(admin_app)
+
     form = await request.form()
-    scopes = [s for s in form.getlist("scope") if s]
+    # Each name once and no more than a registration may hold: the scope is
+    # searched once per name asked for at every /authorize, which needs no
+    # login. A registration is held to this; the form stored what it was sent.
+    scopes = list(dict.fromkeys(str(s) for s in form.getlist("scope") if s))
+    from zabbix_mcp.oauth_provider import _MAX_SCOPE_LENGTH, _MAX_SCOPE_NAMES
+    # counted as it is stored, in one string
+    if len(" ".join(scopes).split()) > _MAX_SCOPE_NAMES or len(" ".join(scopes)) > _MAX_SCOPE_LENGTH:
+        return await oauth_client_detail(request, {
+            "scopes": scopes[:_MAX_SCOPE_NAMES],
+            "message": f"Not saved: a scope is at most {_MAX_SCOPE_NAMES} names and "
+                       f"{_MAX_SCOPE_LENGTH} characters.",
+        })
     if not scopes:
         # the page again, with the boxes as they were submitted
         return await oauth_client_detail(request, {
@@ -268,14 +372,35 @@ async def oauth_client_scope_update(request: Request) -> Response:
             "message": f"Not saved: your role ({session.role}) cannot hand out {', '.join(beyond)}. Only an admin can.",
         })
 
+    if _client_refused(admin_app, session.role, client_id):
+        return admin_app.flash_redirect(
+            f"/oauth-clients/{client_id}",
+            f"This client may ask for rights your role ({session.role}) cannot hand out; only an admin can change it.",
+            flash_type="danger",
+        )
+
     # Mutate the in-memory provider client so the next /authorize from
     # this client uses the new scope. Updating just config.toml without
     # this would require a full server restart.
+    # What the client holds beyond the new scope goes with it: its tokens
+    # kept the old scope, and a refresh renewed them with it for as long as
+    # the client went on refreshing, while this page said "Scope updated".
     provider = admin_app.oauth_provider
+    # [oauth].default_scopes is the administrator's ceiling for clients that
+    # register themselves. A save on this page lifts it for the client, which
+    # an operator could do as well: a scope beyond the ceiling (within the
+    # operator's own role) was stored, and the client was never cut again.
+    by_admin = session.role == "admin"
+    above = provider.beyond_ceiling(client_id, scopes) if provider is not None and not by_admin else []
+    if above:
+        return await oauth_client_detail(request, {
+            "scopes": [str(s) for s in scopes],
+            "message": f"Not saved: {', '.join(above)} is beyond [oauth].default_scopes, the most a client "
+                       "that registered itself is given. Only an admin can give this client more.",
+        })
+    dropped: dict | None = None
     if provider is not None:
-        ci = provider._clients.get(client_id)
-        if ci is not None:
-            ci.scope = " ".join(scopes)
+        dropped = provider.set_client_scope(client_id, " ".join(scopes), by_admin=by_admin)
 
     # Persist to config so the change survives restart.
     try:
@@ -286,6 +411,10 @@ async def oauth_client_scope_update(request: Request) -> Response:
         section = doc.get("oauth_clients", {})
         if client_id in section:
             section[client_id]["scope"] = " ".join(scopes)
+            # an administrator's word for this one client: from here on
+            # [oauth].default_scopes does not cut it down (oauth_provider._hold_to_ceiling)
+            if by_admin:
+                section[client_id]["scope_set_in_portal"] = True
             save_config_document(admin_app.config_path, doc)
     except Exception as exc:
         logger.warning("Could not persist scope change for %s: %s", client_id, exc)
@@ -300,12 +429,14 @@ async def oauth_client_scope_update(request: Request) -> Response:
         user=session.user,
         target_type="oauth_client",
         target_id=client_id,
-        details={"new_scope": " ".join(scopes)},
+        details={"new_scope": " ".join(scopes), "removed_beyond_new_scope": dict(dropped or {})},
         ip=request.client.host if request.client else "",
     )
+    gone = _dropped_text(dropped)
     return admin_app.flash_redirect(
         f"/oauth-clients/{client_id}",
-        f"Scope updated to: {' '.join(scopes)}.",
+        f"Scope updated to: {' '.join(scopes)}."
+        + (f" Removed because granted beyond it: {gone}. The client signs in again for those." if gone else ""),
         flash_type="success",
     )
 
@@ -331,6 +462,9 @@ async def oauth_client_settings_update(request: Request) -> Response:
             flash_type="danger",
         )
 
+    if not _client_known(admin_app, client_id):
+        return _not_found(admin_app)
+
     form = await request.form()
 
     telemetry = telemetry_submitted(form, session.role)
@@ -344,18 +478,26 @@ async def oauth_client_settings_update(request: Request) -> Response:
         }})
 
     # Validate IP allowlist - one CIDR / IP per line, blanks ignored.
+    # Each network once and a bounded number of them: the list is checked at
+    # every request with a token of the client.
     raw_ips = str(form.get("allowed_ips", "") or "").strip()
     allowed_ips: list[str] = []
     if raw_ips:
         from ipaddress import ip_network
-        for line in raw_ips.splitlines():
-            entry = line.strip()
-            if not entry:
-                continue
+        from zabbix_mcp.oauth_provider import _MAX_ALLOWED_IPS
+        entries = list(dict.fromkeys(line.strip() for line in raw_ips.splitlines() if line.strip()))
+        if len(entries) > _MAX_ALLOWED_IPS:
+            return await _invalid(f"The IP allowlist holds at most {_MAX_ALLOWED_IPS} entries "
+                                  f"({len(entries)} were sent). Use networks (CIDR) instead of single addresses.")
+        seen: set[str] = set()
+        for entry in entries:
             try:
-                ip_network(entry, strict=False)
+                network = str(ip_network(entry, strict=False))
             except ValueError as exc:
-                return await _invalid(f"Invalid IP / CIDR: '{entry}' ({exc})")
+                return await _invalid(f"Invalid IP / CIDR: '{entry[:100]}' ({str(exc)[:200]})")
+            if network in seen:
+                continue    # the same network written another way
+            seen.add(network)
             allowed_ips.append(entry)
 
     # Validate TTLs - blank means \"use [oauth] default\".
@@ -371,12 +513,23 @@ async def oauth_client_settings_update(request: Request) -> Response:
             return -1
         return n
 
-    access_ttl = _ttl("access_token_ttl_seconds", 60, 30 * 24 * 3600)
+    access_ttl = _ttl("access_token_ttl_seconds", _MIN_CLIENT_TTL_SECONDS, _MAX_CLIENT_ACCESS_TTL_SECONDS)
     if access_ttl == -1:
-        return await _invalid("Access-token TTL must be an integer between 60 and 2592000 (30 days).")
-    refresh_ttl = _ttl("refresh_token_ttl_seconds", 60, 365 * 24 * 3600)
+        return await _invalid(
+            f"Access-token TTL must be an integer between {_MIN_CLIENT_TTL_SECONDS} and "
+            f"{_MAX_CLIENT_ACCESS_TTL_SECONDS} ({_MAX_CLIENT_ACCESS_TTL_SECONDS // 86400} days).")
+    refresh_ttl = _ttl("refresh_token_ttl_seconds", _MIN_CLIENT_TTL_SECONDS, _MAX_CLIENT_REFRESH_TTL_SECONDS)
     if refresh_ttl == -1:
-        return await _invalid("Refresh-token TTL must be an integer between 60 and 31536000 (365 days).")
+        return await _invalid(
+            f"Refresh-token TTL must be an integer between {_MIN_CLIENT_TTL_SECONDS} and "
+            f"{_MAX_CLIENT_REFRESH_TTL_SECONDS} ({_MAX_CLIENT_REFRESH_TTL_SECONDS // 86400} days).")
+
+    if _client_refused(admin_app, session.role, client_id):
+        return admin_app.flash_redirect(
+            f"/oauth-clients/{client_id}",
+            f"This client may ask for rights your role ({session.role}) cannot hand out; only an admin can change it.",
+            flash_type="danger",
+        )
 
     # Apply to live provider so the next /token from this client uses
     # the new bounds without a server restart.
@@ -766,6 +919,16 @@ async def oauth_client_revoke(request: Request) -> Response:
             flash_type="danger",
         )
 
+    if not _client_known(admin_app, client_id):
+        return _not_found(admin_app)
+
+    if _client_refused(admin_app, session.role, client_id):
+        return admin_app.flash_redirect(
+            "/oauth-clients",
+            f"This client may ask for rights your role ({session.role}) cannot hand out; only an admin can revoke it.",
+            flash_type="danger",
+        )
+
     # Count what the client holds BEFORE the config entry goes: saving
     # config.toml makes the running server reload its clients, and that reload
     # removes the client with its tokens. Counted afterwards, the message and
@@ -798,16 +961,11 @@ async def oauth_client_revoke(request: Request) -> Response:
     #    provider so the next call from that client is rejected.
     #    (Usually the reload after the save has done it already; this is for
     #    a portal whose save is not followed by a reload.)
+    #    Under the provider's lock, the one a token is minted under: a
+    #    /token request in progress cannot put a pair in after this.
     if provider is not None:
         try:
-            provider._clients.pop(client_id, None)
-            for tok, at in list(provider._access_tokens.items()):
-                if str(getattr(at, "client_id", "")) == client_id:
-                    provider._access_tokens.pop(tok, None)
-                    provider._access_to_refresh.pop(tok, None)
-            for tok, rt in list(provider._refresh_tokens.items()):
-                if str(getattr(rt, "client_id", "")) == client_id:
-                    provider._refresh_tokens.pop(tok, None)
+            provider.remove_client(client_id)
         except Exception as exc:
             logger.warning("oauth_clients: in-memory revoke partial for %s: %s", client_id, exc)
 

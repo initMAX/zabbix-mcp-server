@@ -33,7 +33,7 @@ import threading
 import time
 from datetime import datetime, timezone, tzinfo, timedelta
 from pathlib import Path
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, Iterable, Optional
 
 from pydantic import Field
 from mcp.server.mcpserver import MCPServer
@@ -66,6 +66,7 @@ from zabbix_mcp.api import trigger_expressions
 from zabbix_mcp.api.schema_constraints import schema_extra
 from zabbix_mcp.api.types import MethodDef
 from zabbix_mcp.api.versions import deprecated_reason, parse_version, unavailable_reason
+from zabbix_mcp.api_families import FamilyPolicy, token_scope_error
 from zabbix_utils.exceptions import APIRequestError
 from zabbix_mcp.client import ClientManager, RateLimitError, ReadOnlyError, UnknownOutcomeError
 from zabbix_mcp.config import AppConfig
@@ -1213,6 +1214,61 @@ _UUID_RE = re.compile(
 )
 
 
+async def _finished_even_if_cancelled(work: Any) -> Any:
+    """Await *work* so that a cancellation of the caller does not stop it.
+
+    The work runs as a task of its own. When the caller is cancelled while it
+    waits, the cancellation is passed on to the caller as usual and the work
+    still runs to its end in the background.
+    """
+    task = asyncio.ensure_future(work)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # nobody waits for it any more: its outcome is looked at here, so
+        # that a failure is not reported as "exception was never retrieved"
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+        raise
+
+
+def _open_beneath(base: Path, path: Path, flags: int, nofollow: int) -> int:
+    """Open *path*, which lies under *base*, without following a symbolic link
+    in any component below *base*. Returns the file descriptor.
+
+    Both paths are resolved by the caller. Each directory on the way is
+    opened relative to the one before with O_NOFOLLOW, so a component that
+    was replaced by a symlink since is refused (ELOOP, or ENOTDIR for a
+    directory). Falls back to one plain open where the platform has no
+    ``dir_fd`` or no O_NOFOLLOW.
+    """
+    import os
+    directory_flag = getattr(os, "O_DIRECTORY", 0)
+    if not (nofollow and directory_flag and os.open in getattr(os, "supports_dir_fd", ())):
+        return os.open(str(path), flags)
+    parts = path.relative_to(base).parts
+    if not parts:
+        return os.open(str(path), flags)
+    # a directory is only passed through: O_PATH / O_SEARCH need no read
+    # permission on it, like the plain open of the whole path did not
+    through = getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0) or os.O_RDONLY
+    current = os.open(str(base), through | directory_flag)
+    try:
+        for part in parts[:-1]:
+            try:
+                following = os.open(part, through | directory_flag | nofollow, dir_fd=current)
+            except OSError as exc:
+                import errno
+                if exc.errno == getattr(errno, "ENOTDIR", None):
+                    # what O_DIRECTORY | O_NOFOLLOW answers for a symlink on Linux
+                    raise OSError(errno.ELOOP, "a directory of the path is a symbolic link") from None
+                raise
+            os.close(current)
+            current = following
+        return os.open(parts[-1], flags, dir_fd=current)
+    finally:
+        os.close(current)
+
+
 def _resolve_source_file(
     params: dict[str, Any],
     *,
@@ -1257,16 +1313,18 @@ def _resolve_source_file(
             "are permitted."
         )
 
-    # Open with O_NOFOLLOW so a symlink swapped in as the FINAL path
-    # component after the containment check above is refused. That is
-    # what O_NOFOLLOW covers - a directory symlink introduced higher up
-    # the already-resolved path would still be followed by the kernel,
-    # so the check-to-open window is narrowed, not closed. The fstat
-    # below then insists on a regular file: a directory, FIFO or device
-    # under an allowed dir passes containment but must never be read.
-    # O_NONBLOCK makes the open of a writer-less FIFO return at once
-    # instead of parking this thread until a writer shows up; it is a
-    # no-op for a regular file.
+    # Open with O_NOFOLLOW so a symlink swapped in after the containment
+    # check above is refused. The flag covers the last path component only,
+    # so the directories between the allowed directory and the file are
+    # opened one by one, each with O_NOFOLLOW and relative to the one before
+    # (_open_beneath): the path was resolved above and holds no symlink, and
+    # one that appears in it afterwards ends the walk. Where the platform
+    # cannot open relative to a directory, the plain open is used and the
+    # window stays narrowed, not closed. The fstat below then insists on a
+    # regular file: a directory, FIFO or device under an allowed dir passes
+    # containment but must never be read. O_NONBLOCK makes the open of a
+    # writer-less FIFO return at once instead of parking this thread until
+    # a writer shows up; it is a no-op for a regular file.
     import errno
     import os
     import stat
@@ -1279,21 +1337,28 @@ def _resolve_source_file(
         raise ValueError(
             "source_file must not be a symbolic link (security restriction)."
         )
+    base = next(d for d in allowed if path.is_relative_to(d))
     try:
-        fd = os.open(str(path), os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0))
+        fd = _open_beneath(base, path, os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0), nofollow)
     except OSError as exc:
-        if exc.errno == getattr(errno, "ELOOP", None):
+        if exc.errno in (getattr(errno, "ELOOP", None), getattr(errno, "EMLINK", None)):
             raise ValueError(
                 "source_file must not be a symbolic link (security restriction)."
             ) from None
         raise ValueError(
             f"source_file could not be opened: {exc.strerror or exc.__class__.__name__}."
         ) from None
+    _too_large = (f"source_file is larger than {_SOURCE_FILE_MAX_BYTES // (1024 * 1024)} MiB and is not "
+                  "read. Import a file that large in the Zabbix frontend, or in parts.")
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        status = os.fstat(fd)
+        if not stat.S_ISREG(status.st_mode):
             raise ValueError(
                 "source_file must be a regular file (security restriction)."
             )
+        # the whole file goes into memory and into one request to Zabbix
+        if status.st_size > _SOURCE_FILE_MAX_BYTES:
+            raise ValueError(_too_large)
         fh = os.fdopen(fd, "r", encoding="utf-8")
     except BaseException:
         # fd is still ours here: once os.fdopen has returned, fh owns it
@@ -1301,9 +1366,12 @@ def _resolve_source_file(
         raise
     with fh:
         try:
-            content = fh.read()
+            # bounded also for a file that grew after the fstat
+            content = fh.read(_SOURCE_FILE_MAX_BYTES + 1)
         except UnicodeDecodeError:
             raise ValueError("source_file is not UTF-8 text.") from None
+    if len(content) > _SOURCE_FILE_MAX_BYTES:
+        raise ValueError(_too_large)
     result = {**params, "source": content}
     del result["source_file"]
 
@@ -1945,6 +2013,7 @@ def _resolve_valuemap_by_name(
     api_method: str,
     client_manager: ClientManager,
     server_name: str,
+    families: Any = None,
 ) -> Any:
     """Resolve valuemap name to ID for item create/update methods.
 
@@ -1966,6 +2035,23 @@ def _resolve_valuemap_by_name(
         return params
 
     vm_name = vm["name"]
+
+    # The lookup is a valuemap.get of its own, and its answer (found, not
+    # found, the ids of all value maps of that name) goes back to the caller:
+    # it is made only for a caller, and on a server, that has valuemap_get.
+    _off = families.off("valuemap") if families is not None else None
+    if _off:
+        raise ValueError(
+            f"A value map cannot be given by name here: the 'valuemap' tools are "
+            + ("switched off on this server ([server].disabled_tools)" if _off == "disabled_tools"
+               else "not among the tools of this server ([server].tools)")
+            + ". Pass 'valuemapid' instead of 'valuemap'.")
+    from zabbix_mcp.token_store import check_token_authorization as _check_scope
+    _scope_err = _check_scope(server_name, tool_prefix="valuemap")
+    if _scope_err:
+        raise ValueError(
+            f"{_scope_err} A value map is looked up by name with valuemap.get: "
+            "pass 'valuemapid' instead of 'valuemap'.")
 
     # Look up valuemap by exact name match, scoped to the host/template if possible
     get_params: dict[str, Any] = {
@@ -2028,6 +2114,25 @@ _RAW_JSON_PARAM_DESC = (
 )
 
 
+#: health_check answers with a connection check this many seconds old at most
+_HEALTH_CHECK_REUSE_SECONDS = 10.0
+
+#: Prepared writes waiting for action_confirm (five minutes each). An agent
+#: prepares one and confirms it; a hundred waiting for one caller, a thousand
+#: in all, is far beyond that. The bytes are bounded as well: one prepared
+#: write can be as large as a request (4 MiB, an import of a big template).
+_PENDING_ACTIONS_PER_CALLER = 100
+_PENDING_ACTIONS_TOTAL = 1000
+_PENDING_BYTES_PER_CALLER = 32 * 1024 * 1024
+_PENDING_BYTES_TOTAL = 128 * 1024 * 1024
+
+#: source_file of configuration_import: the largest template Zabbix ships is
+#: a few MiB and the Zabbix frontend takes 16 MiB by default
+_SOURCE_FILE_MAX_BYTES = 64 * 1024 * 1024
+
+#: the company name a caller gives report_generate (PDF header, mail subject)
+_REPORT_COMPANY_MAX_CHARS = 300
+
 # Tools that may run as task-augmented (MCP 2025-11-25 Tasks API).
 # Kept narrow on purpose - only ``report_generate`` typically takes
 # long enough (5-30 s, sometimes more for big host groups) to hit
@@ -2080,6 +2185,18 @@ _EXTENSION_CALL_SCOPES: dict[str, tuple[str, ...]] = {
     "item_history_summary_get": ("item", "history", "host"),
     "report_generate": ("host", "item", "history", "trend", "event", "trigger"),
     "health_check": (),
+}
+
+
+# Every API object an extension tool reads, for [server].disabled_tools: with
+# one of them switched off the tool is not registered (_register_tools). This
+# is more than the token scopes above ask for: a chart is drawn from the
+# history of its items, and an active problem comes with its host.
+_EXTENSION_READS: dict[str, tuple[str, ...]] = {
+    **_EXTENSION_CALL_SCOPES,
+    "graph_render": ("graph", "item", "history", "trend"),
+    "problem_active_get": ("problem", "trigger", "host"),
+    "problem_history_get": ("problem", "event", "host"),
 }
 
 
@@ -2325,7 +2442,18 @@ def _report_download_base(config, transport: str) -> tuple[str | None, str | Non
 def _chart_store(config):
     """The store behind chart links (see :func:`zabbix_mcp.charts.store_for`)."""
     from zabbix_mcp.charts import store_for
-    return store_for(config)
+    store = store_for(config)
+    try:
+        # The store makes its directory with its parents when it first
+        # writes; "state" is then made here first, with the mode the data
+        # directory in force asks for (owner only outside /etc/zabbix-mcp).
+        from zabbix_mcp import paths as _paths
+        directory = getattr(store, "directory", None)
+        if directory is not None and Path(directory).parent == _paths.state_dir():
+            _paths.ensure_dir(_paths.state_dir(), _paths.SUBDIR_MODES["state"])
+    except OSError:
+        pass  # the store reports a directory it cannot write itself
+    return store
 
 
 def _chart_output(config, asked: str | None, transport: str) -> tuple[str, str | None]:
@@ -2713,6 +2841,10 @@ def _oauth_client_from_config(cid: str, body: Any, default_scopes: list[str] | N
     allowed_ips = body.pop("allowed_ips", None) or []
     access_ttl = body.pop("access_token_ttl_seconds", None)
     refresh_ttl = body.pop("refresh_token_ttl_seconds", None)
+    # written at a registration, taken off at the first sign-in (oauth_provider)
+    never_authorized = body.pop("never_authorized", None) is True
+    # the scope was saved on the client's page: [oauth].default_scopes no longer cuts it
+    scope_set_in_portal = body.pop("scope_set_in_portal", None) is True
     from zabbix_mcp.token_store import TELEMETRY_SIGNALS, telemetry_switch
     telemetry = {signal: telemetry_switch(f"OAuth client '{cid}'", body, signal) for signal in TELEMETRY_SIGNALS}
     for signal in TELEMETRY_SIGNALS:
@@ -2736,7 +2868,67 @@ def _oauth_client_from_config(cid: str, body: Any, default_scopes: list[str] | N
     if refresh_ttl:
         object.__setattr__(ci, "_refresh_ttl", int(refresh_ttl))
     object.__setattr__(ci, "_telemetry", telemetry)
+    if never_authorized:
+        object.__setattr__(ci, "_never_authorized", True)
+    if scope_set_in_portal:
+        object.__setattr__(ci, "_scope_set_in_portal", True)
     return ci
+
+
+#: how many distinct warnings of _warn_client_above_ceiling are remembered
+_CEILING_WARNED_MAX = 10_000
+#: (client id, its scope, the ceiling) already reported by _warn_client_above_ceiling
+_CEILING_WARNED: set[tuple[str, str, str]] = set()
+
+
+def _warn_client_above_ceiling(cid: str, client: Any, default_scopes: list[str]) -> bool:
+    """Say so when a stored OAuth client may ask for more than ``[oauth].default_scopes``.
+
+    The ceiling is applied when a client registers itself. A client stored
+    before the ceiling was narrowed keeps the scope it was stored with, and
+    so does one an administrator gave a wider scope on its page: the two
+    cannot be told apart here, so nothing is cut. The log names each such
+    client once, so that narrowing the ceiling does not leave an old
+    registration with scope "*" unnoticed.
+    """
+    ceiling = [str(s).strip().lower() for s in (default_scopes or []) if str(s).strip()]
+    if not ceiling or "*" in ceiling:
+        return False
+    # A client that registered itself and whose scope nobody saved on its page
+    # is held to the ceiling by the provider; that is reported there.
+    if getattr(client, "client_id_issued_at", None) and not getattr(client, "_scope_set_in_portal", False):
+        return False
+    scope = str(getattr(client, "scope", "") or "")
+    beyond = [name for name in scope.split() if name.lower() not in ceiling] if scope.strip() else ["*"]
+    if not beyond:
+        return False
+    key = (cid, scope, " ".join(ceiling))
+    if key in _CEILING_WARNED:
+        return True
+    if len(_CEILING_WARNED) < _CEILING_WARNED_MAX:
+        _CEILING_WARNED.add(key)
+    logger.warning(
+        "OAuth client [oauth_clients.%s] is stored with a scope beyond [oauth].default_scopes (%s): %s. "
+        "The ceiling applies to a client when it registers; this one keeps its scope until it is "
+        "changed or the client is revoked on its page in the admin portal (OAuth clients).",
+        cid, ", ".join(ceiling), ", ".join(beyond[:20]))
+    return True
+
+
+def _action_caller(token_info: Any) -> Any:
+    """Who prepared an action, as action_confirm compares it.
+
+    The token id for a static token. Every access token of one OAuth client
+    has the same id (``oauth:<client id>``), so for those the name, which
+    ends in the portal user, is compared as well: an action one user of a
+    shared client prepared could be confirmed by another user of it, and
+    then ran with that user's Zabbix token.
+    """
+    if token_info is None:
+        return None
+    if str(token_info.id).startswith("oauth:"):
+        return (token_info.id, token_info.name)
+    return token_info.id
 
 
 def _truncate_result(result: Any, *, max_chars: int = _RESPONSE_MAX_CHARS) -> str:
@@ -2886,6 +3078,16 @@ def _closest(name: str, candidates: list[str]) -> str | None:
     return near[0] if near else None
 
 
+#: The refusal names the arguments a tool does not have, and their names are
+#: the caller's text: of any length and any number. A longer name is shown by
+#: its first characters and is not compared with the names the tool knows (no
+#: parameter and no field of Zabbix is that long); past the number, the rest
+#: are counted. Without the two bounds the message was as long as the request
+#: and every name was compared with a few hundred known ones.
+_UNKNOWN_ARGUMENT_NAME_CHARS = 64
+_UNKNOWN_ARGUMENTS_NAMED = 20
+
+
 def _unknown_arguments_message(
     tool_name: str, schema: dict[str, Any] | None, arguments: dict[str, Any] | None,
 ) -> str | None:
@@ -2915,7 +3117,13 @@ def _unknown_arguments_message(
             searchable = {spec.name for spec in search_props(contract) or ()}
     parts: list[str] = []
     plain: list[str] = []
-    for name in unknown:
+    not_named = max(0, len(unknown) - _UNKNOWN_ARGUMENTS_NAMED)
+    for name in unknown[:_UNKNOWN_ARGUMENTS_NAMED]:
+        if not isinstance(name, str) or len(name) > _UNKNOWN_ARGUMENT_NAME_CHARS:
+            text = str(name)
+            plain.append(f"{text[:_UNKNOWN_ARGUMENT_NAME_CHARS]}... ({len(text)} characters)"
+                         if len(text) > _UNKNOWN_ARGUMENT_NAME_CHARS else text)
+            continue
         if name in native:
             parts.append(
                 f"'{name}' is a parameter of {contract.method} that {tool_name} takes inside "
@@ -2957,11 +3165,22 @@ def _unknown_arguments_message(
             )
         else:
             parts.append(f"{tool_name} has no {noun} {names}.")
+    if not_named:
+        parts.append(f"{not_named} more unknown {'argument is' if not_named == 1 else 'arguments are'} not named.")
     listed = ", ".join(known) if known else "none"
     return f"{' '.join(parts)} Nothing was sent to Zabbix. Parameters of {tool_name}: {listed}."
 
 
-_INPUT_VALUE_RE = re.compile(r"\s*\[?type=[a-z_]+, input_value=.*?, input_type=[A-Za-z_.]+\]?", re.S)
+# What pydantic prints of the input of a failed validation. No white space is
+# matched in front of it: the search then started at every character of a run
+# of spaces and counted the rest of the run each time (a second for 20 000
+# spaces, hours for a megabyte), and the white space is collapsed afterwards
+# anyway. The text it runs on is bounded as well, see _cut_error_text.
+_INPUT_VALUE_RE = re.compile(r"\[?type=[a-z_]+, input_value=.*?, input_type=[A-Za-z_.]+\]?", re.S)
+
+
+#: the shape of a field name of the Zabbix API and of a tool argument
+_FIELD_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,31}")
 
 
 def _argument_strings(value: Any, out: list[str], depth: int = 0) -> bool:
@@ -2972,6 +3191,12 @@ def _argument_strings(value: Any, out: list[str], depth: int = 0) -> bool:
     complete = True
     if isinstance(value, dict):
         for key, item in value.items():
+            # The name of a nested key is the caller's text as much as its
+            # value: a refusal quotes it ("unexpected parameter 'x'"). A name
+            # in the shape of a Zabbix field (groups, key_, hostid) stays,
+            # or no refusal could say which field it is about.
+            if isinstance(key, str) and key and not _FIELD_NAME_RE.fullmatch(key):
+                out.append(key)
             complete = _argument_strings(item, out, depth + 1) and complete
     elif isinstance(value, (list, tuple, set)):
         for item in value:
@@ -3008,10 +3233,54 @@ def _audit_error_text(error: BaseException, arguments: Any, keep: set[str]) -> s
     return _without_arguments(str(error), values, complete, keep)
 
 
-def _without_arguments(text: str, values: list[str], complete: bool, keep: set[str]) -> str:
+#: An error text is cleaned by its first characters only: 300 are kept in the
+#: end, and the text is as long as whoever wrote it made it (a refusal that
+#: quotes the call, an answer of Zabbix).
+_ERROR_TEXT_MAX_CHARS = 4096
+
+
+def _cut_error_text(text: str, protect: Iterable[str], keep: Iterable[str] = ()) -> tuple[str, bool]:
+    """(the start of *text* that is cleaned, whether *text* was longer).
+
+    The cut never splits what the cleaning looks for as a whole: it is made at
+    white space, so that no word (a token, an address with a password in it)
+    is left as a first half, and before a value of *protect* (the arguments of
+    the call, the credentials of the configuration) that begins in front of it
+    and ends behind it. Half a value would not be recognised and would stay.
+    """
+    if len(text) <= _ERROR_TEXT_MAX_CHARS:
+        return text, False
+    end = _ERROR_TEXT_MAX_CHARS
+    if not text[end].isspace():
+        while end and not text[end - 1].isspace():
+            end -= 1
+    kept = set(keep)
+    values = [v for v in protect if isinstance(v, str) and len(v) >= 3 and v not in kept]
+    for _ in range(8):
+        first = end
+        for value in values:
+            # an occurrence that starts before the cut and ends after it
+            at = text.find(value, max(0, end - len(value) + 1), end + len(value) - 1)
+            if at != -1 and at < first:
+                first = at
+        if first == end:
+            return text[:end], True
+        end = first
+    # values that overlap each other again and again: nothing of it is kept
+    return "", True
+
+
+def _without_arguments(text: str, values: list[str], complete: bool, keep: set[str],
+                       cut: bool = False) -> str:
     """*text* by the rules of ``_audit_error_text``; *values* and *complete* as
-    ``_argument_strings`` gives them."""
+    ``_argument_strings`` gives them. *cut*: the caller already took the start
+    of a longer text with ``_cut_error_text``."""
+    if not cut:
+        text, cut = _cut_error_text(text, values, keep)
     text = _INPUT_VALUE_RE.sub("", text)
+    if cut and "input_value=" in text:
+        # the end of the validator's quote was cut off: the input is behind it
+        text = text[:text.index("input_value=")]
     for value in sorted({v for v in values if len(v) >= 3 and v not in keep}, key=len, reverse=True):
         if value in text:
             text = text.replace(value, "[argument]")
@@ -3027,9 +3296,115 @@ def _without_arguments(text: str, values: list[str], complete: bool, keep: set[s
             return f"{match.group(1)}[argument]{match.group(1)}"
         return match.group(0)
 
+    if cut:
+        # every quoted piece goes, and so does a quote that was opened and
+        # not closed before the cut: what follows it is half a quoted piece
+        complete = False
+        closed = 0
+        for match in _QUOTED_RE.finditer(text):
+            closed = match.end()
+        opened = [at for at in (text.find("'", closed), text.find('"', closed)) if at != -1]
+        if opened:
+            text = text[:min(opened)]
     text = _QUOTED_RE.sub(_quoted, text)
     text = " ".join(text.split())
+    if cut and len(text) <= 296:
+        text = (text + " ...").strip()
     return text if len(text) <= 300 else text[:297] + "..."
+
+
+# "object.method", ASCII letters only: the same form ClientManager sends.
+_METHOD_NAME_RE = re.compile(r"[A-Za-z]{1,64}\.[A-Za-z]{1,64}")
+
+
+def _checked_method(method: Any) -> str:
+    """*method* when it is a Zabbix API method name, else a ``ToolError``.
+
+    Checked where the name comes in (zabbix_raw_api_call, action_prepare) and
+    not only when it is sent: the name is kept for five minutes by
+    action_prepare, is written to the log when the call fails, and names the
+    method in the audit row.
+    """
+    if not isinstance(method, str) or not _METHOD_NAME_RE.fullmatch(method):
+        # the text is not repeated: it is not a name, and the error is logged
+        raise ToolError(
+            "Invalid API method format. Expected 'object.method' in letters (e.g. 'host.get').")
+    return method
+
+
+def _note_method(method: str) -> None:
+    """Remember the Zabbix method a by-name tool was asked for, for the audit row.
+
+    A generated tool carries the method in its name (host_delete);
+    zabbix_raw_api_call and action_confirm do not, and their rows read
+    "write, ok" for a host.delete and a script.execute alike.
+    """
+    from zabbix_mcp.client import current_call_record
+    record = current_call_record.get()
+    if isinstance(record, dict):
+        record["method"] = method
+
+
+def _by_name_tool_scope_error(tool_name: str) -> str | None:
+    """Why the calling token may not use *tool_name*, or None.
+
+    For the tools that send a method by its name: tools/list shows them to a
+    token whose scopes hold "extensions" or the tool's own name
+    (``_filter_tools_by_token``), and a call by name is held to the same.
+    The scope of the method itself is checked on top of this.
+    """
+    from zabbix_mcp.token_store import current_token_info
+    token = current_token_info.get()
+    if token is None:
+        return None
+    scopes = list(getattr(token, "scopes", None) or [])
+    if not scopes or "*" in scopes or "extensions" in scopes:
+        return None
+    from zabbix_mcp.config import _expand_tool_groups
+    if tool_name in set(_expand_tool_groups(scopes)):
+        return None
+    return (f"Token '{getattr(token, 'name', '')}' scope does not include '{tool_name}' "
+            f"(or the 'extensions' group it belongs to). Allowed scopes: {', '.join(scopes)}")
+
+
+#: audit rows per caller and minute for tool calls that were refused before
+#: any request went to Zabbix. Those calls pass no rate limit, so without a
+#: bound one caller filled the audit log with them and pushed every older
+#: entry out. Six a minute is already a client in trouble; ten times that is
+#: written, the rest of the minute is counted.
+_AUDIT_REFUSED_PER_MINUTE = 60
+_AUDIT_REFUSED_WINDOW_SECONDS = 60.0
+_AUDIT_REFUSED_CALLERS_MAX = 2000
+
+
+class _RefusedRowBudget:
+    """How many refused-call rows a caller may still write this minute."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        #: caller -> [start of its minute, rows written, rows left out]
+        self._state: dict[str, list[float]] = {}
+
+    def take(self, caller: str, now: float | None = None) -> tuple[bool, int, bool]:
+        """(write this row, rows left out since the last one written, this row is
+        the last of the minute)."""
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            state = self._state.get(caller)
+            carried = 0
+            if state is None or now - state[0] >= _AUDIT_REFUSED_WINDOW_SECONDS:
+                carried = int(state[2]) if state is not None else 0
+                if len(self._state) >= _AUDIT_REFUSED_CALLERS_MAX and caller not in self._state:
+                    for stale in [c for c, s in self._state.items() if now - s[0] >= _AUDIT_REFUSED_WINDOW_SECONDS and not s[2]]:
+                        del self._state[stale]
+                    while len(self._state) >= _AUDIT_REFUSED_CALLERS_MAX:
+                        del self._state[next(iter(self._state))]
+                state = self._state[caller] = [now, 0, 0]
+            if state[1] >= _AUDIT_REFUSED_PER_MINUTE:
+                state[2] += 1
+                return False, 0, False
+            state[1] += 1
+            return True, carried, state[1] >= _AUDIT_REFUSED_PER_MINUTE
 
 
 #: a larger answer is not parsed for the audit row's result_count
@@ -3099,6 +3474,8 @@ class ZabbixMCPServer(MCPServer):
     #: zabbix_mcp.observability.Observer while /metrics (issue #127) or
     #: [telemetry] (issue #128) is in use, else None
     observer: Any = None
+    #: the audit rows of refused calls a caller may write per minute
+    _refused_rows: Any = None
 
     def _audit_tool_call(self, name: str, arguments: dict[str, Any], ok: bool, error: BaseException | None,
                          seconds: float, record: dict | None = None, result: Any = None) -> None:
@@ -3129,11 +3506,34 @@ class ZabbixMCPServer(MCPServer):
             return
         from zabbix_mcp.admin.audit_writer import write_audit
         from zabbix_mcp.token_store import current_client_ip, current_token_info
-        from zabbix_mcp.usage import caller_of
+        from zabbix_mcp.usage import caller_of, subject_of
         token_info = current_token_info.get()
         _caller, label, kind = caller_of(token_info)
         details: dict[str, Any] = {"result": "ok" if ok else "failed", "ms": int(seconds * 1000),
                                    "kind": "write" if not reads_only else "read", "caller": kind}
+        if not ok and not (record and record.get("server")):
+            # refused before anything was sent to Zabbix: no rate limit was
+            # passed, so the rows of one caller are bounded here
+            if self._refused_rows is None:
+                self._refused_rows = _RefusedRowBudget()
+            address = current_client_ip.get() or ""
+            # for OAuth the portal user, not the client: a user can register
+            # any number of clients, and each brought a budget of its own
+            from zabbix_mcp.charts import store_owner
+            written, left_out, last = self._refused_rows.take(
+                store_owner(token_info, _caller) if kind != "none" else f"{_caller}|{address}")
+            if not written:
+                return
+            if left_out:
+                details["refused_calls_not_written"] = left_out
+            if last:
+                details["note"] = ("further refused calls of this caller within this minute are counted, "
+                                   "not written")
+        # an OAuth client can be shared by several portal users: the row names
+        # the one who signed in, next to the client in "user"
+        subject = subject_of(token_info)
+        if subject:
+            details["subject"] = subject
         # the header is the client's text (the SSE transport does not check
         # it): only the start of an id as the SDK makes them is written
         session_id = (_current_mcp_session.get() or "")[:_AUDIT_SESSION_CHARS]
@@ -3156,6 +3556,11 @@ class ZabbixMCPServer(MCPServer):
                 details["result_count"] = count
         clients = self.audit_clients
         known = set(getattr(clients, "server_names", None) or []) if clients is not None else set()
+        method = record.get("method") if record else None
+        if isinstance(method, str) and _METHOD_NAME_RE.fullmatch(method):
+            # of a tool that sends a method by its name (_note_method): the
+            # one argument value in the row, and only in the form of a method name
+            details["zabbix_method"] = method
         if record and record.get("server"):
             # what ClientManager.call really used for this tool call
             details["zabbix_server"] = str(record["server"])[:64]
@@ -3376,8 +3781,13 @@ def _make_tool_handler(
     strip_write: bool = True,
     schema_constraints: bool = True,
     config: Any = None,
+    families: Any = None,
 ):
-    """Create a tool handler with a proper typed signature for MCPServer schema generation."""
+    """Create a tool handler with a proper typed signature for MCPServer schema generation.
+
+    *families* is the ``api_families.FamilyPolicy`` of this server
+    (``[server].tools`` / ``disabled_tools``), None in tests that build one handler.
+    """
 
     schema_params = specialise_params(method_def, constraints=schema_constraints)
     if schema_constraints and not method_def.read_only:
@@ -3434,6 +3844,20 @@ def _make_tool_handler(
 
             if not method_def.read_only:
                 client_manager.check_write(server_name)
+            elif (method_def.api_method == "configuration.importcompare"
+                  and isinstance(kwargs.get("params"), dict) and "source_file" in kwargs["params"]):
+                # 'source_file' makes the server read a file of its own host and
+                # hand its content to the caller in the comparison. That belongs
+                # to an import, so it takes what an import takes: a token and a
+                # Zabbix server that may write. The comparison of a document
+                # sent in 'source' stays a read.
+                _file_err = check_token_authorization(server_name, tool_prefix=_tool_prefix, is_write=True)
+                if _file_err:
+                    raise ToolError(
+                        f"{method_def.tool_name} was not sent: 'source_file' reads a file on the MCP server, "
+                        f"which only a caller that may import can ask for. {_file_err} Send the document "
+                        "itself in 'source' instead.")
+                client_manager.check_write(server_name)
 
             zabbix_version = await asyncio.to_thread(
                 client_manager.get_version, server_name,
@@ -3458,6 +3882,23 @@ def _make_tool_handler(
                 compact_output=compact_output,
                 tz=tz,
             )
+            # What the parameters reach besides the tool's own family: a
+            # selectXxx, a nested list of a write, the objects of an export or
+            # import (zabbix_mcp.api_families). A family the operator switched
+            # off, or one the token has no scope for, does not come back here.
+            _reach_err = (families.refusal(method_def.api_method, params, method_def.tool_name)
+                          if families is not None else None) or token_scope_error(method_def.api_method, params)
+            if _reach_err:
+                raise ToolError(_reach_err)
+            if _problem_monitored and families is not None:
+                # the filter asks trigger.get with its hosts, whatever the
+                # parameters say: not where the operator switched one of them off
+                _off = [f for f in ("trigger", "host") if families.disabled(f)]
+                if _off:
+                    raise ToolError(
+                        f"{method_def.tool_name} with monitored=true reads the triggers of the problems and "
+                        f"their hosts, and {', '.join(repr(f) for f in _off)} is switched off on this server "
+                        "([server].disabled_tools). Call it without monitored.")
             if validate_get and method_def.read_only and "params" not in kwargs:
                 # Refuse what Zabbix would reject or silently ignore, with the
                 # allowed values in the message (api/contracts.py, #98).
@@ -3468,7 +3909,7 @@ def _make_tool_handler(
                 )
             params = await asyncio.to_thread(
                 _resolve_valuemap_by_name,
-                params, method_def.api_method, client_manager, server_name,
+                params, method_def.api_method, client_manager, server_name, families,
             )
             linkage_note = " ".join(_sent_notes) or None
             if method_def.api_method in ("template.update", "template.create"):
@@ -3543,6 +3984,8 @@ def _make_tool_handler(
                     trigger_expressions.rewrite, result, method_def.api_method,
                     (lambda m, p: client_manager.call_with_session(server_name, m, p, auth_sessionid))
                     if auth_sessionid else (lambda m, p: client_manager.call(server_name, m, p)),
+                    # no get of the other trigger family where the operator switched it off
+                    trigger_expressions.switched_on(getattr(config, "server", None)),
                 )
                 if _not_rebuilt:
                     logger.warning(
@@ -3557,6 +4000,8 @@ def _make_tool_handler(
                     trigger_expressions.rewrite_nested, result,
                     (lambda m, p: client_manager.call_with_session(server_name, m, p, auth_sessionid))
                     if auth_sessionid else (lambda m, p: client_manager.call(server_name, m, p)),
+                    # no trigger.get of the server's own where the operator switched the trigger tools off
+                    trigger_expressions.switched_on(getattr(config, "server", None)),
                 )
             if _problem_monitored and isinstance(result, list):
                 from zabbix_mcp.api.extensions import _filter_active_problems
@@ -3678,6 +4123,10 @@ def _register_tools(
 
     server_names = client_manager.server_names
     count = 0
+    # [server].tools / disabled_tools as a question about a family, for what a
+    # call reaches besides the family in its tool's name
+    families = FamilyPolicy(tools_filter, disabled_tools,
+                            known={m.tool_name.rsplit("_", 1)[0] for m in ALL_METHODS})
 
     for method_def in ALL_METHODS:
         prefix = method_def.tool_name.rsplit("_", 1)[0]
@@ -3698,6 +4147,7 @@ def _register_tools(
             strip_write=strip_write,
             schema_constraints=schema_constraints,
             config=config,
+            families=families,
         )
         # What the client is told before the call: read or write, additive
         # or overwriting, repeatable or not (api/annotations.py)
@@ -3730,7 +4180,29 @@ def _register_tools(
             return False
         if not register_write_tools and tool_name in _WRITE_EXTENSION_TOOLS:
             return False
+        # A tool that combines several API objects reads each of them: with
+        # one of them in disabled_tools it would hand that data out all the
+        # same (item_threshold_search the items of a server without item_get).
+        # A "tools" allowlist names the tool itself, by its name or its
+        # group, and is not asked again here.
+        switched_off = [f for f in _EXTENSION_READS.get(tool_name, ()) if families.disabled(f)]
+        if switched_off:
+            logger.info(
+                "%s is not registered: it reads %s, which [server].disabled_tools switches off",
+                tool_name, ", ".join(switched_off))
+            return False
         return True
+
+    def _refuse_disabled_family(method: str, tool_name: str, params: Any = None) -> None:
+        """[server].disabled_tools and [server].tools take the tools of an API
+        object away. The tools that send a method by its name
+        (zabbix_raw_api_call, and action_prepare for action_confirm) must not
+        bring it back: the name is matched the way the generated tools are,
+        by the part before the dot, and the parameters by what they reach
+        (zabbix_mcp.api_families)."""
+        refusal = families.refusal(method, params, tool_name)
+        if refusal:
+            raise ToolError(refusal)
 
     try:
         client_manager._described_servers = list(server_names)
@@ -3787,6 +4259,10 @@ def _register_tools(
                 + (f". Use {_dedicated} for {method}." if _dedicated and _dedicated.endswith("_get")
                    else ". Use the dedicated get tools."))
 
+        _tool_err = _by_name_tool_scope_error("zabbix_raw_api_call")
+        if _tool_err:
+            raise ToolError(_tool_err)
+
         server_name = server or _default_server_for_caller(client_manager)
         if not server_name:
             raise ToolError("No Zabbix server configured.")
@@ -3801,9 +4277,16 @@ def _register_tools(
                 or any(method_lower.endswith(s) for s in _READ_ONLY_SUFFIXES)
             )
 
+            _refuse_disabled_family(method, "zabbix_raw_api_call", params)
+            # after the refusal above, which reads a name of a switched-off
+            # family whatever its spelling
+            method = _checked_method(method)
+            _note_method(method)
+
             # Token authorization: server + scope + read_only
             _prefix = method.split(".")[0].lower() if "." in method else ""
-            _auth_err = check_token_authorization(server_name, tool_prefix=_prefix, is_write=not is_read_only)
+            _auth_err = (check_token_authorization(server_name, tool_prefix=_prefix, is_write=not is_read_only)
+                         or token_scope_error(method, params))
             if _auth_err:
                 raise ToolError(_auth_err)
 
@@ -3856,6 +4339,30 @@ def _register_tools(
         )
         count += 1
 
+    # check_connection drops the connection all callers share and logs in
+    # again. One caller that asks in a loop made every other caller wait for
+    # that, and with a password login opened a Zabbix session each time: the
+    # outcome of a check is good for a few seconds, for whoever asks.
+    _connection_seen: dict[str, tuple[float, BaseException | None]] = {}
+    _connection_locks: dict[str, threading.Lock] = {}
+    _connection_guard = threading.Lock()
+
+    def _connection_checked(name: str) -> None:
+        with _connection_guard:
+            lock = _connection_locks.setdefault(name, threading.Lock())
+        with lock:
+            seen = _connection_seen.get(name)
+            if seen is not None and time.monotonic() - seen[0] < _HEALTH_CHECK_REUSE_SECONDS:
+                if seen[1] is not None:
+                    raise seen[1]
+                return
+            try:
+                client_manager.check_connection(name)
+            except Exception as exc:
+                _connection_seen[name] = (time.monotonic(), exc)
+                raise
+            _connection_seen[name] = (time.monotonic(), None)
+
     # Health check tool
     async def health_check() -> str:
         """Check the health of the MCP server and its connections to Zabbix servers.
@@ -3865,11 +4372,20 @@ def _register_tools(
             "mcp_server": "ok",
             "zabbix_servers": {},
         }
+        # Counted like any other tool call: it makes several Zabbix requests
+        # per server and passed no limit, also for a caller over its own.
+        _limiter = getattr(client_manager, "_rate_limiter", None)
+        if _limiter is not None:
+            from zabbix_mcp.client import _calling_client
+            try:
+                _limiter.check(_calling_client())
+            except RateLimitError as exc:
+                raise ToolError(str(exc) or "Rate limit exceeded. Try again in a minute.")
         # the servers this token may use, not all of them
         for i, name in enumerate(_servers_for_caller(client_manager), 1):
             label = f"server_{i}"
             try:
-                await asyncio.to_thread(client_manager.check_connection, name)
+                await asyncio.to_thread(_connection_checked, name)
                 tz = await asyncio.to_thread(resolve_zone, client_manager, name)
                 version = await asyncio.to_thread(client_manager.get_version, name)
                 unavailable = sorted(
@@ -3954,8 +4470,13 @@ def _register_tools(
         _store = None
         if _mode == "url":
             from zabbix_mcp.token_store import current_token_info
-            from zabbix_mcp.usage import caller_of
+            from zabbix_mcp.usage import caller_of, subject_of
             _cid, _label, _kind = caller_of(current_token_info.get())
+            _subject = subject_of(current_token_info.get())
+            # whose share of the store the chart counts to: for OAuth the portal
+            # user, not the client, which a user can register any number of
+            from zabbix_mcp.charts import store_owner as _store_owner
+            _cid = _store_owner(current_token_info.get(), _cid)
 
             def _store(png: bytes, meta: dict) -> dict:
                 charts = config.charts
@@ -3974,6 +4495,7 @@ def _register_tools(
                                          "period": meta.get("period", ""), "size_bytes": entry.size,
                                          "expires": "never" if entry.expires is None
                                          else int(entry.expires - entry.created),
+                                         **({"subject": _subject} if _subject else {}),
                                          **({"replaced_links": len(_dropped)} if _dropped else {})})
                 except Exception:  # noqa: BLE001 - the audit row must not fail the call
                     logger.debug("chart.stored could not be written to the audit log", exc_info=True)
@@ -4196,6 +4718,12 @@ def _register_tools(
         _unsupported = item_threshold_unsupported(extra_params)
         if _unsupported:
             raise ToolError(_unsupported)
+        # extra_params goes to item.get as it is: a selectXxx in it is held
+        # to the same rule as in item_get
+        _reach_err = (families.refusal("item.get", extra_params, "item_threshold_search")
+                      or token_scope_error("item.get", extra_params))
+        if _reach_err:
+            raise ToolError(_reach_err)
         if validate_get:   # [server].validate_get_params
             try:
                 probe: dict[str, Any] = {}
@@ -4546,6 +5074,15 @@ def _register_tools(
                           description="A PDF report produced by report_generate. Expires after the configured link lifetime.")
             async def resource_report(report_id: str) -> bytes:
                 """Return the stored PDF for a zabbix://reports/<id> link."""
+                # counted like a tool call: a stored report is up to 128 MiB,
+                # and a caller over its limit could read it again and again
+                _limiter = getattr(client_manager, "_rate_limiter", None)
+                if _limiter is not None:
+                    from zabbix_mcp.client import _calling_client
+                    try:
+                        _limiter.check(_calling_client())
+                    except RateLimitError as exc:
+                        raise ValueError(str(exc) or "Rate limit exceeded. Try again in a minute.")
                 item = report_store.get(report_id)
                 if item is None:
                     raise ValueError(
@@ -4580,6 +5117,16 @@ def _register_tools(
             ) -> str | CallToolResult:
                 """Synchronous PDF generation - shared between sync and task-augmented paths."""
                 from zabbix_mcp.reporting import data_fetcher
+                if company is not None:
+                    # A name: one line of printable text. It is printed in the
+                    # header of every page and stands in the subject of the
+                    # mail the server sends from the operator's address, and
+                    # it used to be laid out as sent, megabytes included.
+                    company = "".join(ch for ch in " ".join(str(company).split()) if ch.isprintable())
+                    if len(company) > _REPORT_COMPANY_MAX_CHARS:
+                        raise ToolError(
+                            f"company is {len(company)} characters long; a company name of at most "
+                            f"{_REPORT_COMPANY_MAX_CHARS} characters is accepted.")
                 srv = _resolve_server_for_caller(client_manager, server or _default_server_for_caller(client_manager))
                 _auth_err = check_token_authorization(srv, tool_prefixes=["host", "item", "history", "trend", "event", "trigger"])  # every source it reads
                 if _auth_err:
@@ -4590,7 +5137,9 @@ def _register_tools(
                 if _report_err:
                     from zabbix_mcp.admin.audit_writer import write_audit as _wa
                     _wa(action="report.refused", user=getattr(_report_token, "name", "") or "",
-                        target_type="report", target_id=str(report_type),
+                        # the type is not checked yet at this point: only as much
+                        # of it as a type name is long goes into the row
+                        target_type="report", target_id=str(report_type)[:64],
                         details={"server": srv, "save_to_file": bool(save_to_file), "email_to": bool(email_to),
                                  "reason": _report_err[:200]})
                     raise ToolError(_report_err)
@@ -4621,7 +5170,9 @@ def _register_tools(
                     # of the backup matrix, "generated at" stamp).
                     tz = await asyncio.to_thread(resolve_zone, client_manager, srv)
 
-                    if not str(hostgroupid).strip().isdigit():
+                    # an id of Zabbix is a 64-bit number: 20 digits at most.
+                    # A longer text would go to Zabbix and into the audit row as it is
+                    if not str(hostgroupid).strip().isdigit() or len(str(hostgroupid)) > 20:
                         raise ToolError(
                             "hostgroupid must be the numeric id of a host group (hostgroup_get returns it "
                             "as groupid), not its name.")
@@ -4633,30 +5184,36 @@ def _register_tools(
                     except RateLimitError as exc:
                         raise ToolError(str(exc) or "Rate limit exceeded. Try again in a minute.")
                     fetcher = getattr(data_fetcher, f"fetch_{report_type}_data")
-                    _counted = rate_limit_counted.set(True)
-                    try:
-                        # the report is built by the server from what it reads:
-                        # these calls are its own and are not masked
-                        # ([server].mask_secrets is for what a tool returns)
-                        from zabbix_mcp.secret_mask import internal_calls
-                        with internal_calls():
-                            context = await asyncio.to_thread(
-                                fetcher, client_manager, srv,
-                                {"hostgroupid": hostgroupid, "period": period, "period_from": _period_from, "period_to": _period_to, "company": company or report_engine.company_name},
-                                tz=tz,
-                            )
-                    finally:
-                        # whatever happens in the fetch, the next call of this
-                        # caller is counted again
-                        rate_limit_counted.reset(_counted)
-                    if company:
-                        # the caller's company name for this one report; it was
-                        # handed to the fetcher only, which has no use for it,
-                        # so the document kept the configured name
-                        context["company"] = company
-                    pdf_bytes = await asyncio.to_thread(
-                        report_engine.generate_report, report_type, context, template=template or None, tz=tz,
-                    )
+                    # One of the places reports are generated in, for the
+                    # reading of the data and the render together. It is
+                    # taken here, on the event loop, before any work goes to
+                    # a thread; the threads are not those of the other tools.
+                    from zabbix_mcp.reporting.engine import report_place
+                    async with report_place() as _place:
+                        _counted = rate_limit_counted.set(True)
+                        try:
+                            # the report is built by the server from what it reads:
+                            # these calls are its own and are not masked
+                            # ([server].mask_secrets is for what a tool returns)
+                            from zabbix_mcp.secret_mask import internal_calls
+                            with internal_calls():
+                                context = await _place.run(
+                                    fetcher, client_manager, srv,
+                                    {"hostgroupid": hostgroupid, "period": period, "period_from": _period_from, "period_to": _period_to, "company": company or report_engine.company_name},
+                                    tz=tz,
+                                )
+                        finally:
+                            # whatever happens in the fetch, the next call of this
+                            # caller is counted again
+                            rate_limit_counted.reset(_counted)
+                        if company:
+                            # the caller's company name for this one report; it was
+                            # handed to the fetcher only, which has no use for it,
+                            # so the document kept the configured name
+                            context["company"] = company
+                        pdf_bytes = await _place.run(
+                            report_engine.generate_report, report_type, context, template=template or None, tz=tz,
+                        )
                     # Out-of-band delivery (issue #68): a full PDF inline
                     # can exceed the client's context window or a proxy
                     # timeout. When the caller asks for disk or email, hand
@@ -4689,41 +5246,49 @@ def _register_tools(
                     if save_to_file or recipients:
                         from zabbix_mcp.reporting import delivery as _delivery
                         filename = _delivery.build_filename(report_type, hostgroupid)
-                        if save_to_file:
-                            try:
-                                summary["saved_to"] = await asyncio.to_thread(
-                                    _delivery.save_report,
-                                    pdf_bytes, config.reporting.output_dir, filename,
-                                )
-                            except _delivery.DeliveryError as exc:
-                                raise ToolError(str(exc))
-                        if recipients:
-                            _period_label = period or "30d"
-                            try:
-                                summary["emailed_to"] = await asyncio.to_thread(
-                                    _delivery.send_report_email,
-                                    pdf_bytes, filename, recipients,
-                                    email_config=config.reporting.email,
-                                    subject=(
-                                        f"Zabbix {report_type} report ({_period_label})"
-                                        # Only append the company when there is one -
-                                        # otherwise the subject ends in a dangling dash.
-                                        + (f" - {_company}"
-                                           if (_company := (company or report_engine.company_name or "").strip())
-                                           else "")
-                                    ),
-                                    body=(
-                                        f"Attached: {report_type} report for host group "
-                                        f"{hostgroupid}, period {_period_label}.\n\n"
-                                        f"Generated by Zabbix MCP Server."
-                                    ),
-                                )
-                            except _delivery.DeliveryError as exc:
-                                _audit_report("report.email_refused", reason=str(exc)[:200])
-                                raise ToolError(str(exc))
-                            _audit_report("report.emailed", recipients=list(summary["emailed_to"] or []),
-                                          by_report_permission=bool(_report_token is not None and _report_token.read_only
-                                                                    and getattr(_report_token, "allow_report_email", False)))
+                        # Writing the file and sending the mail cannot be taken back, so
+                        # they are not left half done either: a tasks/cancel that arrives
+                        # while the mail is on its way used to end this coroutine there,
+                        # the mail went out all the same, and the audit row that names
+                        # the recipients was never written.
+                        async def _deliver() -> None:
+                            if save_to_file:
+                                try:
+                                    summary["saved_to"] = await asyncio.to_thread(
+                                        _delivery.save_report,
+                                        pdf_bytes, config.reporting.output_dir, filename,
+                                    )
+                                except _delivery.DeliveryError as exc:
+                                    raise ToolError(str(exc))
+                            if recipients:
+                                _period_label = period or "30d"
+                                try:
+                                    summary["emailed_to"] = await asyncio.to_thread(
+                                        _delivery.send_report_email,
+                                        pdf_bytes, filename, recipients,
+                                        email_config=config.reporting.email,
+                                        subject=(
+                                            f"Zabbix {report_type} report ({_period_label})"
+                                            # Only append the company when there is one -
+                                            # otherwise the subject ends in a dangling dash.
+                                            + (f" - {_company}"
+                                               if (_company := (company or report_engine.company_name or "").strip())
+                                               else "")
+                                        ),
+                                        body=(
+                                            f"Attached: {report_type} report for host group "
+                                            f"{hostgroupid}, period {_period_label}.\n\n"
+                                            f"Generated by Zabbix MCP Server."
+                                        ),
+                                    )
+                                except _delivery.DeliveryError as exc:
+                                    _audit_report("report.email_refused", reason=str(exc)[:200])
+                                    raise ToolError(str(exc))
+                                _audit_report("report.emailed", recipients=list(summary["emailed_to"] or []),
+                                              by_report_permission=bool(_report_token is not None and _report_token.read_only
+                                                                        and getattr(_report_token, "allow_report_email", False)))
+
+                        await _finished_even_if_cancelled(_deliver())
                         summary["note"] = (
                             "Delivered out of band - the PDF payload is intentionally "
                             "omitted from this response to keep it small."
@@ -4745,7 +5310,11 @@ def _register_tools(
                     _limit = getattr(config.server, "response_max_chars", 50000) if config else 50000
                     if as_link or _encoded_len > _limit:
                         filename = _delivery_filename(report_type, hostgroupid)
-                        rid = report_store.put(pdf_bytes, filename)
+                        from zabbix_mcp.charts import store_owner as _store_owner
+                        from zabbix_mcp.usage import caller_of as _caller_of
+                        rid = report_store.put(
+                            pdf_bytes, filename,
+                            owner=_store_owner(_report_token, _caller_of(_report_token)[0]))
                         uri = report_store.uri(rid)
                         summary["report_uri"] = uri
 
@@ -4806,7 +5375,8 @@ def _register_tools(
                     # the caller's to read and act on: the rate limit, a server that
                     # takes only the caller's own Zabbix token, an unknown server
                     from zabbix_mcp.client import CallerTokenRequired
-                    if isinstance(exc, (RateLimitError, CallerTokenRequired)):
+                    from zabbix_mcp.reporting import ReportLimitError
+                    if isinstance(exc, (RateLimitError, CallerTokenRequired, ReportLimitError)):
                         raise ToolError(str(exc) or "Rate limit exceeded. Try again in a minute.")
                     logger.exception("Report generation failed for type '%s'", report_type)
                     raise ToolError("Report generation failed - see server logs.")
@@ -4902,11 +5472,19 @@ def _register_tools(
         those are action_create / action_update). Prepares the write for review: returns a
         preview and a confirmation token; action_confirm with the token executes it.
         Tokens expire after 5 minutes."""
+        _tool_err = _by_name_tool_scope_error("action_prepare")
+        if _tool_err:
+            raise ToolError(_tool_err)
         srv = _resolve_server_for_caller(client_manager, server or _default_server_for_caller(client_manager))
+
+        _refuse_disabled_family(action, "action_prepare", params)
+        action = _checked_method(action)
+        _note_method(action)
 
         # Token authorization: server + write permission
         _prefix = action.split(".")[0].lower() if "." in action else ""
-        _auth_err = check_token_authorization(srv, tool_prefix=_prefix, is_write=True)
+        _auth_err = (check_token_authorization(srv, tool_prefix=_prefix, is_write=True)
+                     or token_scope_error(action, params))
         if _auth_err:
             raise ToolError(_auth_err)
 
@@ -4922,7 +5500,21 @@ def _register_tools(
         # Bind to caller token for security (prevent cross-token confirmation)
         from zabbix_mcp.token_store import current_token_info as _cti
         _caller_token = _cti.get()
-        _caller_id = _caller_token.id if _caller_token else None
+        _caller_id = _action_caller(_caller_token)
+
+        # Nothing is sent to Zabbix here, so the rate limit of the calls was
+        # never reached: a prepare is counted like a call.
+        _limiter = getattr(client_manager, "_rate_limiter", None)
+        if _limiter is not None:
+            from zabbix_mcp.client import _calling_client
+            try:
+                _limiter.check(_calling_client())
+            except RateLimitError as exc:
+                raise ToolError(str(exc) or "Rate limit exceeded. Try again in a minute.")
+        try:
+            _size = len(json.dumps(params, ensure_ascii=False, default=str))
+        except (TypeError, ValueError):
+            raise ToolError("params must be a JSON object.") from None
 
         with _pending_actions_lock:
             # Cleanup expired tokens under the same lock that guards the
@@ -4933,6 +5525,20 @@ def _register_tools(
             for t in expired:
                 del _pending_actions[t]
 
+            # The store is the memory of this process and is shared by all
+            # callers: what waits in it is bounded, per caller and in all.
+            _own = [v for v in _pending_actions.values() if v.get("caller_token_id") == _caller_id]
+            if (len(_own) >= _PENDING_ACTIONS_PER_CALLER
+                    or sum(v.get("size", 0) for v in _own) + _size > _PENDING_BYTES_PER_CALLER):
+                raise ToolError(
+                    f"{len(_own)} prepared writes of this caller are waiting for action_confirm. Confirm "
+                    "them, or wait until they expire (5 minutes after action_prepare), then prepare again.")
+            if (len(_pending_actions) >= _PENDING_ACTIONS_TOTAL
+                    or sum(v.get("size", 0) for v in _pending_actions.values()) + _size > _PENDING_BYTES_TOTAL):
+                raise ToolError(
+                    "Too many prepared writes are waiting for action_confirm on this server. "
+                    "Try again in a few minutes.")
+
             _pending_actions[token] = {
                 "action": action,
                 "params": params,
@@ -4940,6 +5546,7 @@ def _register_tools(
                 "expires": expires,
                 "created_at": datetime.now(timezone.utc).isoformat(),
                 "caller_token_id": _caller_id,
+                "size": _size,
             }
 
         # Redact any field whose name suggests it carries a credential.
@@ -4980,6 +5587,9 @@ def _register_tools(
         """Execute a write prepared with action_prepare (the two-step confirmation, not
         about Zabbix actions). The confirmation token must match an active (non-expired)
         prepared write and be from the same caller."""
+        _tool_err = _by_name_tool_scope_error("action_confirm")
+        if _tool_err:
+            raise ToolError(_tool_err)
         # Atomic pop-then-validate: holding the lock from the lookup
         # through the pop closes the window where a concurrent second
         # confirm call could race with us.
@@ -4991,19 +5601,21 @@ def _register_tools(
         # Verify caller identity matches the preparer
         from zabbix_mcp.token_store import current_token_info as _cti
         _caller_token = _cti.get()
-        _caller_id = _caller_token.id if _caller_token else None
+        _caller_id = _action_caller(_caller_token)
         if action_data.get("caller_token_id") != _caller_id:
             raise ToolError("Confirmation token was prepared by a different caller. Access denied.")
 
         if action_data["expires"] < time.time():
             raise ToolError("Confirmation token has expired. Prepare the action again.")
+        _note_method(action_data["action"])
 
         # Check authorization again here, not only in action_prepare: the
         # token's read_only flag or the server's may have changed in the
         # five minutes between the two calls, and this is the call that
         # writes.
         _prefix = action_data["action"].split(".")[0].lower() if "." in action_data["action"] else ""
-        _auth_err = check_token_authorization(action_data["server"], tool_prefix=_prefix, is_write=True)
+        _auth_err = (check_token_authorization(action_data["server"], tool_prefix=_prefix, is_write=True)
+                     or token_scope_error(action_data["action"], action_data["params"]))
         if _auth_err:
             raise ToolError(_auth_err)
         try:
@@ -5024,9 +5636,20 @@ def _register_tools(
             })
         except ToolError:
             raise
-        except Exception as exc:
+        # As in zabbix_raw_api_call: what the caller is to read and act on is
+        # passed on, a Zabbix error goes through _api_error_text (capped,
+        # marked as untrusted), and anything else (transport, TLS, internal)
+        # stays in the log, since such a message can carry URLs and paths.
+        except (ReadOnlyError, RateLimitError, UnknownOutcomeError, ValueError) as e:
+            raise ToolError(f"Execution failed: {e} (action: {action_data['action']})")
+        except APIRequestError as e:
+            logger.warning("Zabbix rejected the prepared %s on server '%s': %s",
+                           action_data["action"], action_data["server"], e)
+            raise ToolError(_api_error_text(action_data["action"], e))
+        except Exception:
             logger.exception("Action execution failed: %s", action_data["action"])
-            raise ToolError(f"Execution failed: {exc} (action: {action_data['action']})")
+            raise ToolError(
+                f"Execution failed for {action_data['action']}. Check server logs for details.")
 
     if _ext_allowed("action_confirm"):
         _add_text_tool(
@@ -5403,6 +6026,261 @@ class _OriginCheckMiddleware:
         await self._app(scope, receive, send)
 
 
+def _host_name(value: str) -> str:
+    """The name of a Host header value, without the port, in lower case."""
+    text = (value or "").strip().lower()
+    if text.startswith("["):
+        return text.split("]", 1)[0] + "]" if "]" in text else text
+    name, colon, port = text.rpartition(":")
+    if colon and (port.isdigit() or port in ("", "*")):
+        text = name
+    return text.rstrip(".")
+
+
+def _cannot_be_rebound(name: str) -> bool:
+    """An IP address or ``localhost``: no DNS answer decides where it leads."""
+    if name == "localhost":
+        return True
+    import ipaddress
+    try:
+        ipaddress.ip_address(name[1:-1] if name.startswith("[") and name.endswith("]") else name)
+    except ValueError:
+        return False
+    return True
+
+
+class _OpenEndpointHostCheck:
+    """The Host check of an MCP endpoint that has no client authentication.
+
+    Without a token every request is served, so the one thing that keeps a
+    web page from using the endpoint through the browser of somebody on this
+    machine or network is that the page cannot reach it under its own name:
+    a page whose host name is pointed at this server (DNS rebinding) sends
+    that name as ``Host``. The SDK checks Host only on a local listen address
+    and only on the MCP paths, so:
+
+    * A request from a browser (it carries ``Origin`` or ``Sec-Fetch-Site``)
+      is refused when its Host is a DNS name that is neither ``localhost``
+      nor one the operator configured (``public_url``, ``additional_hosts``).
+      An IP address and ``localhost`` cannot be rebound and are accepted, and
+      so is a request whose Origin the operator listed (``allowed_origins``,
+      ``cors_origins``): that page is meant to use the endpoint.
+    * On a local listen address (127.0.0.1, localhost, ::1), where the SDK
+      already takes only local and configured names on the MCP paths, the
+      paths that answer without a token and that the SDK does not check
+      (``/health/ready``) take only those names as well, from any client: a
+      same-origin GET of a rebound page carries neither of the two headers.
+
+    A client that is not a browser, on another machine, under whatever name
+    resolves to this server, is not affected (issue #112). ``/health`` says
+    "ok" and nothing else, and a report or chart link carries its own secret:
+    those are left alone. With client authentication configured the check is
+    off: a page has no token to send.
+    """
+
+    _SDK_PATHS = ("/mcp", "/sse")
+    _SDK_PREFIXES = ("/messages",)
+    _EXEMPT = ("/health",)
+    _EXEMPT_PREFIXES = ("/reports/", "/charts/")
+
+    def __init__(self, app: Any, server_config: Any, *, open_endpoint: bool, bind_host: str) -> None:
+        self._app = app
+        self._open = bool(open_endpoint)
+        self._bind_host = bind_host
+        self.configure(server_config)
+
+    def configure(self, server_config: Any) -> None:
+        """Read the configured addresses and origins again (a reload calls this)."""
+        from urllib.parse import urlparse
+        names: set[str] = set()
+        public_url = (getattr(server_config, "public_url", None) or "").strip()
+        if public_url:
+            try:
+                hostname = urlparse(public_url).hostname or ""
+            except ValueError:
+                hostname = ""
+            if hostname:
+                names.add(f"[{hostname}]" if ":" in hostname else hostname.lower().rstrip("."))
+        additional = list(getattr(server_config, "additional_hosts", None) or [])
+        for entry in additional:
+            name = _host_name(str(entry))
+            if name:
+                names.add(name)
+        origins = {str(o).rstrip("/").lower()
+                   for o in list(getattr(server_config, "allowed_origins", None) or [])
+                   + list(getattr(server_config, "cors_origins", None) or []) if o}
+        # one assignment: a request sees the old rule or the new one
+        self._rule = (
+            frozenset(names),
+            frozenset(origins),
+            # A local listen address: the SDK then takes only local and
+            # configured names on the MCP paths, so no client uses another.
+            # On 0.0.0.0 a probe may come under any internal name: left alone.
+            self._bind_host in _LOOPBACK_BIND_HOSTS,
+        )
+
+    def _listed_origin(self, origin: str, origins: frozenset) -> bool:
+        if "*" in origins:
+            return True
+        origin = origin.rstrip("/").lower()
+        if origin in origins:
+            return True
+        base, colon, port = origin.rpartition(":")
+        return bool(colon and port.isdigit() and f"{base}:*" in origins)
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if not self._open or scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        if path in self._EXEMPT or path.startswith(self._EXEMPT_PREFIXES):
+            await self._app(scope, receive, send)
+            return
+        host = origin = None
+        browser = False
+        for name, value in scope.get("headers", []):
+            if name == b"host" and host is None:
+                host = value.decode("latin-1")
+            elif name == b"origin":
+                origin = value.decode("latin-1")
+                browser = True
+            elif name == b"sec-fetch-site":
+                browser = True
+        names, origins, known = self._rule
+        name = _host_name(host or "")
+        accepted = bool(name) and (_cannot_be_rebound(name) or name in names)
+        if not accepted and browser:
+            refuse = not (origin and self._listed_origin(origin, origins))
+        elif not accepted:
+            # no browser header: only where the addresses are known, and only
+            # the paths the SDK does not check with its own list
+            refuse = known and not (path in self._SDK_PATHS or path.startswith(self._SDK_PREFIXES))
+        else:
+            refuse = False
+        if not refuse:
+            await self._app(scope, receive, send)
+            return
+        from zabbix_mcp import access_diagnostics
+        access_diagnostics.diagnostics.record(
+            access_diagnostics.HOST, host if host else access_diagnostics.NO_HOST_HEADER)
+        logger.warning(
+            "Invalid Host header: %s (the MCP endpoint has no client authentication, so %s is served only "
+            "under an IP address, localhost, or an address of [server].public_url / additional_hosts)",
+            (host or "(none)")[:200], "a request from a browser" if browser else path[:80])
+        body = b"Invalid Host header"
+        await send({"type": "http.response.start", "status": 421, "headers": [
+            [b"content-type", b"text/plain; charset=utf-8"],
+            [b"content-length", str(len(body)).encode()],
+        ]})
+        await send({"type": "http.response.body", "body": body})
+
+
+#: Requests with a bearer token that is not accepted, per client address and
+#: window, before that address is answered 429. A client whose token expired
+#: retries a few times a minute, and many clients may share one address behind
+#: a NAT; 600 is far above that and leaves a guesser ten tries a second.
+_BEARER_FAILURES_MAX = 600
+_BEARER_FAILURES_WINDOW = 60.0
+#: addresses the count is kept for
+_BEARER_FAILURES_ADDRESSES_MAX = 10_000
+
+
+class _BearerAttemptLimit:
+    """Slow down guessing of bearer tokens (HTTP 429).
+
+    A token of this server is 256 random bits and cannot be guessed. A
+    ``[server].auth_token`` an operator typed can be, and nothing counted the
+    attempts. Every answer 401 to a request that carried a bearer token is
+    counted for the client's address; past ``_BEARER_FAILURES_MAX`` in ``_BEARER_FAILURES_WINDOW``
+    seconds, requests with a bearer token from that address are answered 429
+    until the window has passed. The number is far above what a client with
+    an expired token produces while it retries, so that only a loop of
+    guesses reaches it.
+
+    A request whose client is not known (forwarded by a local proxy that
+    ``trusted_proxies`` does not list) is not counted: all clients of that
+    proxy would share one count, and one of them could lock the others out.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self._app = app
+        self._lock = threading.Lock()
+        self._failures: dict[str, list[float]] = {}
+
+    def _recent(self, address: str, now: float) -> list[float]:
+        recent = [t for t in self._failures.get(address, ()) if now - t < _BEARER_FAILURES_WINDOW]
+        if recent:
+            self._failures[address] = recent
+        else:
+            self._failures.pop(address, None)
+        return recent
+
+    def _blocked_for(self, address: str) -> float:
+        now = time.monotonic()
+        with self._lock:
+            recent = self._recent(address, now)
+            if len(recent) < _BEARER_FAILURES_MAX:
+                return 0.0
+            return max(1.0, _BEARER_FAILURES_WINDOW - (now - recent[0]))
+
+    def _failed(self, address: str) -> None:
+        now = time.monotonic()
+        with self._lock:
+            recent = self._recent(address, now)
+            recent.append(now)
+            self._failures[address] = recent
+            if len(recent) == _BEARER_FAILURES_MAX:
+                logger.warning(
+                    "%d requests with a bearer token that is not accepted came from %s within %d s: "
+                    "further requests with a token from that address are answered 429 for up to %d s",
+                    _BEARER_FAILURES_MAX, address, int(_BEARER_FAILURES_WINDOW), int(_BEARER_FAILURES_WINDOW))
+            if len(self._failures) > _BEARER_FAILURES_ADDRESSES_MAX:
+                for stale in [a for a, times in self._failures.items() if now - times[-1] >= _BEARER_FAILURES_WINDOW]:
+                    del self._failures[stale]
+                # then those that are not blocked; a blocked one only when nothing else is left
+                for free in [a for a, times in self._failures.items() if len(times) < _BEARER_FAILURES_MAX]:
+                    if len(self._failures) <= _BEARER_FAILURES_ADDRESSES_MAX:
+                        break
+                    if free != address:
+                        del self._failures[free]
+                while len(self._failures) > _BEARER_FAILURES_ADDRESSES_MAX:
+                    del self._failures[next(iter(self._failures))]
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope["type"] != "http" or scope.get(_UNVOUCHED):
+            await self._app(scope, receive, send)
+            return
+        client = scope.get("client")
+        address = client[0] if client else None
+        if address and ":" in address:
+            # an IPv6 host has a whole /64: counted by address, each new one
+            # of them started at zero and the limit never held
+            from zabbix_mcp.oauth_provider import _source_key
+            address = _source_key(address)
+        bearer = any(name == b"authorization" and value[:7].lower() == b"bearer "
+                     for name, value in scope.get("headers", []))
+        if not address or not bearer:
+            await self._app(scope, receive, send)
+            return
+        wait = self._blocked_for(address)
+        if wait:
+            body = b'{"error": "too_many_requests", "error_description": "Too many requests with a token that is not accepted. Try again later."}'
+            await send({"type": "http.response.start", "status": 429, "headers": [
+                [b"content-type", b"application/json"],
+                [b"content-length", str(len(body)).encode()],
+                [b"retry-after", str(int(wait)).encode()],
+            ]})
+            await send({"type": "http.response.body", "body": body})
+            return
+
+        async def counted(message: Any) -> None:
+            if message.get("type") == "http.response.start" and message.get("status") == 401:
+                self._failed(address)
+            await send(message)
+
+        await self._app(scope, receive, counted)
+
+
 class _LiveCORS:
     """CORS for the origins of ``[server].cors_origins``, or none at all.
 
@@ -5454,17 +6332,34 @@ class _McpBodyLimit:
     the last byte. A body that grows past the limit ends for the app as a
     disconnect and the client gets the 413. Only the request is read here: a
     response stream (SSE) is not touched.
+
+    The OAuth endpoints of the SDK (``/register``, ``/token``, ``/revoke``,
+    ``/authorize``) are served to anybody, and the SDK collects their body
+    before it looks at the client. They had the 4 MiB of ``/mcp``, so every
+    connection without credentials could park that much; a registration with
+    many redirect URIs is a few kilobytes and a token request a few hundred
+    bytes, and ``OAUTH`` is what they get.
+
+    The limit holds for every method. It used to look at POST, PUT and PATCH
+    only, while a route that lists GET answers HEAD as well and the handlers
+    behind it (the sign-in form, the SDK's ``/authorize``) parse the body of
+    anything that is not a GET.
     """
 
     LOGIN = 64 * 1024                 # a sign-in form is a few hundred bytes
+    OAUTH = 256 * 1024                # the OAuth endpoints: a registration is a few kilobytes
     DEFAULT = 4 * 1024 * 1024         # mcp.server.transport_security.DEFAULT_MAX_REQUEST_BODY_SIZE
+    _OAUTH_PATHS = frozenset({"/register", "/token", "/revoke", "/authorize"})
 
     def __init__(self, app: Any, login_path: str = "/oauth/login") -> None:
         self.app = app
         self._login_paths = {login_path, "/oauth/login"}
 
     def _limit(self, path: str) -> int:
-        return self.LOGIN if path in self._login_paths else self.DEFAULT
+        if path in self._login_paths:
+            return self.LOGIN
+        # with or without a slash at the end, whichever the router accepts
+        return self.OAUTH if path.rstrip("/") in self._OAUTH_PATHS else self.DEFAULT
 
     @staticmethod
     async def _refuse(send: Any) -> None:
@@ -5477,7 +6372,7 @@ class _McpBodyLimit:
         await send({"type": "http.response.body", "body": body})
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] != "http" or scope.get("method") not in ("POST", "PUT", "PATCH"):
+        if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
         limit = self._limit(scope.get("path", ""))
@@ -5546,6 +6441,146 @@ class _McpBodyLimit:
                 raise
         if over and not started:
             await self._refuse(send)
+
+
+#: MCP sessions one caller may hold open at the same time (streamable HTTP).
+#: The MCP library keeps 10 000 sessions for all callers together and gives a
+#: session up after 30 minutes without a request; a quarter of that is the
+#: share of one caller. A client holds one session, an automation that opens
+#: one per run and never closes it a few hundred.
+_SESSIONS_PER_CALLER = 5000
+#: seconds between two log lines about refused sessions
+_SESSION_REFUSAL_LOG_SECONDS = 60.0
+
+
+def _session_owner() -> str:
+    """Whose share a new MCP session counts to: the token, for OAuth the
+    portal user behind the access token (a user can register any number of
+    clients), and the client address on an endpoint without authentication."""
+    from zabbix_mcp.charts import store_owner
+    from zabbix_mcp.token_store import current_client_ip, current_token_info
+    from zabbix_mcp.usage import caller_of
+    token = current_token_info.get()
+    if token is None:
+        # an IPv6 client is its /64, as for refused bearer tokens: the
+        # addresses of one network are one caller
+        from zabbix_mcp.oauth_provider import _source_key
+        return f"address:{_source_key(current_client_ip.get() or '')}"
+    return store_owner(token, caller_of(token)[0])
+
+
+class _SessionShare:
+    """A share of the MCP sessions per caller (HTTP 429 past it).
+
+    The MCP library bounds the sessions of all callers together and nothing
+    else: one caller that sent ``initialize`` again and again held every
+    place, and each other client was answered 503 until those sessions
+    expired. Here a request that would open a session is refused while its
+    caller already holds ``_SESSIONS_PER_CALLER`` open ones. Sessions that are
+    open keep working, and a place is free again as soon as one is closed
+    (DELETE) or expires.
+
+    It stands where the library admits a session, behind its authentication,
+    so the caller is known. Which sessions are still open is asked of the
+    library (``_server_instances``): nothing is counted that it gave up.
+    """
+
+    _HEADER = b"mcp-session-id"
+
+    def __init__(self, handler: Any, open_sessions: Any, owner: Callable[[], str] = _session_owner) -> None:
+        self._handler = handler
+        self._open = open_sessions            # session id -> transport, the library's own table
+        self._owner = owner
+        self._held: dict[str, set[str]] = {}  # caller -> ids of the sessions it opened
+        self._opening: dict[str, int] = {}    # caller -> requests that are opening one right now
+        self._admitted = 0
+        self._refused = 0
+        self._last_log = 0.0
+
+    def held(self, owner: str) -> int:
+        """Open sessions of *owner*; what the library gave up is forgotten."""
+        ids = self._held.get(owner)
+        if not ids:
+            return 0
+        ids.intersection_update(self._open.keys())
+        if not ids:
+            del self._held[owner]
+        return len(ids)
+
+    def _sweep(self) -> None:
+        for owner in list(self._held):
+            self.held(owner)
+
+    async def _refuse(self, owner: str, send: Any) -> None:
+        self._refused += 1
+        now = time.monotonic()
+        if now - self._last_log >= _SESSION_REFUSAL_LOG_SECONDS or not self._last_log:
+            self._last_log = now
+            logger.warning(
+                "A new MCP session was refused: %s already holds %d open sessions "
+                "([limits].sessions_per_caller); %d refused so far. A session ends when its client "
+                "closes it or after it was idle.", owner[:120], _SESSIONS_PER_CALLER, self._refused)
+        body = json.dumps({"jsonrpc": "2.0", "id": None, "error": {
+            "code": -32000,
+            "message": (f"Too many open MCP sessions for this caller (limit {_SESSIONS_PER_CALLER}). "
+                        "Close sessions that are not used (DELETE) or try again later."),
+        }}).encode()
+        await send({"type": "http.response.start", "status": 429, "headers": [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body)).encode()),
+            (b"retry-after", b"60"),
+        ]})
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") != "http" or any(name == self._HEADER for name, _ in scope.get("headers", [])):
+            await self._handler(scope, receive, send)      # a request of a session that exists
+            return
+        owner = self._owner()
+        if self.held(owner) + self._opening.get(owner, 0) >= _SESSIONS_PER_CALLER:
+            await self._refuse(owner, send)
+            return
+        self._admitted += 1
+        if self._admitted % 1000 == 0:
+            self._sweep()
+
+        async def noted(message: Any) -> None:
+            if message.get("type") == "http.response.start" and int(message.get("status", 500)) < 400:
+                for name, value in message.get("headers", []):
+                    if bytes(name).lower() == self._HEADER:
+                        session_id = bytes(value).decode("latin-1")
+                        if session_id in self._open:
+                            self._held.setdefault(owner, set()).add(session_id)
+            await send(message)
+
+        self._opening[owner] = self._opening.get(owner, 0) + 1
+        try:
+            await self._handler(scope, receive, noted)
+        finally:
+            left = self._opening.get(owner, 1) - 1
+            if left > 0:
+                self._opening[owner] = left
+            else:
+                self._opening.pop(owner, None)
+
+
+def _share_sessions(mcp_server: Any) -> "_SessionShare | None":
+    """Put ``_SessionShare`` where the MCP library admits a session of *mcp_server*
+    (after ``streamable_http_app()`` built its session manager)."""
+    manager = getattr(getattr(mcp_server, "_lowlevel_server", None), "_session_manager", None)
+    open_sessions = getattr(manager, "_server_instances", None)
+    if manager is None or getattr(manager, "stateless", False):
+        return None
+    for name in ("_handle_stateful_request", "handle_request"):
+        handler = getattr(manager, name, None)
+        if callable(handler) and isinstance(open_sessions, dict):
+            share = _SessionShare(handler, open_sessions)
+            setattr(manager, name, share)
+            return share
+    logger.warning("The MCP library of this installation does not show its open sessions: the share of "
+                   "one caller ([limits].sessions_per_caller) is not applied, only the library's own "
+                   "bound for all callers together.")
+    return None
 
 
 class _AuthorizeErrorPage:
@@ -5676,8 +6711,9 @@ class _AuthorizeErrorPage:
 class _AccessLayers:
     """The layers around the MCP app, innermost first, as one object.
 
-    The Origin check (for the setup without a public address), the IP
-    allowlist, CORS, and outermost who the client is: behind a reverse
+    The Origin check (for the setup without a public address), the Host
+    check of an endpoint without client authentication, the count of refused
+    bearer tokens, the IP allowlist, CORS, and outermost who the client is: behind a reverse
     proxy listed in ``[server].trusted_proxies`` the client and the scheme
     are what that proxy reports in ``X-Forwarded-For`` (the right-most entry
     that is not a trusted proxy) and ``X-Forwarded-Proto``; from anybody else
@@ -5691,11 +6727,15 @@ class _AccessLayers:
     """
 
     def __init__(self, asgi_app: Any, server_config: Any, origin_only: list[str] | None = None,
-                 login_path: str = "/oauth/login") -> None:
+                 login_path: str = "/oauth/login", *, open_endpoint: bool = False, bind_host: str = "") -> None:
         # innermost: a request the layers further out refuse is not read at all
         self.body_limit = _McpBodyLimit(asgi_app, login_path)
         self.origin = _OriginCheckMiddleware(self.body_limit, origin_only)
-        self.ip = _IPAllowlistMiddleware(self.origin, list(server_config.allowed_hosts or []))
+        # *open_endpoint*: the endpoint was built without client authentication
+        self.open_host = _OpenEndpointHostCheck(self.origin, server_config,
+                                                open_endpoint=open_endpoint, bind_host=bind_host)
+        self.attempts = _BearerAttemptLimit(self.open_host)
+        self.ip = _IPAllowlistMiddleware(self.attempts, list(server_config.allowed_hosts or []))
         self.cors = _LiveCORS(self.ip, server_config.cors_origins)
         self.app = _make_request_context_middleware(self.cors, server_config.trusted_proxies or [])
         self._log(server_config)
@@ -5711,6 +6751,7 @@ class _AccessLayers:
         # validated first: a list that does not parse leaves all layers as they were
         networks = _IPAllowlistMiddleware.parse(list(server_config.allowed_hosts or []))
         self.origin.configure(origin_only)
+        self.open_host.configure(server_config)
         self.ip.networks = networks
         self.cors.configure(server_config.cors_origins)
         self.app.set_trusted(server_config.trusted_proxies or [])
@@ -5807,7 +6848,7 @@ class _IPAllowlistMiddleware:
                     from zabbix_mcp import access_diagnostics
                     access_diagnostics.diagnostics.record(
                         access_diagnostics.CLIENT_IP,
-                        "a client behind an unlisted local proxy" if scope.get(_UNVOUCHED) else client[0],
+                        access_diagnostics.UNLISTED_LOCAL_PROXY if scope.get(_UNVOUCHED) else client[0],
                     )
                     # Reject with 403 Forbidden
                     if scope["type"] == "http":
@@ -5827,18 +6868,32 @@ class _IPAllowlistMiddleware:
         await self._app(scope, receive, send)
 
 
-def _register_resources(mcp: MCPServer, client_manager: ClientManager) -> None:
+def _register_resources(mcp: MCPServer, client_manager: ClientManager,
+                        tools_filter: list[str] | None = None,
+                        disabled_tools: list[str] | None = None) -> None:
     """Expose the default server's hosts / problems / host groups /
     templates as browsable MCP resources.
 
     Lived inline in run_server until v1.37.3; pulled out so the
     authorization guard on each resource can be tested without
     starting a transport.
+
+    A resource is the list its get tool returns, so it follows that tool:
+    with the family left out by ``[server].tools`` or named in
+    ``disabled_tools`` the resource is not registered either.
     """
     from mcp.server.mcpserver.exceptions import ResourceError
     from zabbix_mcp.token_store import check_token_authorization
 
     default_srv = client_manager.default_server
+    families = FamilyPolicy(tools_filter, disabled_tools)
+    registered: list[str] = []
+
+    def _on(prefix: str) -> bool:
+        if families.off(prefix):
+            return False
+        registered.append(prefix)
+        return True
 
     def _resource_guard(prefix: str) -> None:
         # Resources went straight to the Zabbix API; a token scoped to
@@ -5850,7 +6905,7 @@ def _register_resources(mcp: MCPServer, client_manager: ClientManager) -> None:
             # other exception is masked as "Error reading resource".
             raise ResourceError(err)
 
-    if default_srv:
+    if default_srv and _on("host"):
         @mcp.resource(f"zabbix://{default_srv}/hosts")
         async def resource_hosts() -> str:
             """List of all monitored hosts."""
@@ -5861,6 +6916,7 @@ def _register_resources(mcp: MCPServer, client_manager: ClientManager) -> None:
             )
             return json.dumps(result, indent=2)
 
+    if default_srv and _on("problem"):
         @mcp.resource(f"zabbix://{default_srv}/problems")
         async def resource_problems() -> str:
             """Currently active problems."""
@@ -5871,6 +6927,7 @@ def _register_resources(mcp: MCPServer, client_manager: ClientManager) -> None:
             )
             return json.dumps(result, indent=2)
 
+    if default_srv and _on("hostgroup"):
         @mcp.resource(f"zabbix://{default_srv}/hostgroups")
         async def resource_hostgroups() -> str:
             """All host groups."""
@@ -5881,6 +6938,7 @@ def _register_resources(mcp: MCPServer, client_manager: ClientManager) -> None:
             )
             return json.dumps(result, indent=2)
 
+    if default_srv and _on("template"):
         @mcp.resource(f"zabbix://{default_srv}/templates")
         async def resource_templates() -> str:
             """All templates."""
@@ -5891,6 +6949,7 @@ def _register_resources(mcp: MCPServer, client_manager: ClientManager) -> None:
             )
             return json.dumps(result, indent=2)
 
+    if registered:
         logger.info("Registered MCP resources (zabbix://%s/...)", default_srv)
 
 
@@ -5920,7 +6979,10 @@ class _Watch:
     """
 
     def __init__(self, config: AppConfig, mcp: Any, client_manager: ClientManager, token_store: Any, *,
-                 host: str, port: int) -> None:
+                 host: str, port: int, endpoint_auth: bool | None = None) -> None:
+        #: whether the HTTP endpoint was built with client authentication;
+        #: None where there is no endpoint (stdio) or nobody said (tests)
+        self._endpoint_auth = endpoint_auth
         self._config = config
         self._mcp = mcp
         self._clients = client_manager
@@ -6026,7 +7088,11 @@ class _Watch:
         out: list[tuple[str, str, str, bool | int | float | str]] = [
             ("server", name, setting, bool(on)) for setting, on in (
                 ("ai_generation", ai.enabled and ai.provider),
-                ("authentication", tokens or server.auth_token or config.oauth.enabled),
+                # What the endpoint enforces, not what the token store holds:
+                # a server that started open stays open until a restart, also
+                # after its first token was created, and this said 1 meanwhile.
+                ("authentication", (tokens or server.auth_token or config.oauth.enabled)
+                 if self._endpoint_auth is None else self._endpoint_auth),
                 ("authentication_required", server.require_auth),
                 ("chart_links", charts.links),
                 ("compact_output", server.compact_output),
@@ -6197,6 +7263,7 @@ def _wire_reload(
             transport_security=transport_security,
             ip_allowlist=config.server.allowed_hosts,
             public_url=config.server.public_url,
+            open_endpoint=not auth_at_start,
         )
         _log_transport_security(transport_security, transport, host)
 
@@ -6253,9 +7320,13 @@ def _wire_reload(
         )
 
     def _tokens(result: Any, info: dict) -> None:
-        if "tokens" in info["changed"]:
-            tokens = info["raw"].get("tokens") or {}
-            token_store.load_from_config(tokens)
+        # At every reload, as the OAuth clients below, not only when the section
+        # differs from the one applied last: the portal loads a token change
+        # into the store while edits made by hand wait, without the reloader
+        # seeing it, so a token taken out of the file by hand afterwards showed
+        # no change and stayed valid.
+        if _reload_token_store(token_store, config, info["raw"].get("tokens")) and "tokens" not in info["changed"]:
+            result.applied.append(Change("tokens", "MCP tokens (the running tokens were not the ones of the file)"))
 
     def _oauth(result: Any, info: dict) -> None:
         if oauth_provider is None:
@@ -6267,9 +7338,13 @@ def _wire_reload(
                 access_token=config.oauth.access_token_ttl_seconds,
                 refresh_token=config.oauth.refresh_token_ttl_seconds,
             )
-        if "oauth_clients" in info["changed"]:
-            section = info["raw"].get("oauth_clients")
-            oauth_provider.reload_clients(expected=set(section) if isinstance(section, dict) else set())
+        # At every reload, not only when the section differs from the one applied
+        # last: a client that registered while edits made by hand waited was never
+        # in that section, so taking it out of the file again showed no change.
+        section = info["raw"].get("oauth_clients")
+        oauth_provider.reload_clients(expected=set(section) if isinstance(section, dict) else set())
+        if oauth_provider.reload_problem:
+            result.warnings.append(oauth_provider.reload_problem)
 
     def _reports(result: Any, info: dict) -> None:
         if info["changed"] & _REPORT_KEYS:
@@ -6320,7 +7395,12 @@ def _wire_reload(
         of a server that started open, or the last one removed, waits."""
         if not http:
             return []
-        now = bool(token_store.token_count > 0 or config.server.auth_token or config.oauth.enabled)
+        # What the next start reads, not what this one started with: OAuth
+        # switched off in the file (it runs on until the restart) and then
+        # the last token deleted was reported as nothing to wait for, and
+        # the restart opened the endpoint.
+        auth_token_next, oauth_next = _auth_in_file(reloader.path, config)
+        now = bool(token_store.token_count > 0 or auth_token_next or oauth_next)
         if now and not auth_at_start:
             return [Change("auth", "Authentication of the MCP endpoint", "off", "on",
                            "the endpoint was started without authentication and stays open until a restart")]
@@ -6330,6 +7410,233 @@ def _wire_reload(
         return []
 
     reloader.add_pending_check(_auth_wiring)
+
+
+#: a [server].auth_token below this length is warned about at start
+_AUTH_TOKEN_SHORT = 16
+
+
+def _warn_short_auth_token(auth_token: Any) -> bool:
+    """Say so at start when ``[server].auth_token`` is short enough to be found
+    by trying. The server starts all the same: the value is the operator's."""
+    if not auth_token or len(str(auth_token)) >= _AUTH_TOKEN_SHORT:
+        return False
+    logger.warning(
+        "[server].auth_token is %d characters long. A value that short can be found by trying; "
+        "use a generated token instead (the Tokens page of the admin portal, or generate-token).",
+        len(str(auth_token)))
+    return True
+
+
+def _token_store_state(token_store: Any) -> dict[str, tuple]:
+    """What decides whether a token is accepted, for every token of the store."""
+    return {t.id: (t.token_hash, t.revoked, t.expires_at, tuple(t.scopes or ()), t.read_only,
+                   tuple(t.allowed_ips or ()), tuple(t.allowed_servers or ()))
+            for t in token_store.list_tokens()}
+
+
+def _reload_token_store(token_store: Any, config: Any, section: Any) -> bool:
+    """``[tokens]`` of config.toml (*section*) into the running store; whether
+    that changed which tokens are accepted, or how.
+
+    Called at every successful reload. The legacy ``auth_token`` of a start
+    whose config.toml could not be written lives in the store only: it stays
+    while the file names no token, as it did before a reload.
+    """
+    before = _token_store_state(token_store)
+    memory_only_legacy = token_store.get_token("_legacy") is not None
+    section = section or {}
+    # what is no table is left to the store, which says so and loads nothing
+    synced, _changed = _legacy_follows_auth_token(config.server.auth_token, section)
+    token_store.load_from_config(synced)
+    if memory_only_legacy and not section and config.server.auth_token:
+        token_store.load_legacy_token(config.server.auth_token)
+    return _token_store_state(token_store) != before
+
+
+def _legacy_entries(section: Any) -> list[str]:
+    """The ids of the tokens in *section* that were migrated from ``auth_token``."""
+    from collections.abc import Mapping
+    from zabbix_mcp.config import parse_bool
+    if not isinstance(section, Mapping):
+        return []
+    return [str(token_id) for token_id, body in section.items()
+            if isinstance(body, Mapping) and parse_bool(body.get("is_legacy"), False) is True]
+
+
+def _legacy_follows_auth_token(auth_token: str | None, section: Any) -> tuple[Any, list[str]]:
+    """*section* (``[tokens]``) with the hash of *auth_token* in the token that
+    was migrated from it, and the ids that were changed.
+
+    config.toml is what holds: an ``auth_token`` replaced by hand (after a
+    leak) is the value that is accepted, and the one it had is not any more.
+    That is only done where the table says which value it was migrated from
+    (``migrated_from``, written at the migration since 1.51.1) and still holds
+    exactly that value. A token that was regenerated in the portal holds a
+    newer secret, and the line in ``[server]`` would bring the old value back;
+    a table of an earlier version does not tell the two apart and is left as
+    it is (the start says that the line is not what is accepted). The section
+    given is not changed; a copy is returned when something differs.
+    """
+    from collections.abc import Mapping
+    if not auth_token or not isinstance(section, Mapping):
+        return section, []
+    import hashlib
+    wanted = f"sha256:{hashlib.sha256(auth_token.encode()).hexdigest()}"
+    changed = [token_id for token_id in _legacy_entries(section)
+               if isinstance(section[token_id].get("token_hash"), str)
+               and section[token_id].get("token_hash") != wanted
+               and section[token_id].get("migrated_from") == section[token_id].get("token_hash")
+               and not section[token_id].get("created_by")]
+    if not changed:
+        return section, []
+    synced = {token_id: dict(body) if isinstance(body, Mapping) else body for token_id, body in section.items()}
+    for token_id in changed:
+        synced[token_id]["token_hash"] = wanted
+        synced[token_id]["migrated_from"] = wanted
+    return synced, changed
+
+
+def _adopt_legacy_token(config, token_store) -> None:
+    """Take ``[server].auth_token`` as the legacy token when no other token
+    is loaded, and write it to ``[tokens.legacy]`` so it survives a reload.
+
+    When the token was migrated at an earlier start, ``[tokens.legacy]``
+    follows the line in ``[server]``: a value replaced there is the one that
+    is accepted from this start on (:func:`_legacy_follows_auth_token`). A
+    line that was removed does not end the token: the start says so.
+    """
+    if token_store.token_count != 0:
+        _follow_auth_token(config, token_store)
+        return
+    if not config.server.auth_token:
+        return
+    token_store.load_legacy_token(config.server.auth_token)
+    logger.info("Using legacy auth_token (migrate to [tokens] for multi-token support)")
+    # Write legacy token to config.toml so it persists across reloads
+    config_path = getattr(config, "_config_path", None)
+    if config_path:
+        try:
+            from zabbix_mcp.admin.config_writer import load_config_document, save_config_document, TOMLKIT_AVAILABLE
+            if TOMLKIT_AVAILABLE:
+                doc = load_config_document(config_path)
+                if "tokens" not in doc or "legacy" not in doc.get("tokens", {}):
+                    import tomlkit, hashlib
+                    if "tokens" not in doc:
+                        doc.add("tokens", tomlkit.table(is_super_table=True))
+                    legacy_hash = f"sha256:{hashlib.sha256(config.server.auth_token.encode()).hexdigest()}"
+                    legacy_table = tomlkit.table()
+                    legacy_table["name"] = "Legacy Token"
+                    legacy_table["token_hash"] = legacy_hash
+                    # the value it was taken from: only a table that still holds
+                    # it follows a changed auth_token (_legacy_follows_auth_token)
+                    legacy_table["migrated_from"] = legacy_hash
+                    legacy_table["scopes"] = ["*"]
+                    legacy_table["read_only"] = False
+                    legacy_table["is_legacy"] = True
+                    doc["tokens"]["legacy"] = legacy_table
+                    save_config_document(config_path, doc)
+                    logger.info("Legacy auth_token persisted to [tokens.legacy] in config")
+                    # One id in memory and in the file: under "_legacy" a delete
+                    # in the portal found no table and the token stayed valid.
+                    token_store.load_from_config(doc["tokens"])
+        except Exception as e:
+            logger.warning("Could not persist legacy token to config: %s", e)
+
+
+def _follow_auth_token(config: Any, token_store: Any) -> None:
+    """At a start that loaded tokens: bring the migrated token in line with
+    ``[server].auth_token``, or say that it outlived the line."""
+    migrated = [t for t in token_store.list_tokens() if t.is_legacy and t.id != "_legacy"]
+    if not migrated:
+        return
+    if not config.server.auth_token:
+        # Removing the line is what the portal and the start messages ask for
+        # once the token is migrated, so it does not end the token. Nothing
+        # said that the value still worked: said at every start, until the
+        # token is ended or turned into an ordinary one.
+        for token in migrated:
+            if token.revoked or token.created_by:
+                continue    # ended already, or given a new secret in the portal since
+            logger.warning(
+                "config.toml has no [server].auth_token, but the token that was migrated from it is still "
+                "accepted, with the value auth_token had: [tokens.%s]. Removing the auth_token line does not "
+                "end it. To end it, delete or revoke that token on the Tokens page of the admin portal, or "
+                "remove the [tokens.%s] table from config.toml and reload. To keep it, regenerate it on the "
+                "Tokens page (a new value) or set is_legacy = false in that table (the same value); then "
+                "this message stops.", token.id, token.id)
+        return
+    config_path = getattr(config, "_config_path", None)
+    try:
+        from zabbix_mcp.admin.config_writer import load_config_document, save_config_document
+        doc = load_config_document(config_path) if config_path else None
+    except Exception as e:  # noqa: BLE001 - the store was loaded from this file a moment ago
+        logger.warning("config.toml could not be read to compare [server].auth_token with its migrated token: %s", e)
+        return
+    section = doc.get("tokens", {}) if doc is not None else None
+    synced, changed = _legacy_follows_auth_token(config.server.auth_token, section)
+    if not changed:
+        return
+    written = True
+    try:
+        for token_id in changed:
+            doc["tokens"][token_id]["token_hash"] = synced[token_id]["token_hash"]
+            doc["tokens"][token_id]["migrated_from"] = synced[token_id]["migrated_from"]
+        save_config_document(config_path, doc)
+    except Exception as e:  # noqa: BLE001 - a config.toml that cannot be written: the store still takes the value
+        written = False
+        logger.warning("Could not write the new hash of the legacy token to config.toml: %s", e)
+    token_store.load_from_config(synced)
+    logger.warning(
+        "[server].auth_token was changed since it was migrated: [tokens.%s] now accepts the new value, and "
+        "the value auth_token had before is no longer accepted.%s",
+        ", ".join(changed),
+        "" if written else " config.toml could not be written, so this is done again at every start and reload.")
+
+
+def _auth_in_file(path: Any, config: Any) -> tuple[bool, bool]:
+    """([server].auth_token is set, [oauth].enabled is true) as config.toml
+    says now. Both are read once at start, so the running config holds what
+    the server started with. The running values when the file cannot be read."""
+    running = (bool(config.server.auth_token), bool(config.oauth.enabled))
+    if not path:
+        return running
+    try:
+        from zabbix_mcp.admin.config_writer import load_config_document
+        from zabbix_mcp.config import _resolve_env_vars, parse_bool
+        doc = load_config_document(path)
+        raw_token = (doc.get("server") or {}).get("auth_token")
+        token = bool(_resolve_env_vars(str(raw_token)).strip()) if raw_token else False
+        oauth = parse_bool((doc.get("oauth") or {}).get("enabled", False), False) is True
+        return token, oauth
+    except Exception:  # noqa: BLE001
+        logger.debug("config.toml could not be read for the authentication check", exc_info=True)
+        return running
+
+
+def _warn_auth_token_not_accepted(auth_token: str | None, token_store: Any) -> bool:
+    """Say so when [server].auth_token is set and is not a token of the store.
+
+    Tokens in [tokens.*] take precedence, and the legacy token is copied
+    there, as [tokens.legacy]. A value changed in [server] afterwards is
+    taken over at the start (``_follow_auth_token``), except over a token
+    that was regenerated in the portal or where no migrated token is left:
+    then the value in [server] is not accepted, and this says so.
+    """
+    if not auth_token or token_store.token_count == 0:
+        return False
+    import hashlib
+    if f"sha256:{hashlib.sha256(auth_token.encode()).hexdigest()}" in token_store._tokens:
+        return False
+    legacy = [t.id for t in token_store._by_id.values() if t.is_legacy]
+    logger.warning(
+        "[server].auth_token is set, but its value is not accepted: the tokens in [tokens.*] are used "
+        "instead.%s auth_token replaces only the token that was migrated from it, and not one that was "
+        "given a new value in the portal since; regenerate or delete it on the "
+        "Tokens page of the admin portal, and remove auth_token from config.toml.",
+        (f" The value it had when it was migrated is still valid as [tokens.{legacy[0]}], "
+         "until that token is regenerated or deleted.") if legacy else "")
+    return True
 
 
 def _register_health_routes(mcp: Any, client_manager: ClientManager, health_monitor: Any, *,
@@ -6494,6 +7801,12 @@ def run_server(
     token_store = TokenStore()
 
     # Load tokens from [tokens.*] config sections
+    # Whether the file asks for token authentication, whatever came of
+    # loading it: a [tokens] section that is there but gives no token (it
+    # could not be read, or no entry in it is a token) must not start the
+    # endpoint open. It starts with authentication and an empty store, which
+    # refuses every client, and says so.
+    tokens_declared = False
     try:
         from zabbix_mcp.admin.config_writer import load_config_document, TOMLKIT_AVAILABLE
         if TOMLKIT_AVAILABLE:
@@ -6502,38 +7815,22 @@ def run_server(
                 doc = load_config_document(config_path)
                 tokens_raw = doc.get("tokens", {})
                 if tokens_raw:
+                    tokens_declared = True
                     token_store.load_from_config(tokens_raw)
                     logger.info("Loaded %d MCP tokens from config", token_store.token_count)
     except Exception as e:
-        logger.warning("Failed to load tokens from config: %s", e)
-
-    # Legacy auth_token fallback — also persist to config so it survives token reload
-    if config.server.auth_token and token_store.token_count == 0:
-        token_store.load_legacy_token(config.server.auth_token)
-        logger.info("Using legacy auth_token (migrate to [tokens] for multi-token support)")
-        # Write legacy token to config.toml so it persists across reloads
-        config_path = getattr(config, "_config_path", None)
-        if config_path:
-            try:
-                from zabbix_mcp.admin.config_writer import load_config_document, save_config_document, TOMLKIT_AVAILABLE
-                if TOMLKIT_AVAILABLE:
-                    doc = load_config_document(config_path)
-                    if "tokens" not in doc or "legacy" not in doc.get("tokens", {}):
-                        import tomlkit, hashlib
-                        if "tokens" not in doc:
-                            doc.add("tokens", tomlkit.table(is_super_table=True))
-                        legacy_hash = f"sha256:{hashlib.sha256(config.server.auth_token.encode()).hexdigest()}"
-                        legacy_table = tomlkit.table()
-                        legacy_table["name"] = "Legacy Token"
-                        legacy_table["token_hash"] = legacy_hash
-                        legacy_table["scopes"] = ["*"]
-                        legacy_table["read_only"] = False
-                        legacy_table["is_legacy"] = True
-                        doc["tokens"]["legacy"] = legacy_table
-                        save_config_document(config_path, doc)
-                        logger.info("Legacy auth_token persisted to [tokens.legacy] in config")
-            except Exception as e:
-                logger.warning("Could not persist legacy token to config: %s", e)
+        tokens_declared = True
+        logger.error("Failed to load tokens from config: %s", e)
+    if tokens_declared and token_store.token_count == 0 and not config.server.auth_token:
+        logger.error(
+            "config.toml has a [tokens] section, but no token could be loaded from it (see above). "
+            "The MCP endpoint keeps its authentication and refuses every token until that is corrected.")
+    # before the warning below: a changed auth_token is taken over here, and
+    # what is left to warn about is a value that could not be
+    _adopt_legacy_token(config, token_store)
+    _warn_auth_token_not_accepted(config.server.auth_token, token_store)
+    if transport in ("http", "sse"):
+        _warn_short_auth_token(config.server.auth_token)
 
     # The way a changed config.toml gets into this process (zabbix_mcp.reload).
     # Built here, when nothing at start writes to the file any more.
@@ -6584,6 +7881,7 @@ def run_server(
         token_store.token_count > 0
         or config.server.auth_token
         or config.oauth.enabled
+        or tokens_declared
     )
     if has_auth and transport in ("http", "sse"):
         # Prefer the operator's explicit public URL when set (deployments
@@ -6616,19 +7914,21 @@ def run_server(
 
             cfg_path_for_oauth = getattr(config, "_config_path", None)
 
-            def _load_clients() -> dict[str, Any]:
+            def _load_clients() -> dict[str, Any] | None:
                 """Hydrate the in-memory client table from [oauth_clients.*]."""
                 if not cfg_path_for_oauth:
                     return {}
                 try:
                     doc = load_config_document(cfg_path_for_oauth)
                 except Exception:
-                    return {}
+                    # None, not {}: "could not read" is not "holds no client"
+                    return None
                 raw = doc.get("oauth_clients", {}) or {}
                 out: dict[str, Any] = {}
                 for cid, body in raw.items():
                     try:
                         out[cid] = _oauth_client_from_config(str(cid), body, list(config.oauth.default_scopes))
+                        _warn_client_above_ceiling(str(cid), out[cid], list(config.oauth.default_scopes))
                     except Exception as exc:
                         # which fields and why, never what was in them: a
                         # pydantic error quotes the value it refused, and one
@@ -6646,6 +7946,8 @@ def run_server(
                 body = client_info.model_dump(mode="json", exclude_none=True)
                 # Tomlkit cannot store None; ensure no nulls slipped in.
                 body = {k: v for k, v in body.items() if v is not None}
+                if getattr(client_info, "_never_authorized", False):
+                    body["never_authorized"] = True
                 try:
                     add_config_table(cfg_path_for_oauth, "oauth_clients",
                                      str(client_info.client_id), body)
@@ -6673,12 +7975,47 @@ def run_server(
                 except Exception:
                     logger.debug("Could not refresh admin restart baseline", exc_info=True)
 
+            def _rebaseline() -> None:
+                try:
+                    from zabbix_mcp.admin.app import refresh_config_baseline
+                    refresh_config_baseline()
+                except Exception:
+                    logger.debug("Could not refresh admin restart baseline", exc_info=True)
+
+            def _remove_client(client_id: str) -> None:
+                """Take a registration nobody ever signed in on out of config.toml."""
+                if not cfg_path_for_oauth:
+                    return
+                from zabbix_mcp.admin.config_writer import remove_config_table
+                remove_config_table(cfg_path_for_oauth, "oauth_clients", str(client_id))
+                _rebaseline()
+
+            def _client_in_use(client_id: str) -> None:
+                """Somebody signed in on the client: its section loses the mark."""
+                if not cfg_path_for_oauth:
+                    return
+                from zabbix_mcp.admin.config_writer import config_transaction
+                # Load and save as one step. As two, a save in between (a
+                # registration, the portal) made this one fail, the mark stayed
+                # in the file, and after a restart the client counted as never
+                # used again and could be replaced by a new registration.
+                changed = False
+                with config_transaction(cfg_path_for_oauth) as doc:
+                    table = (doc.get("oauth_clients") or {}).get(str(client_id))
+                    if table is not None and "never_authorized" in table:
+                        del table["never_authorized"]
+                        changed = True
+                if changed:
+                    _rebaseline()
+
             oauth_provider = ZmcpOAuthProvider(
                 public_url=server_url,
                 token_store=token_store,
                 login_path=config.oauth.login_path,
                 registered_clients_loader=_load_clients,
                 register_client_persister=_persist_client,
+                register_client_remover=_remove_client,
+                client_in_use_recorder=_client_in_use,
                 auth_code_ttl_seconds=config.oauth.auth_code_ttl_seconds,
                 access_token_ttl_seconds=config.oauth.access_token_ttl_seconds,
                 refresh_token_ttl_seconds=config.oauth.refresh_token_ttl_seconds,
@@ -6717,7 +8054,9 @@ def run_server(
                 "yes" if config.oauth.dynamic_registration_enabled else "no",
             )
         else:
-            if token_store.token_count > 0:
+            if token_store.token_count > 0 or not config.server.auth_token:
+                # also the empty store of a [tokens] section that gave no
+                # token: it refuses every bearer
                 auth_kwargs["token_verifier"] = MultiTokenVerifier(token_store)
             else:
                 auth_kwargs["token_verifier"] = _BearerTokenVerifier(config.server.auth_token)
@@ -6744,8 +8083,9 @@ def run_server(
     elif transport in ("http", "sse") and not config.server.auth_token:
         if host in _LOOPBACK_BIND_HOSTS:
             logger.info(
-                "No MCP auth_token configured — server accepts unauthenticated "
-                "connections (safe: listening on localhost only)"
+                "No MCP client authentication configured: the endpoint on %s is reachable from this "
+                "machine only, and every local account and process on it can use it without a token. "
+                "Add a token ([tokens.*] or the admin portal) where that is not wanted.", host
             )
         else:
             logger.warning(
@@ -6775,8 +8115,11 @@ def run_server(
             logger.warning("  MCP auth:           ENABLED (legacy auth_token)")
         elif getattr(getattr(config, "oauth", None), "enabled", False):
             logger.warning("  MCP auth:           ENABLED (OAuth 2.1)")
+        elif tokens_declared:
+            logger.warning("  MCP auth:           ENABLED, but no token of [tokens] could be loaded: "
+                           "every client is refused")
         elif host in _LOOPBACK_BIND_HOSTS:
-            logger.warning("  MCP auth:           not set (localhost only - OK)")
+            logger.warning("  MCP auth:           not set (localhost only: open to every local account and process)")
         else:
             logger.warning("  MCP auth:           DISABLED - server is unauthenticated!")
 
@@ -6889,9 +8232,15 @@ def run_server(
             transport_security=transport_security,
             ip_allowlist=config.server.allowed_hosts,
             public_url=config.server.public_url,
+            open_endpoint=not has_auth,
         )
         access_diagnostics.watch_sdk_refusals()
     _log_transport_security(transport_security, transport, host)
+    if transport in ("http", "sse") and not has_auth:
+        logger.info(
+            "No client authentication: a request from a browser is served only under an IP address, "
+            "localhost or an address of [server].public_url / additional_hosts (a web page cannot use "
+            "the endpoint under a host name of its own).")
 
     # Allow CreateTaskResult to escape MCPServer's result converter unchanged
     # so the task-augmented path on report_generate actually reaches the
@@ -7021,9 +8370,10 @@ def run_server(
     else:
         logger.info("Registered %d tools", tool_count)
 
-    _register_resources(mcp, client_manager)
+    _register_resources(mcp, client_manager, config.server.tools, config.server.disabled_tools)
 
-    watch = _Watch(config, mcp, client_manager, token_store, host=host, port=port)
+    watch = _Watch(config, mcp, client_manager, token_store, host=host, port=port,
+                   endpoint_auth=bool(has_auth) if transport in ("http", "sse") else None)
     if oauth_provider is not None:
         watch.oauth_clients = lambda: dict(oauth_provider._clients)
     watch.configure()
@@ -7201,6 +8551,7 @@ def run_server(
                 # accepts only localhost Host headers. On 0.0.0.0 that answered
                 # 421 to every client on another machine (v1.34 to v1.43).
                 asgi_app = mcp.streamable_http_app(transport_security=sdk_security, host=host)
+                _share_sessions(mcp)
             else:
                 asgi_app = mcp.sse_app(transport_security=sdk_security, host=host)
 
@@ -7241,7 +8592,8 @@ def run_server(
                 # GET /authorize is a page in a browser, not raw JSON
                 asgi_app = _AuthorizeErrorPage(asgi_app)
             layers = _AccessLayers(asgi_app, config.server, origin_only=_origin_only_list(transport_security),
-                                   login_path=config.oauth.login_path)
+                                   login_path=config.oauth.login_path,
+                                   open_endpoint=not has_auth, bind_host=host)
             access_layers["layers"] = layers
             asgi_app = layers.app
             # outermost: what a restart must not wait for (see the class)

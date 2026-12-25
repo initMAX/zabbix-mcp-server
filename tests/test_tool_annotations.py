@@ -116,12 +116,16 @@ class TestClassification(unittest.TestCase):
         for name in OPEN_WORLD:
             self.assertIn(name, BY_TOOL)
         opened = {m.tool_name for m in ALL_METHODS if _hints(m.tool_name)["openWorldHint"]}
-        self.assertEqual(opened, {"script_execute", "userdirectory_test"})
+        self.assertEqual(opened, {
+            "script_execute", "userdirectory_test",
+            # they set up what Zabbix later sends or runs at a target the caller names
+            "connector_create", "connector_update", "mediatype_create", "mediatype_update",
+            "script_create", "script_update", "action_create", "action_update"})
 
     def test_an_unknown_verb_is_the_worst_case(self):
         self.assertEqual(annotations_for("host_frobnicate", False),
                          {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False,
-                          "openWorldHint": False})
+                          "openWorldHint": True})
 
 
 class TestAsRegistered(unittest.TestCase):

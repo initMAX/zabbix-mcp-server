@@ -64,6 +64,10 @@ _SELECTS: dict[str, Any] = {
 USER_MACRO = r'\{\$[A-Z0-9_.]+(?::(?:regex:)?(?:"(?:[^"\\]|\\.)*"|(?:[^{}]|\{#[^}]*\})*))?\}'
 _TOKEN = re.compile(USER_MACRO + r'|"(?:[^"\\]|\\.)*"|\{(\d+)\}')
 _PLACEHOLDER = re.compile(r"\{\d+\}")
+#: characters of a stored expression that is rebuilt. Zabbix stores 2048 at
+#: most; a longer one is not Zabbix's, and the pattern above follows every
+#: quote that is not closed to the end of the text.
+MAX_EXPRESSION_CHARS = 8192
 
 
 class NotRebuilt(ValueError):
@@ -78,6 +82,9 @@ def editable_expression(raw: str, functions: Mapping[str, Mapping[str, Any]],
     hostid. A function is stored as its name and a parameter string whose
     first character stands for the item (``$,10m``).
     """
+    if len(raw) > MAX_EXPRESSION_CHARS:
+        raise NotRebuilt(f"the stored expression is longer than {MAX_EXPRESSION_CHARS} characters")
+
     def call(match: re.Match) -> str:
         if match.group(1) is None:
             return match.group(0)
@@ -121,7 +128,8 @@ def _rows(result: Any) -> list[dict]:
     return [row for row in result if isinstance(row, dict)] if isinstance(result, list) else []
 
 
-def rewrite(result: Any, api_method: str, call: Callable[[str, dict], Any]) -> list[str]:
+def rewrite(result: Any, api_method: str, call: Callable[[str, dict], Any],
+            allowed: Callable[[str], bool] | None = None) -> list[str]:
     """Replace the stored expressions in a ``trigger.get`` answer by the editable form, in place.
 
     *call* is ``(api_method, params) -> result`` against the same server.
@@ -132,21 +140,27 @@ def rewrite(result: Any, api_method: str, call: Callable[[str, dict], Any]) -> l
 
     The triggers a row depends on (``selectDependencies``) are rewritten with
     it: a trigger depends on triggers, a prototype on prototypes and triggers.
+    *allowed* says whether the get of the other trigger family may be sent
+    for that (``switched_on``); where it may not, those rows keep the stored
+    form.
     """
     rows = _rows(result)
     failed = _rewrite_rows(rows, api_method, call)
     dependencies = [d for row in rows for d in _rows(row.get("dependencies"))]
     if dependencies:
-        failed.extend(_rewrite_either(dependencies, api_method, call))
+        failed.extend(_rewrite_either(dependencies, api_method, call, allowed))
     return failed
 
 
-def _rewrite_either(rows: list[dict], first: str, call: Callable[[str, dict], Any]) -> list[str]:
+def _rewrite_either(rows: list[dict], first: str, call: Callable[[str, dict], Any],
+                    allowed: Callable[[str], bool] | None = None) -> list[str]:
     """``_rewrite_rows`` for rows that are triggers or trigger prototypes: looked up as
     *first*, and what that does not find as the other of the two."""
     missing = _rewrite_rows(rows, first, call)
     if missing:
         other = "triggerprototype.get" if first == "trigger.get" else "trigger.get"
+        if allowed is not None and not allowed(other):
+            return missing      # no get of a family that is switched off
         missing = _rewrite_rows([t for t in rows if str(t.get("triggerid")) in set(missing)], other, call)
     return missing
 
@@ -193,8 +207,34 @@ def nested_wanted(api_method: str, version: str | None) -> bool:
             and current is not None and tuple(current[:2]) >= SINCE)
 
 
-def rewrite_nested(result: Any, call: Callable[[str, dict], Any]) -> list[str]:
-    """``rewrite`` for the triggers inside the rows of another get, in place."""
+def switched_on(server_settings: Any) -> Callable[[str], bool]:
+    """Whether the tools of a method's API object are switched on by
+    ``[server].tools`` and ``[server].disabled_tools`` (both hold the part of
+    a tool name before the verb, which is the part of the method before the dot)."""
+    tools = getattr(server_settings, "tools", None)
+    disabled = getattr(server_settings, "disabled_tools", None)
+
+    def allowed(api_method: str) -> bool:
+        family = str(api_method).split(".")[0].lower()
+        return not ((tools is not None and family not in tools)
+                    or (disabled is not None and family in disabled))
+    return allowed
+
+
+def rewrite_nested(result: Any, call: Callable[[str, dict], Any],
+                   allowed: Callable[[str], bool] | None = None) -> list[str]:
+    """``rewrite`` for the triggers inside the rows of another get, in place.
+
+    The rebuild reads the triggers once more with a call of the server's own
+    (``trigger.get`` / ``triggerprototype.get`` with their functions, items
+    and hosts). *allowed* says whether such a method may be sent: where the
+    operator switched the trigger tools off, it is not, and the expressions
+    stay in the stored form."""
+    if allowed is not None:
+        asked = call
+
+        def call(api_method: str, params: dict) -> Any:
+            return asked(api_method, params) if allowed(api_method) else []
     rows = _rows(result)
     failed: list[str] = []
     for key, method in NESTED:

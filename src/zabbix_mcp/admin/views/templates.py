@@ -19,8 +19,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
+import threading
 from pathlib import Path
 
 from starlette.requests import Request
@@ -59,6 +61,13 @@ def _inside_readable_root(resolved: Path) -> bool:
 def _unsafe(html_content: str) -> list[str]:
     from zabbix_mcp.admin.template_markup import unsafe_markup
     return unsafe_markup(html_content)
+
+
+def _render_for(user: str) -> None:
+    """Say whose render the next one of this request is: one user gets a share
+    of the render places, not all of them (template_render.RENDER_OWNER)."""
+    from zabbix_mcp.admin import template_render
+    template_render.RENDER_OWNER.set(str(user))
 
 
 def _template_refusal(html_content: str) -> str | None:
@@ -131,6 +140,8 @@ def _ai_template_ctx(config) -> dict:
     server_configured = bool(is_ai_enabled(config))
     return {
         "ai_enabled": True,
+        # the editor puts this in front of a preview it shows (see edit.html)
+        "preview_csp": _PREVIEW_CSP.replace("sandbox; ", ""),
         "ai_default_models": ai_default_models(),
         "ai_server_configured": server_configured,
         "ai_provider": (getattr(ai, "provider", "") or "") if server_configured else "",
@@ -176,6 +187,27 @@ def _get_custom_templates(config_path: str) -> list[dict]:
         return []
 
 
+#: Text of a template that goes into config.toml. A display name is a line
+#: and a description a paragraph; without a bound one form wrote megabytes
+#: into the file every sign-in reads. And the number of custom templates.
+MAX_DISPLAY_NAME_CHARS = 500
+MAX_DESCRIPTION_CHARS = 10_000
+MAX_CUSTOM_TEMPLATES = 1000
+
+
+def _text_refusal(display_name: str, description: str, *, stored_name: str = "",
+                  stored_description: str = "") -> str | None:
+    """Why the name or the description may not be saved: longer than config.toml
+    takes. A text that is stored already (written by hand) may stay as it is."""
+    if len(display_name) > MAX_DISPLAY_NAME_CHARS and display_name != stored_name:
+        return (f"The display name is {len(display_name)} characters long; "
+                f"at most {MAX_DISPLAY_NAME_CHARS} are stored. Shorten it.")
+    if len(description) > MAX_DESCRIPTION_CHARS and description != stored_description:
+        return (f"The description is {len(description)} characters long; "
+                f"at most {MAX_DESCRIPTION_CHARS} are stored. Shorten it.")
+    return None
+
+
 def _save_refusal(config_path: str, html_content: str, display_name: str, own_id: str | None = None) -> str | None:
     """Why a template may not be saved as it is: no content, or a display name that is taken."""
     if not html_content.strip():
@@ -206,13 +238,15 @@ async def template_list(request: Request) -> Response:
         "builtin_templates": builtin,
         "custom_templates": custom,
         "reporting_available": REPORTING_AVAILABLE,
+        # the list page shows a preview in a frame it fills itself (see list.html)
+        "preview_csp": _PREVIEW_CSP.replace("sandbox; ", ""),
     })
 
 
 async def template_create(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
-    if not session or session.role == "viewer":
+    if not session or session.role not in ("admin", "operator"):
         return admin_app.refuse(session, "/templates", "operator")
 
     if request.method == "GET":
@@ -260,8 +294,37 @@ async def template_create(request: Request) -> Response:
     safe_name = re.sub(r"[^a-z0-9_]", "_", name.lower())[:50]
     filename = f"{safe_name}.html"
 
+    # The id of a built-in report: an entry [report_templates.availability]
+    # takes the place of the built-in one for every report of that type, while
+    # the preview of that id went on showing the built-in file.
+    if safe_name in _REPORT_TEMPLATES:
+        return admin_app.render("report_templates/edit.html", request, {
+            "active": "templates",
+            "create_mode": True,
+            "error": (f"The name '{safe_name}' is the id of a built-in report template. "
+                      f"Pick another name, for example '{safe_name}_custom'."),
+            "initial_content": html_content,
+            "initial_name": name,
+            "initial_description": description,
+            **_ai_template_ctx(admin_app.config),
+        })
+
     # Check for name collision
     existing_custom = _get_custom_templates(admin_app.config_path)
+    too_many = (f"This server already has {len(existing_custom)} custom templates, which is the most it "
+                "keeps. Delete one you no longer need first."
+                if len(existing_custom) >= MAX_CUSTOM_TEMPLATES else None)
+    text_error = _text_refusal(display_name, description) or too_many
+    if text_error:
+        return admin_app.render("report_templates/edit.html", request, {
+            "active": "templates",
+            "create_mode": True,
+            "error": text_error,
+            "initial_content": html_content,
+            "initial_name": name,
+            "initial_description": description[:MAX_DESCRIPTION_CHARS],
+            **_ai_template_ctx(admin_app.config),
+        })
     if any(t["id"] == safe_name for t in existing_custom):
         return admin_app.render("report_templates/edit.html", request, {
             "active": "templates",
@@ -276,8 +339,11 @@ async def template_create(request: Request) -> Response:
     # Validate Jinja syntax before write so we never ship a broken
     # template into the templates directory (and then hit the same
     # error on every preview/PDF attempt).
+    # The check renders the template. In a worker thread: a template that
+    # takes long to render would otherwise hold up every page of the portal.
+    _render_for(session.user)
     validation_error = (_save_refusal(admin_app.config_path, html_content, display_name)
-                        or _template_refusal(html_content))
+                        or await asyncio.to_thread(lambda: _template_refusal(html_content)))
     if validation_error:
         return admin_app.render("report_templates/edit.html", request, {
             "active": "templates",
@@ -356,7 +422,7 @@ async def template_create(request: Request) -> Response:
 async def template_edit(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
-    if not session or session.role == "viewer":
+    if not session or session.role not in ("admin", "operator"):
         return admin_app.refuse(session, "/templates", "operator")
 
     template_id = request.path_params["template_id"]
@@ -404,9 +470,17 @@ async def template_edit(request: Request) -> Response:
         # typo never replaces a working template with a broken one.
         # the name is checked when it changes: a template that already shares
         # its name with another one can still be edited
+        text_error = _text_refusal(display_name, description, stored_name=str(tmpl["name"]).strip(),
+                                   stored_description=str(tmpl["description"]).strip())
+        if text_error:
+            display_name = display_name[:MAX_DISPLAY_NAME_CHARS]
+            description = description[:MAX_DESCRIPTION_CHARS]
+            return _again(text_error)
         renamed = display_name if display_name.casefold() != str(tmpl["name"]).strip().casefold() else ""
+        # rendered in a worker thread, see template_create
+        _render_for(session.user)
         validation_error = (_save_refusal(admin_app.config_path, html_content, renamed, template_id)
-                            or _template_refusal(html_content))
+                            or await asyncio.to_thread(lambda: _template_refusal(html_content)))
         if validation_error:
             return _again(validation_error)
 
@@ -414,10 +488,13 @@ async def template_edit(request: Request) -> Response:
         # directory is elsewhere is read from there and never written: the
         # edit is saved as a new file in the directory in force and the
         # config entry is pointed at it.
+        # The same holds for an entry that resolves into the directory of the
+        # built-in templates (a relative template_file): the check above is
+        # the one for reading, and a save went through it into the files the
+        # server ships and renders for every report of that type.
         moved_to: Path | None = None
-        legacy_root = _paths.legacy_templates_dir(CUSTOM_TEMPLATE_DIR)
-        if (legacy_root is not None and resolved.is_relative_to(legacy_root)
-                and not resolved.is_relative_to(CUSTOM_TEMPLATE_DIR.resolve())):
+        legacy_root = resolved.parent
+        if not resolved.is_relative_to(CUSTOM_TEMPLATE_DIR.resolve()):
             moved_to = CUSTOM_TEMPLATE_DIR / resolved.name
             if moved_to.exists() or moved_to.is_symlink():
                 return _again(
@@ -504,7 +581,7 @@ async def template_preview(request: Request) -> Response:
     """Render template preview with sample data."""
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
-    if not session or session.role == "viewer":
+    if not session or session.role not in ("admin", "operator"):
         return _preview_response(
             "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>Preview not available</title></head>"
             "<body style='font-family:system-ui,sans-serif;padding:24px;'><p>"
@@ -545,13 +622,7 @@ async def template_preview(request: Request) -> Response:
 
     # Render with sample context
     try:
-        from jinja2.sandbox import SandboxedEnvironment
-        from jinja2 import FileSystemLoader
-        env = SandboxedEnvironment(
-            autoescape=True,
-            loader=FileSystemLoader(str(TEMPLATE_DIR)),
-        )
-        template = env.from_string(html_content)
+        from zabbix_mcp.admin.template_render import TemplateRenderError, render_bounded
         # Reuse the canonical arc helper from the reporting engine so the
         # preview matches what `report_generate` produces. The inline
         # copy that used to live here had large-arc-flag=1 hard-coded,
@@ -594,7 +665,12 @@ async def template_preview(request: Request) -> Response:
         # Mark a few days as failed so the preview shows the red cells.
         for d in (7, 14, 22):
             sample_statuses[d] = False
-        rendered = template.render(
+        # In a process of its own, with a deadline and limits on memory and
+        # output (admin/template_render.py): the template is the operator's.
+        # Compiled there as well: Jinja works out constant expressions while
+        # it compiles, so `9**9**9` used to run here, on the event loop. The
+        # wait for that process is in a worker thread.
+        context = dict(
             company="Sample Company",
             subtitle="IT Monitoring Service",
             generated_at="2026-01-01 00:00 UTC",
@@ -670,13 +746,16 @@ async def template_preview(request: Request) -> Response:
                 {"host": "host-03", "statuses": {d: True for d in sample_days}},
             ],
         )
+        _render_for(session.user)
+        rendered = await asyncio.to_thread(render_bounded, html_content, context, TEMPLATE_DIR)
         return _preview_response(rendered)
     except Exception as e:
         import html as _html
         # Full HTML document so the preview iframe renders the error
         # in a readable card instead of a bare paragraph on white.
         err_msg = _html.escape(str(e))
-        err_type = _html.escape(e.__class__.__name__)
+        # the template's own error keeps the name it had when it was raised here
+        err_type = _html.escape(getattr(e, "error_type", "") or e.__class__.__name__)
         return _preview_response(
             "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>Preview failed</title>"
             "<style>body{font-family:system-ui,Segoe UI,sans-serif;background:#fafafa;overflow-wrap:anywhere;"
@@ -699,6 +778,50 @@ async def template_preview(request: Request) -> Response:
             "or a loop variable used outside its <code>{% for %}</code> block.</p>"
             "</div></body></html>"
         )
+
+
+#: AI generations at the same time, for all users and for one. One generation
+#: waits for the provider for up to three times the configured timeout, in a
+#: thread of its own. A person asks for one template at a time (the page has
+#: one button), a second tab makes two; sixteen at once is a whole team.
+MAX_GENERATIONS = 16
+MAX_GENERATIONS_PER_USER = 4
+
+_generations: dict[str, int] = {}
+_generations_lock = threading.Lock()
+_generation_pool = None
+
+
+def _generation_executor():
+    """The threads the AI generations wait in (made at the first use)."""
+    global _generation_pool
+    with _generations_lock:
+        wanted = max(1, int(MAX_GENERATIONS))
+        if _generation_pool is None or _generation_pool._max_workers != wanted:
+            from concurrent.futures import ThreadPoolExecutor
+            if _generation_pool is not None:
+                # the number was changed: what runs in the old threads ends there
+                _generation_pool.shutdown(wait=False)
+            _generation_pool = ThreadPoolExecutor(max_workers=wanted, thread_name_prefix="ai-template")
+        return _generation_pool
+
+
+def _generation_slot(user: str) -> bool:
+    """Take a place for one generation of *user*; False when all are taken."""
+    with _generations_lock:
+        if sum(_generations.values()) >= MAX_GENERATIONS or _generations.get(user, 0) >= MAX_GENERATIONS_PER_USER:
+            return False
+        _generations[user] = _generations.get(user, 0) + 1
+        return True
+
+
+def _generation_done(user: str) -> None:
+    with _generations_lock:
+        left = _generations.get(user, 0) - 1
+        if left > 0:
+            _generations[user] = left
+        else:
+            _generations.pop(user, None)
 
 
 async def template_generate(request: Request) -> Response:
@@ -756,14 +879,30 @@ async def template_generate(request: Request) -> Response:
     from zabbix_mcp.admin.audit_writer import write_audit
 
     client_ip = request.client.host if request.client else ""
+    if not _generation_slot(session.user):
+        return JSONResponse(
+            {"error": "busy",
+             "message": "A template is already being generated. Wait until it is done, then try again."},
+            status_code=429,
+        )
     try:
-        result = generate_template(
-            admin_app.config,
-            user_request,
-            override_provider=override_provider,
-            override_api_key=override_api_key,
-            override_model=override_model,
-            override_api_base=override_api_base,
+        # In a worker thread: the call waits for the provider (minutes, with
+        # the configured timeout) and nothing else of the portal would be
+        # answered in that time. In threads of its own: the wait is for an
+        # endpoint the caller may name, and it must not use up the threads
+        # the previews, the saves and every other page work with.
+        import functools
+        result = await asyncio.get_running_loop().run_in_executor(
+            _generation_executor(),
+            functools.partial(
+                generate_template,
+                admin_app.config,
+                user_request,
+                override_provider=override_provider,
+                override_api_key=override_api_key,
+                override_model=override_model,
+                override_api_base=override_api_base,
+            ),
         )
     except AIDisabledError as exc:
         return JSONResponse(
@@ -783,10 +922,16 @@ async def template_generate(request: Request) -> Response:
         )
     except Exception as exc:
         logger.exception("AI template generation crashed")
+        # not str(exc): the text of an unexpected error is not written for
+        # whoever sent the request, and can quote what the request carried
         return JSONResponse(
-            {"error": "internal_error", "message": str(exc)},
+            {"error": "internal_error",
+             "message": f"The template could not be generated ({exc.__class__.__name__}); "
+                        "details are in the server log."},
             status_code=500,
         )
+    finally:
+        _generation_done(session.user)
 
     unsafe = _unsafe(result.html)
     if unsafe:

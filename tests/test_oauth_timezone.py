@@ -35,7 +35,11 @@ from zabbix_mcp.token_store import TokenInfo, current_token_info
 
 
 def _provider() -> ZmcpOAuthProvider:
-    return ZmcpOAuthProvider(public_url="http://127.0.0.1:1", token_store=None)
+    provider = ZmcpOAuthProvider(public_url="http://127.0.0.1:1", token_store=None)
+    # a token is minted for, and accepted from, a registered client only
+    provider._clients["c"] = OAuthClientInformationFull.model_validate(
+        {"client_id": "c", "redirect_uris": ["http://127.0.0.1:9/cb"]})
+    return provider
 
 
 def _mint(provider, timezone, role="operator", scopes=("monitoring",)):
@@ -146,6 +150,12 @@ def _consent_cookie(response) -> str:
     raise AssertionError("the login step set no consent cookie")
 
 
+def _consent_token(response) -> str:
+    """The value the consent page carries in its hidden field."""
+    import re
+    return re.search(r'name="consent_token" value="([^"]+)"', response.body.decode()).group(1)
+
+
 class _Form(dict):
     def getlist(self, key):
         v = self.get(key, [])
@@ -193,7 +203,7 @@ timezone = "Mars/Olympus"
             login["browser_timezone"] = login_browser_zone
         resp = oauth_login._handle_login_step(p, pending, "req1", login, "127.0.0.1", self.config)
         self.assertEqual(resp.status_code, 200, "login must reach the consent screen")
-        consent = _Form(action="allow", scope=["monitoring"])
+        consent = _Form(action="allow", scope=["monitoring"], consent_token=_consent_token(resp))
         if consent_browser_zone is not None:
             consent["browser_timezone"] = consent_browser_zone
         nonce = _consent_cookie(resp)

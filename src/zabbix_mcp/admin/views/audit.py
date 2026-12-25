@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
@@ -129,8 +130,12 @@ def _audit_files() -> list[Path]:
     return files
 
 
-def _audit_records():
-    """The newest entries of the audit log, at most ``_MAX_ENTRIES_READ``.
+def _audit_records(max_records: int | None = None):
+    """The newest entries of the audit log, at most *max_records*
+    (``_MAX_ENTRIES_READ`` for the Audit Log page).
+
+    With a smaller number (the dashboard shows 20) only the end of a file is
+    read: the whole log, 50 MB a file, was read on every page view.
 
     Files are taken newest first and of each file the LAST lines are kept:
     a file is written oldest line first, so stopping after a number of lines
@@ -140,7 +145,10 @@ def _audit_records():
     """
     import collections
     import gzip
-    remaining = _MAX_ENTRIES_READ
+    remaining = max(1, min(int(max_records or _MAX_ENTRIES_READ), _MAX_ENTRIES_READ))
+    # the writer cuts an entry at MAX_AUDIT_ENTRY_CHARS: so many bytes from the
+    # end of a file hold at least the entries asked for, when it has them
+    window = remaining * (audit_writer.MAX_AUDIT_ENTRY_CHARS + 1024) if remaining < _MAX_ENTRIES_READ else 0
     for path in _audit_files():
         if remaining <= 0:
             return
@@ -148,6 +156,11 @@ def _audit_records():
         try:
             opener = gzip.open if path.suffix == ".gz" else open
             with opener(path, "rt", encoding="utf-8", errors="replace") as f:
+                if window and path.suffix != ".gz":
+                    size = path.stat().st_size
+                    if size > window:
+                        f.seek(size - window)
+                        f.readline()        # the rest of the line the window starts in
                 while True:
                     line = f.readline(_MAX_LINE_BYTES + 1)
                     if not line:
@@ -184,6 +197,8 @@ def _read_audit_entries(
     date_to: str | None = None,
     sort_by: str = "timestamp",
     sort_order: str = "desc",
+    action_types: set | None = None,
+    newest_only: int | None = None,
 ) -> tuple[list[dict], int]:
     """Read audit log entries with filtering, sorting, pagination.
 
@@ -191,10 +206,18 @@ def _read_audit_entries(
     UI uses to decide whether to show "Load more". Sort defaults to
     newest first because that's what an operator wants 95% of the
     time.
+
+    *action_types*, when given, is filled with the actions of every entry
+    read, filtered out or not (the page's filter list): the log is then read
+    once, not a second time for the list. *newest_only* reads no more than
+    that many of the newest entries (the dashboard).
     """
     entries = []
     needle = search.lower() if search else None
-    for entry in _audit_records():
+    limit = max(1, int(limit))      # limit=-1 returned all entries but the last one
+    for entry in (_audit_records(newest_only) if newest_only else _audit_records()):
+        if action_types is not None:
+            action_types.add(str(entry.get("action", "")))
         if action_filter and entry.get("action", "") != action_filter:
             continue
         if needle and needle not in json.dumps(entry, ensure_ascii=False).lower():
@@ -234,7 +257,8 @@ async def audit_view(request: Request) -> Response:
 
     action_filter = request.query_params.get("action")
     try:
-        limit = min(int(request.query_params.get("limit", "50")), 10000)
+        # 1 to 10000: a negative number was taken as "all but the last"
+        limit = max(1, min(int(request.query_params.get("limit", "50")), 10000))
     except (ValueError, TypeError):
         limit = 50
     try:
@@ -251,15 +275,19 @@ async def audit_view(request: Request) -> Response:
     if sort_order not in ("asc", "desc"):
         sort_order = "desc"
 
-    entries, total = _read_audit_entries(
+    # In a worker thread, and the log read once (the action types for the filter
+    # dropdown are collected on the way): reading and parsing up to 50,000
+    # entries on the event loop, twice, kept every other page waiting, and
+    # any signed-in user can ask for this page as often as they like.
+    action_types: set = set()
+    entries, total = await asyncio.to_thread(
+        _read_audit_entries,
         limit=limit, offset=offset,
         action_filter=action_filter, search=search,
         date_from=date_from, date_to=date_to,
         sort_by=sort_by, sort_order=sort_order,
+        action_types=action_types,
     )
-
-    # Collect unique action types for filter dropdown
-    action_types = {str(entry.get("action", "")) for entry in _audit_records()}
     action_types.discard("")
 
     ctx = {
@@ -304,7 +332,8 @@ async def audit_export(request: Request) -> Response:
     # the rows the page shows: the same filters and order, not the whole log
     sort_by = request.query_params.get("sort", "timestamp")
     sort_order = request.query_params.get("order", "desc")
-    entries, _ = _read_audit_entries(
+    entries, _ = await asyncio.to_thread(
+        _read_audit_entries,
         limit=_EXPORT_MAX_ROWS,
         action_filter=request.query_params.get("action") or None,
         search=request.query_params.get("search") or None,

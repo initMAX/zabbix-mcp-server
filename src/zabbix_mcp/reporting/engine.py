@@ -19,13 +19,28 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import concurrent.futures
+import contextvars
+import functools
+import json
 import logging
 import math
+import os
+import pickle
+import subprocess
+import sys
+import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone, tzinfo
 from pathlib import Path
+from typing import Any, Callable, Iterator
 
 from zabbix_mcp import paths as _paths
+from zabbix_mcp import reporting as _reporting
+from zabbix_mcp.reporting import ReportLimitError, report_given_up
 from zabbix_mcp.timezones import zone_name
 
 logger = logging.getLogger("zabbix_mcp.reporting")
@@ -104,6 +119,380 @@ class PdfBytes(bytes):
     """PDF bytes that also know how many pages they are (``pages``, 0 = unknown)."""
 
     pages: int = 0
+
+
+# What one render may take. A report of this server is a few hundred kB of
+# HTML and a few seconds of work; the bounds are for a template or an amount
+# of data that would otherwise hold a worker thread and the memory of the
+# process that serves every MCP client.
+#: bytes of one template file (a template with pictures embedded as data: URIs is a few MB)
+MAX_TEMPLATE_BYTES = 16 * 1024 * 1024
+#: characters of HTML a template may come to before it is turned into a PDF
+MAX_HTML_CHARS = 128 * 1024 * 1024
+#: seconds one render has: the HTML and the PDF together, of any template
+#: (the PDF of a large report takes minutes)
+RENDER_DEADLINE_S = 1800
+#: reports generated at the same time, from the first read of their data to
+#: the PDF; one more waits for a place ...
+RENDER_SLOTS = 16
+#: ... of which one caller has this many, so that one caller cannot hold all of them ...
+RENDER_SLOTS_PER_CALLER = 8
+#: ... for this many seconds, on the event loop: no thread is held by a wait
+RENDER_SLOT_WAIT_S = 300
+#: bytes of address space of the process a report is rendered in (Linux)
+RENDER_PROCESS_MEMORY_BYTES = 8 * 1024 * 1024 * 1024
+#: template names with these prefixes are files an operator wrote in the portal
+_CUSTOM_PREFIXES = ("custom/", "legacy/")
+#: calls that may wait for a place, all callers and one caller; one more is
+#: told to try again at once. A wait costs a few hundred bytes, the bound
+#: is for a caller that does not stop asking.
+_MAX_WAITING = 1024
+_MAX_WAITING_PER_CALLER = 64
+
+_places_lock = threading.Lock()
+_rendering = 0
+_rendering_of: dict[str, int] = {}
+#: (caller, wake) of the calls that wait for a place
+_waiting: list[tuple[str, Callable[[], None]]] = []
+#: this call holds a place: the render inside it takes no second one
+_place_held: contextvars.ContextVar[bool] = contextvars.ContextVar("report_place_held", default=False)
+_workers: concurrent.futures.ThreadPoolExecutor | None = None
+
+
+def _busy_text() -> str:
+    return (f"{RENDER_SLOTS} reports are being generated at the moment. "
+            "Try again in a few minutes.")
+
+
+def _take_place(caller: str | None) -> str | None:
+    """Take a place for *caller* (None: no share is looked at). Returns None
+    when it was taken, else why not. Never waits."""
+    global _rendering
+    with _places_lock:
+        if _rendering >= RENDER_SLOTS:
+            return _busy_text()
+        if caller is not None:
+            share = max(1, min(RENDER_SLOTS_PER_CALLER, RENDER_SLOTS))
+            if _rendering_of.get(caller, 0) >= share:
+                return (f"{share} reports of this caller are being generated at the moment, which is "
+                        "what one caller may have at once. Try again when one of them is finished.")
+            _rendering_of[caller] = _rendering_of.get(caller, 0) + 1
+        _rendering += 1
+        return None
+
+
+def _give_place(caller: str | None) -> None:
+    global _rendering
+    with _places_lock:
+        _rendering -= 1
+        if caller is not None:
+            left = _rendering_of.get(caller, 0) - 1
+            if left > 0:
+                _rendering_of[caller] = left
+            else:
+                _rendering_of.pop(caller, None)
+        wakes = [wake for _caller, wake in _waiting]
+    for wake in wakes:
+        wake()
+
+
+@contextmanager
+def _render_slot() -> Iterator[None]:
+    """A place for a render that was not given one by ``report_place``: taken
+    when one is free, refused at once when none is. It never waits, a wait
+    here would hold the thread the render runs in."""
+    if _place_held.get():
+        yield
+        return
+    refused = _take_place(None)
+    if refused:
+        raise ReportLimitError(refused)
+    try:
+        yield
+    finally:
+        _give_place(None)
+
+
+def report_caller() -> str:
+    """Whose share of the places the report of this call counts to: the MCP
+    token, for OAuth the portal user behind the client (a user can register
+    any number of clients), and without a token the address the call came
+    from."""
+    from zabbix_mcp.charts import store_owner
+    from zabbix_mcp.token_store import current_client_ip, current_token_info
+    from zabbix_mcp.usage import caller_of
+    token = current_token_info.get()
+    if token is not None:
+        return store_owner(token, caller_of(token)[0])
+    return f"address:{current_client_ip.get() or ''}"
+
+
+def _report_workers() -> concurrent.futures.ThreadPoolExecutor:
+    """The threads reports are generated in. They are not the threads the
+    other tools run in, so reports that take long hold none of those. Threads
+    are started as they are needed and there is one per place at most."""
+    global _workers
+    with _places_lock:
+        if _workers is None:
+            _workers = concurrent.futures.ThreadPoolExecutor(max_workers=256, thread_name_prefix="report")
+        return _workers
+
+
+class ReportPlace:
+    """One of the places a report is generated in, see ``report_place``."""
+
+    def __init__(self, caller: str) -> None:
+        self._caller = caller
+        self._given_up = threading.Event()
+        self._work: list[concurrent.futures.Future] = []
+        self._tokens: tuple[Any, Any] | None = None
+
+    async def __aenter__(self) -> "ReportPlace":
+        await self._wait_for_place()
+        self._tokens = (_place_held.set(True), report_given_up.set(self._given_up))
+        return self
+
+    async def _wait_for_place(self) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = time.monotonic() + RENDER_SLOT_WAIT_S
+        first = True
+        while True:
+            refused = _take_place(self._caller)
+            if refused is None:
+                return
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise ReportLimitError(
+                    f"{refused} (None came free within {int(RENDER_SLOT_WAIT_S)} s.)")
+            freed = loop.create_future()
+
+            def wake(freed: asyncio.Future = freed) -> None:
+                def done() -> None:
+                    if not freed.done():
+                        freed.set_result(None)
+                try:
+                    loop.call_soon_threadsafe(done)
+                except RuntimeError:
+                    pass        # the loop of the waiter is gone, and the waiter with it
+
+            entry = (self._caller, wake)
+            with _places_lock:
+                if first and (len(_waiting) >= _MAX_WAITING or
+                              sum(1 for caller, _wake in _waiting if caller == self._caller)
+                              >= _MAX_WAITING_PER_CALLER):
+                    raise ReportLimitError(f"{refused} (Too many calls are waiting for a place already.)")
+                _waiting.append(entry)
+            first = False
+            try:
+                # a place may have come free between the try and the entry
+                # in the list: the wait is short and is tried again
+                await asyncio.wait_for(freed, timeout=min(left, 1.0))
+            except asyncio.TimeoutError:
+                pass
+            finally:
+                with _places_lock:
+                    try:
+                        _waiting.remove(entry)
+                    except ValueError:
+                        pass
+
+    async def run(self, work: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+        """``work(*args, **kwargs)`` in a thread for reports, with the context
+        of the caller (as ``asyncio.to_thread`` hands it over)."""
+        context = contextvars.copy_context()
+        started = _report_workers().submit(functools.partial(context.run, work, *args, **kwargs))
+        self._work.append(started)
+        return await asyncio.wrap_future(started)
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if self._tokens is not None:
+            _place_held.reset(self._tokens[0])
+            report_given_up.reset(self._tokens[1])
+        if exc_type is not None:
+            # nobody waits for the result any more: the thread that reads
+            # the data ends at its next call to Zabbix
+            self._given_up.set()
+        running = [work for work in self._work if not work.done()]
+        if not running:
+            _give_place(self._caller)
+            return
+        # A thread cannot be stopped. The place stays taken until the work
+        # in it has ended, or a caller that cancels its calls would have any
+        # number of threads at work with all places free.
+        left = [len(running)]
+        guard = threading.Lock()
+
+        def ended(_work: concurrent.futures.Future) -> None:
+            with guard:
+                left[0] -= 1
+                last = left[0] == 0
+            if last:
+                _give_place(self._caller)
+
+        for work in running:
+            work.add_done_callback(ended)
+
+
+def report_place(caller: str | None = None) -> ReportPlace:
+    """``async with report_place() as place``: one of the places a report is
+    generated in, for the reading of its data and the render together
+    (``await place.run(...)`` for each).
+
+    The place is taken on the event loop, before any work goes to a thread:
+    a call that finds none free waits there (``RENDER_SLOT_WAIT_S``) and
+    holds no thread while it does. There are ``RENDER_SLOTS`` places, and
+    ``RENDER_SLOTS_PER_CALLER`` of them for one caller."""
+    return ReportPlace(report_caller() if caller is None else caller)
+
+
+def _environment(custom_dir: Any, legacy_root: Any) -> Any:
+    """The Jinja environment reports are rendered in; see ``ReportEngine``."""
+
+    class _BoundedLoader(jinja2.FileSystemLoader):
+        """A FileSystemLoader that does not read a template file above the size limit."""
+
+        def get_source(self, environment: Any, template: str) -> Any:
+            for folder in self.searchpath:
+                candidate = os.path.join(folder, *jinja2.loaders.split_template_path(template))
+                if os.path.isfile(candidate):
+                    if os.path.getsize(candidate) > MAX_TEMPLATE_BYTES:
+                        raise ReportLimitError(
+                            f"The report template {os.path.basename(candidate)} is larger than "
+                            f"{MAX_TEMPLATE_BYTES // (1024 * 1024)} MiB and was not rendered.")
+                    break
+            return super().get_source(environment, template)
+
+    prefixed = {"custom": _BoundedLoader(str(custom_dir))}
+    if legacy_root is not None:
+        prefixed["legacy"] = _BoundedLoader(str(legacy_root))
+    loader = jinja2.ChoiceLoader([
+        jinja2.PrefixLoader(prefixed),
+        _BoundedLoader([
+            str(TEMPLATE_DIR),
+            str(custom_dir),
+        ]),
+    ])
+    return jinja2.sandbox.SandboxedEnvironment(
+        loader=loader,
+        autoescape=True,
+    )
+
+
+def _render_text(template: Any, context: dict, deadline: float) -> str:
+    """What ``template.render(**context)`` returns, taken piece by piece so
+    that a template without end is given up at a size and at *deadline*
+    (``time.monotonic()`` seconds) instead of when the memory is gone."""
+    pieces: list[str] = []
+    size = 0
+    for piece in template.generate(**context):
+        size += len(piece)
+        if size > MAX_HTML_CHARS:
+            raise ReportLimitError(
+                f"The report was given up: its HTML is larger than {MAX_HTML_CHARS // (1024 * 1024)} MiB. "
+                "Ask for a shorter period or a smaller host group.")
+        if time.monotonic() > deadline:
+            raise ReportLimitError(
+                f"The report was given up: rendering it took more than {RENDER_DEADLINE_S} s.")
+        pieces.append(piece)
+    return "".join(pieces)
+
+
+def _pdf_from_html(html_string: str) -> "PdfBytes":
+    document = weasyprint.HTML(string=html_string, url_fetcher=_report_url_fetcher()).render()
+    data = document.write_pdf()
+    if len(data) > _reporting.MAX_PDF_BYTES:
+        raise ReportLimitError(
+            f"The report was given up: the PDF is larger than {_reporting.MAX_PDF_BYTES // (1024 * 1024)} MiB. "
+            "Ask for a shorter period or a smaller host group.")
+    # the bytes, with the number of pages on them: the tool reported an
+    # estimate from the file size (7 to 10 "pages" for a two-page report)
+    pdf = PdfBytes(data)
+    pdf.pages = len(document.pages)
+    return pdf
+
+
+def render_spec(spec: dict) -> "PdfBytes":
+    """One PDF from *spec* (``template``, ``context``, ``custom_dir``,
+    ``legacy_root``): what the process of ``zabbix_mcp.reporting.render_child``
+    runs for a custom template."""
+    # the bounds of the server, as they are set there now
+    global MAX_TEMPLATE_BYTES, MAX_HTML_CHARS, RENDER_DEADLINE_S, RENDER_PROCESS_MEMORY_BYTES
+    limits = spec.get("limits") or {}
+    MAX_TEMPLATE_BYTES = limits.get("MAX_TEMPLATE_BYTES", MAX_TEMPLATE_BYTES)
+    MAX_HTML_CHARS = limits.get("MAX_HTML_CHARS", MAX_HTML_CHARS)
+    RENDER_DEADLINE_S = limits.get("RENDER_DEADLINE_S", RENDER_DEADLINE_S)
+    _reporting.MAX_PDF_BYTES = limits.get("MAX_PDF_BYTES", _reporting.MAX_PDF_BYTES)
+    env = _environment(spec["custom_dir"], spec.get("legacy_root"))
+    template = env.get_template(spec["template"])
+    html_string = _render_text(template, spec["context"], time.monotonic() + RENDER_DEADLINE_S)
+    return _pdf_from_html(html_string)
+
+
+def _render_apart(spec: dict) -> "PdfBytes | None":
+    """``render_spec`` in a process of its own that is ended at the deadline
+    and has a ceiling on its memory.
+
+    A custom template is text an operator typed into the portal. The sandbox
+    keeps it away from the server's objects, but not from a loop that never
+    ends or an output without end. A template this server ships has an end,
+    but the PDF of a report with many thousands of rows takes minutes and
+    gigabytes. Either way a thread that renders it cannot be stopped, and it
+    would take the memory of the process that serves every caller. A process
+    can be stopped. Returns None when no such process can be had here (it
+    cannot be started, or it cannot load what it needs): ``render_pdf``
+    decides what that means."""
+    if not sys.executable:
+        return None
+    spec = dict(spec, limits={
+        "MAX_TEMPLATE_BYTES": MAX_TEMPLATE_BYTES, "MAX_HTML_CHARS": MAX_HTML_CHARS,
+        "RENDER_DEADLINE_S": RENDER_DEADLINE_S, "MAX_PDF_BYTES": _reporting.MAX_PDF_BYTES,
+        "RENDER_PROCESS_MEMORY_BYTES": RENDER_PROCESS_MEMORY_BYTES})
+    try:
+        payload = pickle.dumps(spec)
+    except Exception:  # noqa: BLE001 - a value of the context that cannot be handed over
+        logger.warning("Report data cannot be handed to a render process; rendering in the server process",
+                       exc_info=True)
+        return None
+    env = dict(os.environ)
+    # the process finds the same packages this one runs from, and never one
+    # that lies in the working directory
+    env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p)
+    env["PYTHONSAFEPATH"] = "1"
+    try:
+        process = subprocess.Popen(
+            [sys.executable, "-c", "from zabbix_mcp.reporting.render_child import main; main()"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+    except OSError as exc:
+        logger.warning("A render process cannot be started (%s); rendering in the server process", exc)
+        return None
+    try:
+        output, _ = process.communicate(payload, timeout=RENDER_DEADLINE_S)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+        raise ReportLimitError(
+            f"The report was given up: rendering its template took more than {RENDER_DEADLINE_S} s. "
+            + ("The template has to be corrected in the admin portal."
+               if str(spec.get("template", "")).startswith(_CUSTOM_PREFIXES)
+               else "Ask for a shorter period or a smaller host group.")) from None
+    head, _, body = output.partition(b"\n")
+    try:
+        answer = json.loads(head.decode("utf-8"))
+        status = answer["status"]
+    except (ValueError, KeyError, TypeError):
+        raise RuntimeError(
+            f"the render process ended without a result (exit code {process.returncode})") from None
+    if status == "unavailable":
+        logger.warning("The render process cannot load the reporting code (%s); rendering in the server process",
+                       answer.get("message", ""))
+        return None
+    if status == "limit":
+        raise ReportLimitError(str(answer.get("message", "")))
+    if status != "ok":
+        raise RuntimeError(f"{answer.get('type', 'Error')}: {answer.get('message', '')}")
+    pdf = PdfBytes(body)
+    pdf.pages = int(answer.get("pages") or 0)
+    return pdf
 
 
 def _generated_at(tz: tzinfo | None = None) -> str:
@@ -192,25 +581,15 @@ class ReportEngine:
         # A custom template is loaded as "custom/<file>": by its bare name a
         # custom availability.html (or base.html) was found in TEMPLATE_DIR
         # first, so the built-in one rendered instead.
-        prefixed = {"custom": jinja2.FileSystemLoader(str(CUSTOM_TEMPLATE_DIR))}
         # /etc/zabbix-mcp/templates when the data directory is elsewhere and
         # that one exists: a template_file stored before the move is still
         # read from there (load_custom_templates), under its own prefix
         legacy_root = _paths.legacy_templates_dir(CUSTOM_TEMPLATE_DIR)
-        if legacy_root is not None:
-            prefixed["legacy"] = jinja2.FileSystemLoader(str(legacy_root))
-        loader = jinja2.ChoiceLoader([
-            jinja2.PrefixLoader(prefixed),
-            jinja2.FileSystemLoader([
-                str(TEMPLATE_DIR),
-                str(CUSTOM_TEMPLATE_DIR),
-            ]),
-        ])
         self.custom_templates: list[str] = []
-        self._env = jinja2.sandbox.SandboxedEnvironment(
-            loader=loader,
-            autoescape=True,
-        )
+        # where the templates are read from, for the process a custom one is rendered in
+        self._custom_dir = str(CUSTOM_TEMPLATE_DIR)
+        self._legacy_root = None if legacy_root is None else str(legacy_root)
+        self._env = _environment(self._custom_dir, self._legacy_root)
 
     def build_context(self, context: dict) -> dict:
         """Merge *context* over the common template values.
@@ -244,17 +623,34 @@ class ReportEngine:
     def render_html(self, template_name: str, context: dict) -> str:
         """Render an HTML template to a string (the PDF's source)."""
         template = self._env.get_template(template_name)
-        return template.render(**self.build_context(context))
+        return _render_text(template, self.build_context(context), time.monotonic() + RENDER_DEADLINE_S)
 
     def render_pdf(self, template_name: str, context: dict) -> bytes:
-        """Render an HTML template to PDF bytes."""
-        html_string = self.render_html(template_name, context)
-        document = weasyprint.HTML(string=html_string, url_fetcher=_report_url_fetcher()).render()
-        # the bytes, with the number of pages on them: the tool reported an
-        # estimate from the file size (7 to 10 "pages" for a two-page report)
-        pdf = PdfBytes(document.write_pdf())
-        pdf.pages = len(document.pages)
-        return pdf
+        """Render an HTML template to PDF bytes.
+
+        Every template is rendered in a process of its own with a deadline
+        and a memory ceiling (``_render_apart``), within the bounds at the
+        top of the module. Where no such process can be had, a template this
+        server ships is rendered here, as it was before, and a custom one is
+        not rendered: its text is an operator's, and here nothing could stop
+        it."""
+        with _render_slot():
+            pdf = _render_apart({
+                "template": template_name,
+                "context": self.build_context(context),
+                "custom_dir": self._custom_dir,
+                "legacy_root": self._legacy_root,
+            })
+            if pdf is not None:
+                return pdf
+            if template_name.startswith(_CUSTOM_PREFIXES):
+                logger.error("The custom report template %s was not rendered: the process it is rendered in "
+                             "cannot be had (see the warning before this line)", template_name)
+                raise ReportLimitError(
+                    "The report was not generated: the process a custom template is rendered in cannot be "
+                    "started on this server at the moment. Try again, or generate the report without "
+                    "'template'. The reason is in the log of the server.")
+            return _pdf_from_html(self.render_html(template_name, context))
 
     def reload_custom_templates(self, custom_templates: dict) -> None:
         """Replace the custom templates with *custom_templates* (a configuration

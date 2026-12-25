@@ -86,7 +86,7 @@ class ChartEntry:
     height: int = 0
     created_by: str = ""
     created_kind: str = ""
-    #: the caller's id (config key of the MCP token, or the OAuth client): whose share of the store it counts to
+    #: the caller's id (config key of the MCP token, or the portal user of an OAuth client): whose share of the store it counts to
     owner: str = ""
 
     @property
@@ -110,6 +110,22 @@ class ChartEntry:
             created_by=_clean(meta.get("created_by")), created_kind=_clean(meta.get("created_kind")),
             owner=_clean(meta.get("owner")),
         )
+
+
+def store_owner(token_info: Any, caller_id: str) -> str:
+    """Whose share of a store (charts, report links) what a caller puts there
+    counts to: *caller_id*, the id the statistics know the caller by, except
+    for an OAuth access token. That one is published as ``oauth:<client>``
+    with the name ``oauth:<client>:<user>``, and a user can register and
+    authorise any number of clients: counted per client, each of them would
+    bring a share of its own. So it counts to the portal user behind it."""
+    token_id = str(getattr(token_info, "id", "") or "")
+    name = str(getattr(token_info, "name", "") or "")
+    if token_id.startswith("oauth:") and name.startswith(token_id + ":"):
+        subject = name[len(token_id) + 1:]
+        if subject and subject != "anonymous":
+            return f"oauth-user:{subject}"
+    return caller_id
 
 
 def span_text(seconds: float) -> str:

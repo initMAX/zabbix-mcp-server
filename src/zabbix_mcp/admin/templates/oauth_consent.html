@@ -138,6 +138,9 @@
             <form method="post" autocomplete="off">
                 <input type="hidden" name="request_id" value="{{ request_id }}">
                 <input type="hidden" name="step" value="consent">
+                {# Only this page holds it: a form on another page of the same
+                   site, which the browser sends the cookie with, cannot. #}
+                <input type="hidden" name="consent_token" value="{{ consent_token }}">
                 {# Zone the browser lives in (issue #75); filled by the
                    inline script below, stays empty without JS. Used for
                    the issued tokens unless the portal user has a zone. #}

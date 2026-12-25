@@ -217,6 +217,8 @@ class TestAFlashMessageInAnyAlphabet(_Case):
         cookie = [h[1] for h in r.raw_headers if h[0] == b"set-cookie" and h[1].startswith(b"_flash=")][0]
         client.cookies.set("_flash", cookie.split(b";")[0].split(b"=", 1)[1].decode())
         client.cookies.set("_flash_type", "danger")
+        client.cookies.set("_flash_sig", [h[1] for h in r.raw_headers if h[1].startswith(b"_flash_sig=")][0]
+                           .split(b";")[0].split(b"=", 1)[1].decode())
         page = client.get("/settings")
         self.assertEqual(page.status_code, 200)
         self.assertIn("žluťoučký.pem", page.text)

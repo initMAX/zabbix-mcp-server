@@ -26,15 +26,16 @@ portal can say "clients that connect to 10.1.2.3:8080 are refused, and this
 is the setting that does it".
 
 Everything recorded comes from a request header or a peer address, so it is
-attacker-controlled text: it is cut to a fixed length, stripped of control
-characters, and the number of distinct values is capped. Nothing is written
-to disk.
+attacker-controlled text: it is cut to a fixed length, reduced to the
+characters an address is made of, and the number of distinct values is
+capped. Nothing is written to disk.
 """
 
 from __future__ import annotations
 
 import ast
 import logging
+import re
 import threading
 import time
 from typing import Any
@@ -50,12 +51,30 @@ _MAX_VALUES_PER_KIND = 25
 _LOOPBACK_BINDS = ("127.0.0.1", "localhost", "::1")
 
 
+#: what this server itself records in place of a value
+NO_HOST_HEADER = "(no Host header)"
+UNLISTED_LOCAL_PROXY = "a client behind an unlisted local proxy"
+_OWN_TEXT = frozenset({NO_HOST_HEADER, UNLISTED_LOCAL_PROXY})
+
+# A host, an origin or an address: letters, digits and the punctuation of a
+# URL authority. Anything else (a space above all) is replaced, so that a
+# header cannot put a sentence of its own into the advice the portal shows.
+_NOT_ADDRESS_RE = re.compile(r"[^A-Za-z0-9.\-_:/\[\]*%]")
+
+
 def _clean(value: Any) -> str:
     text = "" if value is None else str(value)
-    text = "".join(ch if ch.isprintable() else "?" for ch in text)
+    if text in _OWN_TEXT:
+        return text
+    text = _NOT_ADDRESS_RE.sub("?", text)
     if len(text) > _MAX_VALUE_LEN:
         text = text[:_MAX_VALUE_LEN] + "..."
     return text or "(empty)"
+
+
+def _quoted(entries: list[dict[str, Any]]) -> str:
+    """The first values of *entries* for a sentence, each set apart in quotes."""
+    return ", ".join(e["value"] if e["value"] in _OWN_TEXT else f'"{e["value"]}"' for e in entries[:3])
 
 
 class AccessDiagnostics:
@@ -84,12 +103,15 @@ class AccessDiagnostics:
         transport_security: Any,
         ip_allowlist: list[str] | None,
         public_url: str | None,
+        open_endpoint: bool = False,
     ) -> None:
         """Store what the running server enforces.
 
         ``transport_security`` is what ``_build_transport_security`` returned:
         ``None`` means the SDK decides, and the SDK checks Host and Origin
         against localhost only when the bind address is a loopback one.
+        ``open_endpoint`` says that the MCP endpoint was started without
+        client authentication (the Host check of such an endpoint applies).
         """
         if transport_security is not None and not transport_security.enable_dns_rebinding_protection:
             mode = "origin_only"
@@ -116,6 +138,7 @@ class AccessDiagnostics:
                 "allowed_origins": origins,
                 "ip_allowlist": list(ip_allowlist or []),
                 "public_url": public_url or "",
+                "open_endpoint": bool(open_endpoint),
             }
 
     def record(self, kind: str, value: Any) -> None:
@@ -129,8 +152,11 @@ class AccessDiagnostics:
             entry = bucket.get(key)
             if entry is None:
                 if len(bucket) >= _MAX_VALUES_PER_KIND:
-                    # full: the value not seen for the longest time makes room
-                    oldest = min(bucket, key=lambda k: bucket[k]["last"])
+                    # full: the value seen least often makes room, among those
+                    # the one not seen for the longest time. By time alone, a
+                    # client that sends a new value with every request pushed
+                    # out the address real clients are refused with all day.
+                    oldest = min(bucket, key=lambda k: (bucket[k]["count"], bucket[k]["last"]))
                     del bucket[oldest]
                 entry = bucket[key] = {"value": key, "count": 0, "first": now, "last": now}
             entry["count"] += 1
@@ -190,7 +216,7 @@ class _SdkRefusalFilter(logging.Filter):
         try:
             message = record.getMessage()
             if message == "Missing Host header in request":
-                self._target.record(HOST, "(no Host header)")
+                self._target.record(HOST, NO_HOST_HEADER)
             else:
                 for prefix, kind in self._PREFIXES:
                     if message.startswith(prefix):
@@ -228,8 +254,16 @@ def advice(snapshot: dict[str, Any]) -> list[dict[str, str]]:
     refused = snapshot["refused"]
     mode = state["mode"]
     if refused[HOST]:
-        tried = ", ".join(e["value"] for e in refused[HOST][:3])
-        if mode == "localhost":
+        tried = _quoted(refused[HOST])
+        if mode in ("off", "origin_only") and state.get("open_endpoint"):
+            why = (
+                "The MCP endpoint has no client authentication, so a request from a browser is served only "
+                "under an address that cannot be pointed elsewhere (an IP address or localhost) or one you "
+                "listed. If that address is one of this server, set Public URL to it or add it to Additional "
+                "addresses (additional_hosts); if it is not, a web page tried to use the endpoint under its "
+                "own name and nothing needs to change."
+            )
+        elif mode == "localhost":
             why = (
                 f"The server listens on {state['bind_host']}, where only local addresses are accepted. "
                 "Behind a reverse proxy set Public URL to the address clients use. "
@@ -251,7 +285,7 @@ def advice(snapshot: dict[str, Any]) -> list[dict[str, str]]:
             "text": f"Clients that connect with the address {tried} are refused (HTTP 421, Invalid Host header). {why}",
         })
     if refused[ORIGIN]:
-        tried = ", ".join(e["value"] for e in refused[ORIGIN][:3])
+        tried = _quoted(refused[ORIGIN])
         out.append({
             "level": "warning",
             "text": (
@@ -261,7 +295,7 @@ def advice(snapshot: dict[str, Any]) -> list[dict[str, str]]:
             ),
         })
     if refused[CLIENT_IP]:
-        tried = ", ".join(e["value"] for e in refused[CLIENT_IP][:3])
+        tried = _quoted(refused[CLIENT_IP])
         out.append({
             "level": "warning",
             "text": (

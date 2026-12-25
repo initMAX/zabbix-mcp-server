@@ -73,15 +73,16 @@ class InstallScriptCase(unittest.TestCase):
         for d in (self.opt / "venv" / "bin", self.etc, self.log):
             d.mkdir(parents=True)
         py = self.opt / "venv" / "bin" / "python"
-        py.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        # A stand-in for the venv's python. The installer starts it in isolated
+        # mode (-I), where a venv still finds its own packages; this one finds
+        # the package through PYTHONPATH, which -I would leave out.
+        py.write_text(f'#!/bin/sh\n[ "$1" = "-I" ] && shift\nexec "{sys.executable}" "$@"\n')
         py.chmod(py.stat().st_mode | stat.S_IXUSR)
 
         text = INSTALL_SH.read_text(encoding="utf-8")
         for var, d in (("INSTALL_DIR", self.opt), ("CONFIG_DIR", self.etc), ("LOG_DIR", self.log)):
             text, n = re.subn(rf'^{var}=.*$', f'{var}="{d}"', text, count=1, flags=re.M)
             self.assertEqual(n, 1, var)
-        # the diagnostic of a recreated venv goes to /tmp: keep it in the temp dir
-        text = text.replace('"/tmp/zabbix-mcp-broken-venv-', f'"{self.tmp}/zabbix-mcp-broken-venv-')
         self.assertIn(MAIN_MARKER, text)
         self.funcs = self.tmp / "funcs.sh"
         self.funcs.write_text(text.split(MAIN_MARKER)[0], encoding="utf-8")
@@ -91,7 +92,8 @@ class InstallScriptCase(unittest.TestCase):
         self.script.write_text(text, encoding="utf-8")
 
         self.config = self.etc / "config.toml"
-        self.env = dict(os.environ, PYTHONPATH=str(REPO / "src"), LC_ALL="C")
+        # TMPDIR: the diagnostic of a recreated venv (mktemp) stays in the temp dir
+        self.env = dict(os.environ, PYTHONPATH=str(REPO / "src"), LC_ALL="C", TMPDIR=str(self.tmp))
 
     def write_config(self, extra: str = "") -> None:
         self.config.write_text(MINIMAL.format(extra=extra), encoding="utf-8")

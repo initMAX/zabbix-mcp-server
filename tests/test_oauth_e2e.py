@@ -75,6 +75,12 @@ import urllib.request
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def _consent_token(page: str) -> str:
+    """The value the consent page carries in a hidden field; Allow sends it back."""
+    import re
+    return re.search(r'name="consent_token" value="([^"]+)"', page).group(1)
+
+
 def _free_port() -> int:
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.bind(("127.0.0.1", 0))
@@ -355,7 +361,7 @@ verify_ssl = false
             f"{self.base}/oauth/login",
             [
                 ("request_id", request_id),
-                ("step", "consent"),
+                ("step", "consent"), ("consent_token", _consent_token(body)),
                 ("action", "allow"),
                 ("scope", "*"),
             ],

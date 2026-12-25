@@ -52,6 +52,65 @@ _MAX_TIMEOUT = 3600  # 1 hour; anything longer blocks the MCP thread pool too lo
 # in sync.
 _SERVER_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]*$")
 
+# Addresses of cloud metadata services that the address classes below do not
+# cover (the well-known 169.254.169.254 is link-local and is covered).
+_METADATA_ADDRESSES = frozenset({"fd00:ec2::254", "100.100.100.200", "192.0.0.192"})
+# What a token is allowed in place of its last server when that server is
+# deleted. An empty list means every server, and no server can have this name.
+_NO_SERVER_LEFT = "removed:{name}"
+
+
+def _internal_address_problem(hostname: str, allow_loopback: bool, unresolved_ok: bool) -> str | None:
+    """Why the portal does not connect to *hostname* or store it, or None.
+
+    Link-local addresses (the metadata service of a cloud at 169.254.169.254
+    among them), reserved, unspecified and multicast addresses are never a
+    Zabbix. RFC1918 private ranges are where Zabbix usually lives and are
+    allowed. Every address the name resolves to is looked at: a name can
+    carry a public address first and an internal one second.
+
+    *allow_loopback*: a Zabbix on this machine can be stored (it is a
+    deployment people run), while Test Connection, which sends credentials
+    somebody typed to an address somebody typed, does not go there.
+    *unresolved_ok*: a name that does not resolve right now can be stored;
+    a test of it is refused, the connection would resolve it once more.
+    """
+    import socket
+    from ipaddress import ip_address as _ip
+    host = (hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return "the URL has no host name"
+    if not allow_loopback and (host == "localhost" or host.endswith(".localhost")):
+        return "it names this machine"
+    if host == "metadata.google.internal" or host.endswith(".metadata.google.internal") \
+            or host == "metadata.google" or host.endswith(".metadata.google"):
+        return "it names a cloud metadata service"
+    try:
+        addrinfo = socket.getaddrinfo(host, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError, ValueError):
+        return None if unresolved_ok else "the host name cannot be resolved"
+    for entry in addrinfo:
+        try:
+            addr = _ip(str(entry[4][0]).split("%")[0])
+        except ValueError:
+            continue
+        # Unwrap IPv4-mapped IPv6 (``::ffff:127.0.0.1`` -> ``127.0.0.1``)
+        # so the checks see the real IPv4 underneath.
+        if getattr(addr, "ipv4_mapped", None) is not None:
+            addr = addr.ipv4_mapped
+        if str(addr) in _METADATA_ADDRESSES:
+            return "it resolves to the address of a cloud metadata service"
+        if addr.is_loopback:
+            if not allow_loopback:
+                return "it resolves to a loopback address"
+            continue
+        # ``is_unspecified`` covers ``0.0.0.0`` / ``::`` - a TCP connect to
+        # the wildcard address reaches a service on this machine (``http://0``
+        # resolves to it). No Zabbix lives at a multicast address.
+        if addr.is_link_local or addr.is_reserved or addr.is_unspecified or addr.is_multicast:
+            return "it resolves to a link-local, reserved or unspecified address"
+    return None
+
 
 def _parse_timeout(raw) -> int:
     """Coerce a form value into a safe timeout seconds integer.
@@ -298,6 +357,14 @@ async def server_create(request: Request) -> Response:
         })
     except Exception as exc:
         return _err(f"Invalid URL: {exc}")
+
+    # The address Test Connection refuses is not stored either: saved first,
+    # the same URL was then reached by the test of the saved server.
+    from urllib.parse import urlparse as _urlparse
+    address_problem = await asyncio.to_thread(
+        _internal_address_problem, _urlparse(url).hostname or "", True, True)
+    if address_problem:
+        return _err(f"This URL is not accepted: {address_problem}. Enter the address of the Zabbix frontend.")
 
     # Auth method. Mirrors _parse_zabbix_server exactly: password login
     # only behind the explicit legacy checkbox, never as a fallback, and
@@ -561,6 +628,21 @@ async def server_edit(request: Request) -> Response:
         if problem_min_severity not in ("", "off", *SEVERITY_NAMES):
             return _invalid("Default problem severity must be a Zabbix severity, Off or the MCP server's default.")
 
+        # A new address is held to what the create form accepts. The stored
+        # one is not asked again: an entry written in config.toml by hand can
+        # still be edited here.
+        if url and url != _normalize_url(str(stored.get("url", "") or "").strip()):
+            from urllib.parse import urlparse as _urlparse
+            try:
+                new_host = _urlparse(url).hostname or ""
+            except ValueError:
+                new_host = ""       # not a URL: the loader's check below says so
+            address_problem = (await asyncio.to_thread(_internal_address_problem, new_host, True, True)
+                               if new_host else None)
+            if address_problem:
+                return _invalid(f"Not saved: this URL is not accepted: {address_problem}. "
+                                "Enter the address of the Zabbix frontend.")
+
         # Apply field updates to the existing table first
         if url:
             zabbix[server_name]["url"] = url
@@ -701,12 +783,58 @@ async def server_delete(request: Request) -> Response:
         return admin_app.refuse(session, "/servers", "admin")
 
     server_name = request.path_params["server_name"]
+    # The name comes from the address of the request. One that is no server
+    # was reported, logged and audited as deleted all the same, whatever
+    # characters it held.
+    if not _SERVER_NAME_RE.match(server_name):
+        return admin_app.flash_redirect("/servers", "That is not the name of a Zabbix server. Nothing was deleted.", "danger")
     try:
-        remove_config_table(admin_app.config_path, "zabbix", server_name)
+        from zabbix_mcp.admin.config_writer import config_transaction
+        narrowed: list[str] = []
+        emptied: list[str] = []
+        found = False
+        with config_transaction(admin_app.config_path) as doc:
+            zabbix = doc.get("zabbix", {})
+            if server_name in zabbix:
+                found = True
+                del zabbix[server_name]
+                # The name goes out of every token's allowed_servers, as a rename
+                # rewrites it there. Left in, a token made for this server was
+                # allowed whatever server was given the name later.
+                tokens_section = doc.get("tokens", {})
+                for token_id in list(tokens_section.keys()):
+                    token_table = tokens_section[token_id]
+                    allowed = token_table.get("allowed_servers")
+                    if isinstance(allowed, list) and server_name in allowed:
+                        left = [s for s in allowed if s != server_name]
+                        if left:
+                            narrowed.append(token_id)
+                        else:
+                            # an empty list would mean every server
+                            left = [_NO_SERVER_LEFT.format(name=server_name)]
+                            emptied.append(token_id)
+                        token_table["allowed_servers"] = left
+        if not found:
+            return admin_app.flash_redirect(
+                "/servers", f"Server '{server_name}' is not in config.toml (any more). Nothing was deleted.", "warning")
+        if narrowed or emptied:
+            # the running token store reads the lists from the file
+            from zabbix_mcp.admin.views.tokens import _reload_tokens
+            _reload_tokens(admin_app)
         logger.info("Zabbix server '%s' deleted by %s", server_name, session.user)
         client_ip = request.client.host if request.client else ""
-        write_audit("server_delete", user=session.user, target_type="server", target_id=server_name, ip=client_ip)
-        return admin_app.flash_redirect("/servers", *admin_app.saved_message(f"Server '{server_name}' deleted.", session.user))
+        write_audit("server_delete", user=session.user, target_type="server", target_id=server_name,
+                    details=({"tokens_narrowed": narrowed, "tokens_without_server": emptied}
+                             if narrowed or emptied else None), ip=client_ip)
+        from zabbix_mcp.admin.views import tokens as _tokens_views
+        note = ""
+        if narrowed:
+            note += f" It was taken out of the allowed servers of the token(s) {', '.join(narrowed[:_tokens_views.NOTE_TOKENS_SHOWN])}."
+        if emptied:
+            note += (f" The token(s) {', '.join(emptied[:_tokens_views.NOTE_TOKENS_SHOWN])} were allowed this server only and are allowed "
+                     "none now: pick their servers under Tokens, or delete them.")
+        message, kind = admin_app.saved_message(f"Server '{server_name}' deleted.{note}", session.user)
+        return admin_app.flash_redirect("/servers", message, "warning" if emptied else kind)
     except Exception as e:
         logger.error("Failed to delete server: %s", e)
         return admin_app.flash_redirect("/servers", f"Failed to delete server: {e}", "danger")
@@ -784,6 +912,34 @@ def _friendly_error(exc: Exception) -> str:
     return msg
 
 
+def _end_probe_session(api) -> None:
+    """Log the probe out of Zabbix. A password login opens a session there,
+    and every test left one behind until Zabbix timed it out."""
+    try:
+        api.logout()
+    except Exception:  # noqa: BLE001 - the probe has its answer; a session that stays is ended by Zabbix
+        logger.debug("Test connection: the probe session could not be closed", exc_info=True)
+
+
+# The tests that are running, by event loop and server name. A second request
+# for a server that is being tested waits for that test: each one makes a new
+# login with the stored credential and holds a worker thread until Zabbix
+# answers or the request timeout is over, and the page asks without a limit.
+_TESTS_RUNNING: dict = {}
+
+
+async def _one_test_per_server(server_name: str, probe) -> str:
+    loop = asyncio.get_running_loop()
+    key = (loop, server_name)
+    task = _TESTS_RUNNING.get(key)
+    if task is None:
+        task = loop.create_task(probe())
+        _TESTS_RUNNING[key] = task
+        task.add_done_callback(lambda _done: _TESTS_RUNNING.pop(key, None))
+    # shielded: a browser that goes away does not end the test the others wait for
+    return await asyncio.shield(task)
+
+
 def _probe_user_login(url: str, username: str, password: str, verify_ssl: bool) -> tuple[bool, str]:
     """Probe a Zabbix server using username/password auth (Zabbix < 5.4).
 
@@ -813,6 +969,8 @@ def _probe_user_login(url: str, username: str, password: str, verify_ssl: bool) 
         return True, version
     except Exception:
         return False, version
+    finally:
+        _end_probe_session(api)
 
 
 async def server_test(request: Request) -> Response:
@@ -838,67 +996,70 @@ async def server_test(request: Request) -> Response:
     # the API token. Read the *saved* config so we test exactly what will
     # be loaded on restart; fall back to check_connection for
     # token-authenticated servers.
-    saved = {}
-    try:
-        doc = load_config_document(admin_app.config_path)
-        saved = dict(doc.get("zabbix", {}).get(server_name, {}) or {})
-    except Exception:
-        logger.debug("Test connection: the saved config of '%s' could not be read", server_name, exc_info=True)
-
-    if saved.get("legacy_auth"):
-        # Explicit legacy entry: password login, version-locked in the probe.
+    async def _probe() -> str:
+        saved = {}
         try:
-            from zabbix_mcp.config import _resolve_env_vars
-            auth_ok, version = await asyncio.to_thread(
-                _probe_user_login,
-                saved.get("url", ""),
-                _resolve_env_vars(str(saved.get("username", "") or "")),
-                _resolve_env_vars(str(saved.get("password", "") or "")),
-                bool(saved.get("verify_ssl", True)),
+            doc = load_config_document(admin_app.config_path)
+            saved = dict(doc.get("zabbix", {}).get(server_name, {}) or {})
+        except Exception:
+            logger.debug("Test connection: the saved config of '%s' could not be read", server_name, exc_info=True)
+
+        if saved.get("legacy_auth"):
+            # Explicit legacy entry: password login, version-locked in the probe.
+            try:
+                from zabbix_mcp.config import _resolve_env_vars
+                auth_ok, version = await asyncio.to_thread(
+                    _probe_user_login,
+                    saved.get("url", ""),
+                    _resolve_env_vars(str(saved.get("username", "") or "")),
+                    _resolve_env_vars(str(saved.get("password", "") or "")),
+                    bool(saved.get("verify_ssl", True)),
+                )
+            except Exception as e:
+                msg = _html.escape(_friendly_error(e))
+                return (
+                    f'<span class="status-dot status-dot-red"></span> Error'
+                    f'<span class="test-reason test-reason-error" style="margin-left:8px; font-size:0.8em; color:var(--color-danger-text, var(--color-danger));">{msg}</span>'
+                )
+            if auth_ok:
+                return (
+                    f'<span class="status-dot status-dot-green"></span> Connected'
+                    f'<span style="margin-left:8px;">Zabbix {_html.escape(version)}</span>'
+                    f'<span class="test-ok" style="margin-left:8px; color:var(--color-success-text, var(--color-success));">&#x2713;</span>'
+                )
+            return (
+                f'<span class="status-dot status-dot-yellow"></span> API online'
+                f'<span style="margin-left:8px;">Zabbix {_html.escape(version)}</span>'
+                f'<span class="test-reason test-reason-warn" style="margin-left:8px; font-size:0.8em; color:var(--color-warning-text, var(--color-warning));">&#x26A0; Invalid credentials</span>'
             )
-        except Exception as e:
+
+        # check_connection raises when the server cannot be reached at all. That
+        # used to leave this handler with HTTP 500, which htmx does not put on
+        # the page: the card of exactly the server that is down stayed on
+        # "Checking..." for good.
+        try:
+            result = await asyncio.to_thread(client_manager.check_connection, server_name)
+        except Exception as e:  # noqa: BLE001 - whatever stopped the connection is the answer
             msg = _html.escape(_friendly_error(e))
-            return HTMLResponse(
+            return (
                 f'<span class="status-dot status-dot-red"></span> Error'
                 f'<span class="test-reason test-reason-error" style="margin-left:8px; font-size:0.8em; color:var(--color-danger-text, var(--color-danger));">{msg}</span>'
             )
-        if auth_ok:
-            return HTMLResponse(
+        version = _html.escape(client_manager.get_version(server_name))
+        if result.get("token_ok"):
+            return (
                 f'<span class="status-dot status-dot-green"></span> Connected'
-                f'<span style="margin-left:8px;">Zabbix {_html.escape(version)}</span>'
+                f'<span style="margin-left:8px;">Zabbix {version}</span>'
                 f'<span class="test-ok" style="margin-left:8px; color:var(--color-success-text, var(--color-success));">&#x2713;</span>'
             )
-        return HTMLResponse(
-            f'<span class="status-dot status-dot-yellow"></span> API online'
-            f'<span style="margin-left:8px;">Zabbix {_html.escape(version)}</span>'
-            f'<span class="test-reason test-reason-warn" style="margin-left:8px; font-size:0.8em; color:var(--color-warning-text, var(--color-warning));">&#x26A0; Invalid credentials</span>'
-        )
+        else:
+            return (
+                f'<span class="status-dot status-dot-yellow"></span> API online'
+                f'<span style="margin-left:8px;">Zabbix {version}</span>'
+                f'<span class="test-reason test-reason-warn" style="margin-left:8px; font-size:0.8em; color:var(--color-warning-text, var(--color-warning));">&#x26A0; Invalid token or credentials</span>'
+            )
 
-    # check_connection raises when the server cannot be reached at all. That
-    # used to leave this handler with HTTP 500, which htmx does not put on
-    # the page: the card of exactly the server that is down stayed on
-    # "Checking..." for good.
-    try:
-        result = await asyncio.to_thread(client_manager.check_connection, server_name)
-    except Exception as e:  # noqa: BLE001 - whatever stopped the connection is the answer
-        msg = _html.escape(_friendly_error(e))
-        return HTMLResponse(
-            f'<span class="status-dot status-dot-red"></span> Error'
-            f'<span class="test-reason test-reason-error" style="margin-left:8px; font-size:0.8em; color:var(--color-danger-text, var(--color-danger));">{msg}</span>'
-        )
-    version = _html.escape(client_manager.get_version(server_name))
-    if result.get("token_ok"):
-        return HTMLResponse(
-            f'<span class="status-dot status-dot-green"></span> Connected'
-            f'<span style="margin-left:8px;">Zabbix {version}</span>'
-            f'<span class="test-ok" style="margin-left:8px; color:var(--color-success-text, var(--color-success));">&#x2713;</span>'
-        )
-    else:
-        return HTMLResponse(
-            f'<span class="status-dot status-dot-yellow"></span> API online'
-            f'<span style="margin-left:8px;">Zabbix {version}</span>'
-            f'<span class="test-reason test-reason-warn" style="margin-left:8px; font-size:0.8em; color:var(--color-warning-text, var(--color-warning));">&#x26A0; Invalid token or credentials</span>'
-        )
+    return HTMLResponse(await _one_test_per_server(server_name, _probe))
 
 
 async def server_restart(request: Request) -> Response:
@@ -1007,58 +1168,25 @@ async def server_test_new(request: Request) -> Response:
     parsed = urlparse(url)
     hostname = parsed.hostname or ""
 
-    # Block obvious internal targets. ``endswith("." + b)`` only makes
-    # sense when ``b`` is a hostname - applying it to an IP literal
-    # (e.g. "127.0.0.1") would falsely block legitimate hostnames that
-    # happen to end with ".127.0.0.1" (rare but real - some DNS
-    # configurations). Detect IP-shaped strings and skip the
-    # subdomain rule for them.
-    _blocked = ("localhost", "127.0.0.1", "::1", "0.0.0.0", "metadata.google", "169.254.169.254")
-    def _is_ip_literal(s: str) -> bool:
-        return all(c.isdigit() or c in ".:" for c in s)
-    for b in _blocked:
-        if hostname == b:
-            return HTMLResponse('<span class="text-danger">URL points to a blocked internal address. A Zabbix on this machine is added as [zabbix.&lt;name&gt;] in config.toml, or by its network name here.</span>')
-        if not _is_ip_literal(b) and hostname.endswith("." + b):
-            return HTMLResponse('<span class="text-danger">URL points to a blocked internal address. A Zabbix on this machine is added as [zabbix.&lt;name&gt;] in config.toml, or by its network name here.</span>')
-
-    # SECURITY: resolve hostname and block only loopback / link-local /
-    # reserved (covers AWS metadata 169.254.169.254 etc). RFC1918 private
+    # SECURITY: no connection to this machine, to link-local, reserved or
+    # unspecified addresses, or to a cloud metadata service. RFC1918 private
     # IP ranges (10/8, 172.16/12, 192.168/16) are explicitly ALLOWED -
     # they are exactly where Zabbix typically lives, and blocking them
     # made the entire admin portal unable to add a server in 90% of
     # real deployments (reported by tester 2026-04-17).
     #
-    # Resolve ALL IPs (not just the first one). DNS rebinding can return
-    # a public IP first and a loopback / metadata address second; if we
-    # only check [0] the second IP slips through and ZabbixAPI may then
-    # connect to it. Block the URL when ANY resolved IP is internal.
-    # Reported by @fsolen on the public fork (bug/dns-resolution-fix).
-    import socket
-    from ipaddress import ip_address as _ip
-    try:
-        addrinfo = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
-        for entry in addrinfo:
-            try:
-                addr = _ip(entry[4][0])
-            except ValueError:
-                continue
-            # Unwrap IPv4-mapped IPv6 (``::ffff:127.0.0.1`` -> ``127.0.0.1``)
-            # so the "loopback" check sees the real IPv4 underneath.
-            if hasattr(addr, "ipv4_mapped") and addr.ipv4_mapped is not None:
-                addr = addr.ipv4_mapped
-            # ``is_unspecified`` covers ``0.0.0.0`` / ``::`` - a TCP
-            # connect to the wildcard address reaches a service bound
-            # to the same port on localhost on Linux/BSD, so blocking
-            # the literal in ``_blocked`` was not enough on its own
-            # (e.g. ``http://0`` parses as host="0" which resolves to
-            # ``0.0.0.0``). ``is_multicast`` is included as defence in
-            # depth - no Zabbix instance lives there.
-            if (addr.is_loopback or addr.is_link_local or addr.is_reserved
-                    or addr.is_unspecified or addr.is_multicast):
-                return HTMLResponse('<span class="text-danger">URL resolves to a loopback / link-local / reserved / unspecified address (blocked)</span>')
-    except (socket.gaierror, ValueError):
-        pass  # Let ZabbixAPI handle DNS errors
+    # ALL addresses of the name are looked at (not just the first one):
+    # reported by @fsolen on the public fork (bug/dns-resolution-fix). A
+    # name that does not resolve is refused here as well: the connection
+    # would resolve it a second time, to an address nobody looked at.
+    address_problem = await asyncio.to_thread(_internal_address_problem, hostname, False, False)
+    if address_problem == "the host name cannot be resolved":
+        return HTMLResponse('<span class="text-danger">Could not resolve hostname. Check the URL is correct.</span>')
+    if address_problem and ("this machine" in address_problem or "loopback" in address_problem
+                            or "metadata" in address_problem):
+        return HTMLResponse('<span class="text-danger">URL points to a blocked internal address. A Zabbix on this machine is added as [zabbix.&lt;name&gt;] in config.toml, or by its network name here.</span>')
+    if address_problem:
+        return HTMLResponse('<span class="text-danger">URL resolves to a loopback / link-local / reserved / unspecified address (blocked)</span>')
 
     if not url:
         return HTMLResponse('<span class="text-danger">URL is required</span>')
@@ -1120,3 +1248,6 @@ async def server_test_new(request: Request) -> Response:
             f'<span class="status-dot status-dot-yellow"></span>'
             f'<span class="test-reason test-reason-warn" style="color:var(--color-warning-text, var(--color-warning));"> API online (Zabbix {version}) but the credentials were rejected. Check that the token or username/password has at least read permissions.</span>'
         )
+    finally:
+        if legacy_auth:
+            _end_probe_session(api)

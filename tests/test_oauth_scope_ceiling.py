@@ -114,6 +114,17 @@ class _Flow(_PortalCase):
         page = self.browser.post("/oauth/login", data={
             "request_id": request_id, "username": user, "password": "Portal-forms-147!"})
         self.assertEqual(page.status_code, 200, page.text[-300:])
+        # The consent page carries a value of its own that Allow and Deny send
+        # back: the browser passes it on with every consent it posts from here.
+        token = re.search(r'name="consent_token" value="([^"]+)"', page.text).group(1)
+        post = self.browser.post
+
+        def _post(url, *args, **kwargs):
+            data = kwargs.get("data")
+            if url == "/oauth/login" and isinstance(data, dict) and data.get("step") == "consent":
+                kwargs["data"] = {**data, "consent_token": token}
+            return post(url, *args, **kwargs)
+        self.browser.post = _post
         boxes = [tag for tag in re.findall(r"<input[^>]*>", page.text) if 'name="scope"' in tag]
         value = lambda tag: re.search(r'value="([^"]*)"', tag).group(1)  # noqa: E731
         return (request_id, [value(t) for t in boxes],

@@ -640,7 +640,7 @@ def validate_get_params(
         bad = [str(v) for v in values if str(v) not in sortable]
         if bad:
             raise GetParamError(
-                f"{method} cannot sort by {', '.join(bad)}. "
+                f"{method} cannot sort by {', '.join(repr(b) for b in bad)}. "
                 f"Sortable: {', '.join(sortable)}."
             )
     order = params.get("sortorder")

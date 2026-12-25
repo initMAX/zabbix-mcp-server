@@ -90,12 +90,62 @@ def _error_json(error: str) -> str:
 # 1. Graph Image Export
 # ---------------------------------------------------------------------------
 
-# Cache: server_name -> signed ``Cookie`` value for chart2.php.
-# Populated by graph_render's user.login fallback when frontend
-# credentials are present. Cookie validity is bounded by Zabbix's
+# Cache: server_name -> (what the session was opened for, signed ``Cookie``
+# value for chart2.php). Populated by graph_render's user.login fallback when
+# frontend credentials are present. Cookie validity is bounded by Zabbix's
 # session ttl (default 14 days), so caching for the lifetime of the
-# MCP server process is fine.
-_GRAPH_SESSION_CACHE: dict[str, str] = {}
+# MCP server process is fine - for as long as the entry points at the same
+# frontend with the same credentials: the session is used only for the
+# address and the user it was opened with, and ``ClientManager.forget`` drops
+# it when the entry changes in a configuration reload.
+_GRAPH_SESSION_CACHE: dict[str, tuple[str, str]] = {}
+
+#: The most that is read of the frontend's answer to chart2.php, in bytes.
+#: The largest picture the tool asks for (4096 x 2048) is a few MiB as a PNG.
+GRAPH_REPLY_MAX_BYTES = 32 * 1024 * 1024
+#: Seconds one socket operation of the fetch may take (as before) ...
+GRAPH_TIMEOUT_S = 30
+#: ... and seconds the whole answer has to arrive in.
+GRAPH_REPLY_DEADLINE_S = 120
+
+
+def _one_line(text: object) -> str:
+    """Text a peer sent, for a log line: control characters and line breaks
+    become spaces, so it cannot start a line of its own in the log."""
+    return "".join(ch if ch.isprintable() else " " for ch in str(text))
+
+
+def _frontend_session_for(base_url: str, username: str, password: str) -> str:
+    """What a cached frontend session belongs to, without keeping the password a second time."""
+    import hashlib
+    return hashlib.sha256("\x00".join((base_url, username, password)).encode("utf-8")).hexdigest()
+
+
+def _same_origin(url: str, base_url: str) -> bool:
+    """Whether *url* is on the scheme, host and port of *base_url*."""
+    one, other = urllib.parse.urlsplit(url), urllib.parse.urlsplit(base_url)
+    default = {"http": 80, "https": 443}
+    try:
+        return (one.scheme.lower(), (one.hostname or "").lower(), one.port or default.get(one.scheme.lower())) == (
+            other.scheme.lower(), (other.hostname or "").lower(), other.port or default.get(other.scheme.lower()))
+    except ValueError:
+        return False
+
+
+def _cached_frontend_session(server_name: str, base_url: str, username: str, password: str) -> str | None:
+    """The signed session cookie kept for *server_name*, when it was opened
+    at this address with these credentials. Without frontend credentials
+    (none configured, or withheld because the address is plain http) there
+    is no session to use: one opened earlier is not sent either."""
+    if not (username and password):
+        return None
+    entry = _GRAPH_SESSION_CACHE.get(server_name)
+    if isinstance(entry, tuple) and len(entry) == 2 \
+            and entry[0] == _frontend_session_for(base_url, username, password):
+        return entry[1]
+    if entry is not None:
+        _GRAPH_SESSION_CACHE.pop(server_name, None)
+    return None
 
 
 def graph_render(
@@ -165,10 +215,23 @@ def graph_render(
             # "no such graph, or no permission"; a check that cannot be made
             # (Zabbix does not answer) does not stand in the way of the
             # picture, which then fails or not on its own.
+            # Only that: a lookup that was refused (the caller is over its
+            # rate limit, Zabbix denies the API user the graph) ends the call,
+            # or the picture would be fetched without the call being counted
+            # and without the check it stands for.
             try:
                 exists = client_manager.call(
                     server_name, "graph.get", {"graphids": [graphid], "output": ["graphid"]})
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                from zabbix_mcp.client import ClientManager as _ClientManager, RateLimitError
+                if isinstance(exc, RateLimitError):
+                    return _error_json(str(exc))
+                if not _ClientManager._is_connection_error(exc):
+                    logger.info("graph_render: the lookup of graph %s was refused, nothing is rendered: %s",
+                                graphid, type(exc).__name__)
+                    return _error_json(
+                        f"Graph {graphid} was not rendered: Zabbix refused the lookup of the graph "
+                        f"({type(exc).__name__}: {exc}).")
                 logger.debug("graph_render: graph %s could not be looked up before rendering", graphid, exc_info=True)
                 exists = True
             if not exists:
@@ -208,13 +271,28 @@ def graph_render(
         req = urllib.request.Request(chart_url)
 
         api_token = srv_config.api_token
+        # None of the credentials below is a header that follows a redirect:
+        # urllib sends a request's ordinary headers on to wherever a
+        # 301/302/303 points, another host included (the login page of an SSO
+        # or a WAF in front of the frontend answers with such a redirect).
+        # They are for the Zabbix at this URL only.
         if api_token:
-            req.add_header("Authorization", f"Bearer {api_token}")
+            req.add_unredirected_header("Authorization", f"Bearer {api_token}")
 
         client = client_manager._get_client(server_name)
+        now_config = client_manager.get_server_config(server_name)
+        if now_config is not srv_config and (
+                getattr(now_config, "url", None), getattr(now_config, "api_token", None)) != (
+                srv_config.url, srv_config.api_token):
+            # A reload replaced the entry while the connection was made: the
+            # address above is the earlier definition's and the session of
+            # this connection is the new one's. Neither goes to the other.
+            return _error_json(
+                f"The definition of server '{server_name}' was changed while the graph was being rendered. "
+                "Ask again.")
         session_id = getattr(client, "_ZabbixAPI__session_id", None)
         if session_id:
-            req.add_header("Cookie", f"zbx_sessionid={session_id}")
+            req.add_unredirected_header("Cookie", f"zbx_sessionid={session_id}")
 
         # If the operator gave us frontend credentials, log in through
         # the BROWSER login form (``index.php?login=1``). This is the
@@ -226,7 +304,6 @@ def graph_render(
         # a module-level dict (the zabbix_utils client overrides
         # __setattr__ for attribute caching, so we cannot stash extra
         # state on it directly).
-        signed_cookie = _GRAPH_SESSION_CACHE.get(server_name)
         fe_user = getattr(srv_config, "frontend_username", "") or ""
         fe_pass = getattr(srv_config, "frontend_password", "") or ""
         # Refuse to send the frontend password over plain HTTP. The
@@ -240,6 +317,7 @@ def graph_render(
                 server_name,
             )
             fe_user = fe_pass = ""
+        signed_cookie = _cached_frontend_session(server_name, base_url, fe_user, fe_pass)
         if fe_user and fe_pass and not signed_cookie:
             try:
                 cj = http.cookiejar.CookieJar()
@@ -257,22 +335,36 @@ def graph_render(
                     "enter": "Sign in",
                 }).encode("utf-8")
                 login_url = f"{base_url}/index.php?login=1"
-                with login_opener.open(
-                    urllib.request.Request(login_url, data=login_form),
-                    timeout=10,
-                ) as _r:
-                    pass
+                # The form answers with a redirect to the dashboard. It is
+                # followed while it stays on the frontend; one that leaves it
+                # is not sent, and no cookie is taken from another host.
+                from zabbix_mcp.client import refuse_redirects, refused_redirect
+                login_request = urllib.request.Request(login_url, data=login_form)
+                for _hop in range(5):
+                    refuse_redirects(login_request)
+                    try:
+                        with login_opener.open(login_request, timeout=10) as _r:
+                            break
+                    except urllib.error.HTTPError as _moved:
+                        _target = refused_redirect(_moved, login_request.full_url)
+                        if _target is None:
+                            raise
+                        _moved.close()
+                        if not _same_origin(_target, base_url):
+                            break
+                        login_request = urllib.request.Request(_target)
                 cookie_pairs = []
                 for c in cj:
                     if c.name in ("zbx_session", "zbx_sessionid"):
                         cookie_pairs.append(f"{c.name}={c.value}")
                 if cookie_pairs:
                     signed_cookie = "; ".join(cookie_pairs)
-                    _GRAPH_SESSION_CACHE[server_name] = signed_cookie
+                    _GRAPH_SESSION_CACHE[server_name] = (
+                        _frontend_session_for(base_url, fe_user, fe_pass), signed_cookie)
             except Exception as _login_err:
                 logger.debug("frontend login fallback failed: %s", _login_err)
         if signed_cookie:
-            req.add_header("Cookie", signed_cookie)
+            req.add_unredirected_header("Cookie", signed_cookie)
 
         # --- SSL context ---
         ssl_ctx: ssl.SSLContext | None = None
@@ -283,8 +375,37 @@ def graph_render(
 
         # --- Fetch the image ---
         logger.debug("Fetching graph image: %s", chart_url)
-        response = urllib.request.urlopen(req, timeout=30, context=ssl_ctx)
-        data = response.read()
+        fetch_deadline = time.monotonic() + GRAPH_REPLY_DEADLINE_S
+        # a redirect is not followed: no request goes to an address the peer names
+        from zabbix_mcp.client import refuse_redirects, refused_redirect
+        refuse_redirects(req)
+        try:
+            response = urllib.request.urlopen(req, timeout=GRAPH_TIMEOUT_S, context=ssl_ctx)
+            final_url = response.geturl() if hasattr(response, "geturl") else None
+        except urllib.error.HTTPError as _moved:
+            final_url = refused_redirect(_moved, chart_url)
+            if final_url is None:
+                raise
+            _moved.close()
+            response = None
+        if response is None or (isinstance(final_url, str) and final_url.split("#")[0] != chart_url):
+            # the answer is somebody else's page, not the frontend's picture
+            if response is not None:
+                response.close()
+            from zabbix_mcp.client import _redirect_target
+            return _error_json(
+                f"The Zabbix frontend of server '{server_name}' answered the request for the graph with a "
+                f"redirect to {_redirect_target(final_url or chart_url)} instead of a picture. The credentials of the MCP "
+                f"server were not sent there. Check [zabbix.{server_name}].url: it has to be the address the "
+                "Zabbix frontend answers on directly (no login page or SSO in front of chart2.php)."
+            )
+        from zabbix_mcp.client import ReplyLimitError, read_bounded
+        try:
+            data = read_bounded(response, GRAPH_REPLY_MAX_BYTES, deadline=fetch_deadline,
+                                what="The answer of the Zabbix frontend")
+        except ReplyLimitError as exc:
+            logger.warning("graph_render: the answer of the frontend of '%s' was given up: %s", server_name, exc)
+            return _error_json(f"{exc} That is not the picture of a graph; nothing was returned.")
 
         content_type = response.headers.get("Content-Type", "")
         if "image" not in content_type:
@@ -297,8 +418,8 @@ def graph_render(
             snippet = data[:500].decode("utf-8", errors="replace")
             logger.warning(
                 "Graph fetch returned non-image Content-Type '%s': %s",
-                content_type,
-                snippet,
+                _one_line(content_type),
+                _one_line(snippet),
                 extra={"not_sent": (1,)},       # an answer: in the log file, not in [telemetry].logs
             )
             return _error_json(

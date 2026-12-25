@@ -315,7 +315,7 @@ class TestAllowedHostsEntriesAreCheckedOnLoad(unittest.TestCase):
 
 
 class TestEmptyAuthToken(unittest.TestCase):
-    """auth_token = "${VAR}" with VAR set but empty: no token, and now it is said."""
+    """auth_token = "${VAR}" with VAR set but empty: no token, and over HTTP no start."""
 
     def _load(self, transport):
         import contextlib, io, os, tempfile
@@ -334,10 +334,11 @@ class TestEmptyAuthToken(unittest.TestCase):
             del os.environ["ZMCP_TEST_EMPTY_TOKEN"]
         return cfg, err.getvalue()
 
-    def test_http_warns_on_stderr(self):
-        cfg, err = self._load("http")
-        self.assertFalse(cfg.server.auth_token)
-        self.assertIn("WITHOUT authentication", err)
+    def test_http_is_refused(self):
+        from zabbix_mcp.config import ConfigError
+        with self.assertRaises(ConfigError) as ctx:
+            self._load("http")
+        self.assertIn("auth_token", str(ctx.exception))
 
     def test_stdio_has_no_endpoint_to_warn_about(self):
         self.assertEqual(self._load("stdio")[1], "")

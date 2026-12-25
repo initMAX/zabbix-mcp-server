@@ -1776,6 +1776,15 @@ select:disabled { cursor: not-allowed; }
     border-bottom: none;
 }
 
+/* The limits have long names ("Audit Rows Before a Login, All Addresses"):
+   a wider label column keeps a name on one line with its help icon beside it.
+   Only above the width where a row is two columns at all. */
+@media (min-width: 769px) {
+    #limits .settings-row {
+        grid-template-columns: 320px 1fr;
+    }
+}
+
 .settings-label {
     font-weight: 500;
     color: var(--text-primary);

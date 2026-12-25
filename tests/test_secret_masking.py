@@ -281,6 +281,8 @@ def _sample(rule: str):
         return json.dumps({"token": "abc", "text": "hello"}), json.dumps({"token": MASK, "text": "hello"})
     if rule == secret_mask.SECRET_MACRO:
         return "s3cret", MASK
+    if rule == secret_mask.PROXY:
+        return "http://monitor:s3cret@proxy.example.com:3128", MASK
     if rule == secret_mask.AUDIT_DETAILS:
         return (json.dumps({"user.medias[3].sendto": ["add", SLACK], "user.name": ["update", "a", "b"]}),
                 json.dumps({"user.medias[3].sendto": ["add", MASK], "user.name": ["update", "a", "b"]}))

@@ -60,8 +60,15 @@ stands in another place of the expression, or is written there in that
 update or a later one, a loss in one place can go unnoticed, or be listed
 under another update than the one it went in.
 
-    python3 scripts/restore_trigger_macros.py URL TOKEN [--days N] [--user NAME] [--restore]
-    python3 scripts/restore_trigger_macros.py URL USER PASSWORD [--days N] [--user NAME] [--restore]
+    python3 scripts/restore_trigger_macros.py URL [--days N] [--user NAME] [--restore]
+    python3 scripts/restore_trigger_macros.py URL --login USER [--days N] [--user NAME] [--restore]
+
+The API token is read from the environment variable ``ZABBIX_API_TOKEN``; with
+``--login`` the password of that Zabbix user from ``ZABBIX_PASSWORD``. What is
+not in the environment is asked for on the terminal, without echo. The token
+or the password can still follow the URL (``URL TOKEN``, ``URL USER
+PASSWORD``), but every account of the machine can read it from the process
+list for as long as the script runs, and it stays in the shell history.
 
 ``--days`` is how far back to read (default 60; the log itself is kept for
 31 days by default from Zabbix 7.0 and 365 before). ``--user`` looks only at
@@ -69,8 +76,8 @@ updates made by that Zabbix user. Give it the user whose API token the MCP
 server uses: the log cannot tell a number somebody typed on purpose from the
 value an expansion left, when the two are the same. Zabbix 6.0 or later: the
 audit log of earlier releases does not carry the two values. Without
-``--restore`` nothing is written. A password that begins with a dash: give
-the options first, then ``--``, then URL USER PASSWORD.
+``--restore`` nothing is written. A password on the command line that begins
+with a dash: give the options first, then ``--``, then URL USER PASSWORD.
 
 Exit status 0 when nothing is left, 1 when something is, 2 when the script
 could not do its work: an option it does not know, a ``--user`` Zabbix does
@@ -80,6 +87,7 @@ not have, Zabbix not reached or refusing a call.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import time
@@ -139,6 +147,129 @@ def _macros_with_position(text: str) -> list[tuple[re.Match, str]]:
     return found
 
 
+# How much matching one update may cost before it is left for a person to look at. A value is
+# looked for place by place, and an expression somebody wrote for the purpose (thirty macros
+# side by side in one string, a long text in their place) has more ways to share that text out
+# than can be tried. An expression of 2,000 characters with 500 macros, each in a string or a
+# parameter of its own, costs about 50,000; this is forty times that, and about a second.
+_MATCH_WORK = 2_000_000
+_QUOTED_AT = re.compile(_QUOTED, re.S)
+
+# The same for a whole run. Each limit above holds for one update, or for one regular
+# expression, and whoever may edit triggers and host macros can prepare thousands of each:
+# a second apiece is hours. Once a run has spent this much, an update or an expression gets
+# only what an ordinary one costs (see the figures above); a costly one is then left for a
+# person, as it is when it goes over its own limit. A hundred and a thousand times the
+# single limits: minutes, and far more than a run over a real audit log comes to.
+_RUN_MATCH_WORK = 100 * _MATCH_WORK
+_MATCH_WORK_AFTER = _MATCH_WORK // 40
+_spent = {"match": 0, "regex": 0}
+
+
+def _new_run() -> None:
+    _spent["match"] = _spent["regex"] = 0
+
+
+class _TooMuchWork(Exception):
+    """Matching one update went over ``_MATCH_WORK``."""
+
+
+def _value_ends(where: str, new: str, start: int, spend: Callable[[int], None]) -> Any:
+    """Where a value that begins at *start* of *new* may end, by where its macro stood, the
+    longest first (the order a regular expression of these shapes would try them in)."""
+    if where != "string":
+        quoted = _QUOTED_AT.match(new, start)
+        if quoted:
+            yield quoted.end()
+    if where == "top":
+        number = _NUMBER.match(new, start)
+        if number:
+            yield number.end()
+            for end in range(number.end() - 1, start, -1):
+                spend(end - start)
+                if _NUMBER.fullmatch(new, start, end):
+                    yield end
+    elif where == "brackets":
+        yield from range(_IN_BRACKETS.match(new, start).end(), start - 1, -1)
+    else:
+        # any text of a string: up to the quote that closes it, never between a backslash
+        # and the sign it escapes
+        ends, position = [start], start
+        while position < len(new) and new[position] != '"':
+            position += 2 if new[position] == "\\" else 1
+            if position > len(new):
+                break
+            ends.append(position)
+        spend(len(ends))
+        yield from reversed(ends)
+
+
+def _values_in_place(old: str, new: str, macros: list[tuple[re.Match, str]]) -> list[str] | None:
+    """What stands in *new* in the place of each macro of *old*: the macro itself or a value of
+    the shape that place allows, with everything between the macros as it was. None when *new*
+    cannot be read that way, or not within ``_MATCH_WORK``.
+
+    Place by place, and a place that led nowhere is not tried again: one pattern for the whole
+    expression took hours over macros standing side by side.
+    """
+    between = [old[:macros[0][0].start()]]
+    for (macro, _), (following, _) in zip(macros, macros[1:]):
+        between.append(old[macro.end():following.start()])
+    between.append(old[macros[-1][0].end():])
+    if not new.startswith(between[0]):
+        return None
+    dead: set[tuple[int, int]] = set()
+    work = 0
+
+    limit = _MATCH_WORK if _spent["match"] <= _RUN_MATCH_WORK else _MATCH_WORK_AFTER
+
+    def spend(units: int) -> None:
+        nonlocal work
+        work += units
+        _spent["match"] += units
+        if work > limit:
+            raise _TooMuchWork
+
+    def ends_of(index: int, start: int) -> Any:
+        macro, where = macros[index]
+        kept = macro.group(0)
+        if new.startswith(kept, start):
+            # the macro stayed. A value that begins with the macro is not looked for: with
+            # both readings open a trigger with thirty macros took hours to say "no"
+            yield start + len(kept)
+            return
+        for end in _value_ends(where, new, start, spend):
+            spend(1)
+            yield end
+
+    # one entry per macro that has a value for now: where it starts, where it ends, and the
+    # ends still to try when what follows does not fit
+    last = len(macros) - 1
+    first = len(between[0])
+    trail: list[list] = [[first, first, ends_of(0, first)]]
+    try:
+        while trail:
+            index = len(trail) - 1
+            start, _, ends = trail[-1]
+            for end in ends:
+                after = end + len(between[index + 1])
+                if not new.startswith(between[index + 1], end):
+                    continue
+                trail[-1][1] = end
+                if index == last:
+                    if after == len(new):
+                        return [new[begin:finish] for begin, finish, _ in trail]
+                elif (index + 1, after) not in dead:
+                    trail.append([after, after, ends_of(index + 1, after)])
+                    break
+            else:
+                dead.add((index, start))
+                trail.pop()
+    except _TooMuchWork:
+        pass
+    return None
+
+
 def macros_became_values(old: str, new: str) -> list[tuple[str, str]] | None:
     """The (macro, value) pairs when *new* is *old* with user macros replaced by plain values
     and nothing else changed; None for any other difference.
@@ -156,22 +287,11 @@ def macros_became_values(old: str, new: str) -> list[tuple[str, str]] | None:
     macros = _macros_with_position(old)
     if not macros:
         return None
-    # each macro's place takes the macro itself or a value of the shape that place allows
-    shapes = {"top": f"(?:{_QUOTED}|{_NUMBER.pattern})", "brackets": f"(?:{_QUOTED}|{_IN_BRACKETS.pattern})",
-              "string": _IN_STRING.pattern}
-    pattern, position = "", 0
-    for macro, where in macros:
-        # the macro itself, or a value that is not the macro: with both readings open for a
-        # macro that stayed, a trigger with thirty macros would take hours to say "no"
-        kept = re.escape(macro.group(0))
-        pattern += re.escape(old[position:macro.start()]) + "(" + kept + "|(?!" + kept + ")" + shapes[where] + ")"
-        position = macro.end()
-    pattern += re.escape(old[position:])
-    found = re.fullmatch(pattern, new, re.S)
-    if not found:
+    values = _values_in_place(old, new, macros)
+    if values is None:
         return None
     changed: list[tuple[str, str]] = []
-    for (macro, where), value in zip(macros, found.groups()):
+    for (macro, where), value in zip(macros, values):
         if value == macro.group(0):
             continue
         if where != "string" and len(value) >= 2 and value[0] == value[-1] == '"':
@@ -245,8 +365,21 @@ def read_changes(call: Callable[[str, dict], Any], days: int) -> dict[tuple[int,
         since = newest + 1
 
 
+# How many answers of _expansion are kept. One update is asked about several times in a row
+# (the run, the decision, the review); more than this many are never needed at once, and
+# the store is emptied when it is full. Nothing a user sees depends on it.
+_EXPANSIONS_KEPT = 4096
+_expansions: dict[tuple[str, str], list[tuple[str, str]] | None] = {}
+
+
 def _expansion(entry: dict) -> list[tuple[str, str]] | None:
-    return macros_became_values(entry["old"], entry["new"])
+    key = (entry["old"], entry["new"])
+    if key not in _expansions:
+        if len(_expansions) >= _EXPANSIONS_KEPT:
+            _expansions.clear()
+        _expansions[key] = macros_became_values(*key)
+    pairs = _expansions[key]
+    return None if pairs is None else list(pairs)
 
 
 def _newest_run(entries: list[dict], user: str | None = None) -> tuple[int, int] | None:
@@ -365,7 +498,7 @@ def _reads_alike(regex: str) -> bool:
     Zabbix matches with. Left out, to be on the safe side: anything not ASCII, every escape
     but \d \s \w (and \D \S \W), \b \B, \t \n \r and an escaped sign, POSIX classes, ``{,n}``,
     group constructs other than (?: (?= (?!, and a repeated group, which can also take hours
-    to say no."""
+    to say no (as many repetitions side by side can: ``_ways_to_match`` looks at those)."""
     if not regex.isascii():
         return False
     if any(not re.fullmatch(r"[dDsSwWbBtnr]|[^A-Za-z0-9]", escape.group(1), re.S)
@@ -373,6 +506,41 @@ def _reads_alike(regex: str) -> bool:
         return False
     without_escapes = re.sub(r"\\.", "", regex, flags=re.S)
     return not re.search(r"\[:|\{,|\(\?(?![:=!])|\)[+*{]", without_escapes)
+
+
+# How many ways of matching a regular expression context may have before it is left for a
+# person. A macro such as {$M:regex:"a*a*a*a*a*a*b"} is anybody's to define who may edit a
+# host, and against a context of a hundred signs it never comes back. A hundred million is
+# about a second for the slowest pattern found that stays under it. What people write is far
+# below: "^/(var|opt|home)/.*\.(log|txt)$" against a path of 60 signs has about 24,000 ways,
+# ".*error.*" against 200 signs eight million.
+_REGEX_WORK = 100_000_000
+# All regular expression contexts of one run, and what one may cost after that (see
+# _RUN_MATCH_WORK).
+_RUN_REGEX_WORK = 1000 * _REGEX_WORK
+_REGEX_WORK_AFTER = _REGEX_WORK // 1000
+
+
+def _ways_to_match(regex: str, length: int) -> int:
+    """An upper bound of the ways ``re.search`` can lay *regex* over a text of *length* signs:
+    every place to start, every count a repetition can take, every alternative of a group."""
+    plain = re.sub(r"\\.", "", regex, flags=re.S)
+    plain = re.sub(r"\[[^\]]*\]", "", plain)             # a set is one sign, whatever it lists
+    plain = re.sub(r"\(\?[:=!]", "(", plain)
+    ways = (length + 1) * (length + 2) ** len(re.findall(r"[*+?{]", plain))
+    alternatives = [1]
+    for sign in plain:
+        if ways > _REGEX_WORK:
+            break
+        if sign == "(":
+            alternatives.append(1)
+        elif sign == "|":
+            alternatives[-1] += 1
+        elif sign == ")" and len(alternatives) > 1:
+            ways *= alternatives.pop()
+    for count in alternatives:
+        ways *= count
+    return ways
 
 
 def _macro_parts(text: str, definition: bool = False) -> tuple[str, str | None, bool] | None:
@@ -449,6 +617,10 @@ class MacroValues:
             # Zabbix matches with PCRE, on bytes. Only what reads the same here is evaluated.
             if not (context.isascii() and _reads_alike(regex)):
                 raise _CannotTell(regex)
+            ways = _ways_to_match(regex, len(context))
+            if ways > (_REGEX_WORK if _spent["regex"] <= _RUN_REGEX_WORK else _REGEX_WORK_AFTER):
+                raise _CannotTell(regex)    # it would take too long to say no
+            _spent["regex"] += ways
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("error")
@@ -538,6 +710,16 @@ def current_triggers(call: Callable[[str, dict], Any], method: str, ids: list[st
     return found
 
 
+def _shown(text: Any) -> str:
+    """*text* as it can be printed: a trigger name, an expression, a user name and an error
+    come from Zabbix, and whoever may write a trigger chooses them. A line break in a name
+    would add a line to the list (a second "0 restored, 0 left"), an escape sequence would
+    erase or recolour what the terminal shows. Every sign that is not printable is written
+    out as its escape (``\\n``, ``\\x1b``, ``\\u202e``); the rest is left as it is."""
+    return "".join(sign if sign.isprintable() else sign.encode("unicode_escape").decode("ascii")
+                   for sign in str(text))
+
+
 class NobodyByThatName(Exception):
     """``--user`` names a user Zabbix does not have."""
 
@@ -553,7 +735,8 @@ def _discovered(row: dict) -> bool:
 def run(call: Callable[[str, dict], Any], version: str, *, days: int = 60, user: str | None = None,
         restore: bool = False, out: Callable[[str], None] = print) -> int:
     """List (and with *restore* repair) the triggers that lost macros. Returns how many are left."""
-    out(f"Zabbix {version}, the audit log of the last {days} days" + (f", updates by {user}" if user else ""))
+    _new_run()
+    out(f"Zabbix {_shown(version)}, the audit log of the last {days} days" + (f", updates by {_shown(user)}" if user else ""))
     if tuple(int(x) for x in version.split(".")[:2]) < (6, 0):
         out("The audit log of this release does not record the expression before and after; nothing to read.")
         return 0
@@ -561,11 +744,11 @@ def run(call: Callable[[str, dict], Any], version: str, *, days: int = 60, user:
     if user is not None:
         # a name nobody has reads as "nothing lost": say so instead
         names = {e["user"] for fields in changes.values() for entries in fields.values() for e in entries}
-        others = f" (triggers were updated in that time by: {', '.join(sorted(names))})" if names else ""
+        others = f" (triggers were updated in that time by: {', '.join(_shown(n) for n in sorted(names))})" if names else ""
         if user not in names:
             if not call("user.get", {"filter": {"username": user}, "output": ["userid"]}):
-                raise NobodyByThatName(f"Zabbix has no user '{user}'{others}")
-            out(f"'{user}' updated no trigger in that time{others}")
+                raise NobodyByThatName(f"Zabbix has no user '{_shown(user)}'{others}")
+            out(f"'{_shown(user)}' updated no trigger in that time{others}")
     restored = listed = 0
     left: set[tuple[int, str]] = set()          # a trigger counts once, whatever is said about it
     for resource in (TRIGGER, PROTOTYPE):
@@ -582,9 +765,9 @@ def run(call: Callable[[str, dict], Any], version: str, *, days: int = 60, user:
             when = datetime.fromtimestamp(min(clocks)).strftime("%Y-%m-%d %H:%M")
             if row is None:
                 if any(decide(entries, None, user)[0] != "none" or edited_away(entries, None, user) for entries in fields.values()):
-                    out(f"  gone        {kind} {tid} (first changed {when}): it no longer exists")
+                    out(f"  gone        {kind} {_shown(tid)} (first changed {when}): it no longer exists")
                 continue
-            name = str(row.get("description", ""))[:70]
+            name = _shown(str(row.get("description", ""))[:70])
             decided = {f: decide(entries, row.get(f), user) for f, entries in fields.items()}
             decisions = {f: d for f, d in decided.items() if d[0] != "none"}
             states = {d[0] for d in decisions.values()}
@@ -602,8 +785,9 @@ def run(call: Callable[[str, dict], Any], version: str, *, days: int = 60, user:
                 if found:
                     edits[field] = found
             for field, (before, macros, why) in edits.items():
-                out(f"  REVIEW      {kind} {tid} '{name}' {field} (first changed {when}): {', '.join(macros)} {why}\n"
-                    f"                now:    {row.get(field)}\n                before: {before}")
+                out(f"  REVIEW      {kind} {_shown(tid)} '{name}' {field} (first changed {when}): "
+                    f"{', '.join(_shown(m) for m in macros)} {why}\n"
+                    f"                now:    {_shown(row.get(field))}\n                before: {_shown(before)}")
             if edits:
                 listed += 1
                 left.add((resource, tid))
@@ -611,15 +795,15 @@ def run(call: Callable[[str, dict], Any], version: str, *, days: int = 60, user:
                 continue
             listed += 0 if edits else 1
             if "changed since" in states:
-                out(f"  SKIPPED     {kind} {tid} '{name}' (first changed {when}): changed again since the macros went; "
-                    f"it had: {next(d[1] for d in decisions.values() if d[0] == 'changed since')}")
+                out(f"  SKIPPED     {kind} {_shown(tid)} '{name}' (first changed {when}): changed again since the macros went; "
+                    f"it had: {_shown(next(d[1] for d in decisions.values() if d[0] == 'changed since'))}")
                 left.add((resource, tid))
                 continue
             if str(row.get("templateid", "0")) != "0":
-                out(f"  inherited   {kind} {tid} '{name}': follows its template, which is listed on its own")
+                out(f"  inherited   {kind} {_shown(tid)} '{name}': follows its template, which is listed on its own")
                 continue
             if _discovered(row):
-                out(f"  discovered  {kind} {tid} '{name}': follows its prototype, which is listed on its own")
+                out(f"  discovered  {kind} {_shown(tid)} '{name}': follows its prototype, which is listed on its own")
                 continue
             payload = {"triggerid": tid, **{f: d[1] for f, d in decisions.items() if d[0] == "restore"}}
             lost = [pair for d in decisions.values() if d[0] == "restore" for pair in d[2]]
@@ -627,8 +811,8 @@ def run(call: Callable[[str, dict], Any], version: str, *, days: int = 60, user:
             label = "RESTORE " if restore and verified else "LOST    " if verified else "REVIEW  "
             for field in FIELDS:
                 if field in payload:
-                    out(f"  {label}    {kind} {tid} '{name}' {field} (first changed {when})\n"
-                        f"                now:    {row[field]}\n                before: {payload[field]}")
+                    out(f"  {label}    {kind} {_shown(tid)} '{name}' {field} (first changed {when})\n"
+                        f"                now:    {_shown(row[field])}\n                before: {_shown(payload[field])}")
             if not verified:
                 out("                not restored: the values written are not the values these macros have now "
                     "(a secret macro, a macro changed since, or an edit of somebody's own)")
@@ -638,7 +822,7 @@ def run(call: Callable[[str, dict], Any], version: str, *, days: int = 60, user:
                     call(update, payload)
                     restored += 1
                 except Exception as exc:   # Zabbix says why
-                    out(f"                NOT RESTORED: {str(exc)[:200]}")
+                    out(f"                NOT RESTORED: {_shown(str(exc)[:200])}")
                     left.add((resource, tid))
             else:
                 left.add((resource, tid))
@@ -657,28 +841,62 @@ def arguments(argv: list[str] | None = None) -> Any:
     parser = argparse.ArgumentParser(
         prog="restore_trigger_macros.py", allow_abbrev=False, description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        usage="%(prog)s URL TOKEN [--days N] [--user NAME] [--restore]\n"
-              "       %(prog)s URL USER PASSWORD [--days N] [--user NAME] [--restore]")
+        usage="%(prog)s URL [--days N] [--user NAME] [--restore]\n"
+              "       %(prog)s URL --login USER [--days N] [--user NAME] [--restore]")
     parser.add_argument("url", metavar="URL", help="the Zabbix frontend, as the MCP server has it")
-    parser.add_argument("credentials", nargs="+", metavar="CREDENTIALS", help="an API token, or a user name and a password")
+    parser.add_argument("credentials", nargs="*", metavar="CREDENTIALS",
+                        help="an API token, or a user name and a password (readable in the process list: "
+                             "prefer ZABBIX_API_TOKEN, or --login with ZABBIX_PASSWORD)")
+    parser.add_argument("--login", metavar="USER", help="log in as this Zabbix user; the password is read from "
+                                                         "ZABBIX_PASSWORD or asked for")
     parser.add_argument("--days", type=int, default=60, metavar="N", help="how far back to read (default 60)")
     parser.add_argument("--user", metavar="NAME", help="only the updates made by this Zabbix user")
     parser.add_argument("--restore", action="store_true", help="write the earlier expressions back")
     args = parser.parse_args(argv)
     if len(args.credentials) > 2:
         parser.error("give URL TOKEN, or URL USER PASSWORD")
+    if args.login is not None and args.credentials:
+        parser.error("with --login the password is read from ZABBIX_PASSWORD or asked for, not given after the URL")
     if args.days < 1:
         parser.error("--days takes a number of days, 1 or more")
     return args
 
 
+class NoCredentials(Exception):
+    """Neither the environment nor a terminal to ask on gave the token or the password."""
+
+
+def credentials(args: Any, environ: Any = None, ask: Callable[[str], str] | None = None) -> tuple[str | None, str | None, str | None]:
+    """(token, user, password) to log in with: what follows the URL when something does,
+    otherwise the environment (``ZABBIX_API_TOKEN``, with ``--login`` ``ZABBIX_PASSWORD``),
+    otherwise *ask* (the terminal, without echo; None when there is none to ask on).
+
+    The command line is the last place for a secret: every account of the machine reads it
+    in the process list while the script runs. It is still taken, for the calls people have
+    in their notes."""
+    environ = os.environ if environ is None else environ
+    if len(args.credentials) == 2:
+        return None, args.credentials[0], args.credentials[1]
+    if len(args.credentials) == 1:
+        return args.credentials[0], None, None
+    variable, prompt = ("ZABBIX_PASSWORD", f"Password of {args.login}: ") if args.login is not None \
+        else ("ZABBIX_API_TOKEN", "Zabbix API token: ")
+    secret = environ.get(variable) or (ask(prompt) if ask is not None else "")
+    if not secret:
+        raise NoCredentials(f"set {variable}, or run the script on a terminal to be asked")
+    return (None, args.login, secret) if args.login is not None else (secret, None, None)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = arguments(argv)
+    import getpass
+    try:
+        token, login, password = credentials(args, ask=getpass.getpass if sys.stdin.isatty() else None)
+    except NoCredentials as exc:
+        print(f"restore_trigger_macros.py: no API token and no password: {exc}.", file=sys.stderr)
+        return 2
     from audit_get_contracts_live import Api
-    if len(args.credentials) == 1:
-        api = Api(args.url, args.credentials[0], None, None)
-    else:
-        api = Api(args.url, None, args.credentials[0], args.credentials[1])
+    api = Api(args.url, token, login, password)
     try:
         left = run(api.call, api.version, days=args.days, user=args.user, restore=args.restore)
     except NobodyByThatName as exc:
@@ -693,7 +911,8 @@ def _main() -> int:
     try:
         return main()
     except Exception as exc:
-        print(f"restore_trigger_macros.py: stopped, {type(exc).__name__}: {str(exc)[:300]}", file=sys.stderr)
+        # the text may be what Zabbix answered: printed as text (see _shown)
+        print(f"restore_trigger_macros.py: stopped, {type(exc).__name__}: {_shown(str(exc)[:300])}", file=sys.stderr)
         return 2
 
 

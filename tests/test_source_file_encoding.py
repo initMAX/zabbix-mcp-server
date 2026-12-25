@@ -41,16 +41,25 @@ class TestSourceFileNotUtf8(unittest.TestCase):
     def test_descriptor_closed_exactly_once(self):
         path = self._file("t.yaml", b"x: \xed\n")
         real_close = os.close
+        real_fdopen = os.fdopen
         calls = []
+        wrapped = []
 
         def spy(fd):
             calls.append(fd)
             return real_close(fd)
 
-        with mock.patch("os.close", side_effect=spy):
+        def spy_fdopen(fd, *args, **kwargs):
+            wrapped.append(fd)
+            return real_fdopen(fd, *args, **kwargs)
+
+        with mock.patch("os.close", side_effect=spy), mock.patch("os.fdopen", side_effect=spy_fdopen):
             with self.assertRaises(ValueError):
                 _resolve_source_file({"source_file": path}, allowed_import_dirs=[self.dir])
-        self.assertEqual(calls, [], "the file object closes the descriptor; a second os.close is one too many")
+        # (os.close is still called for the directory the file is opened from)
+        self.assertEqual(len(wrapped), 1)
+        self.assertNotIn(wrapped[0], calls,
+                         "the file object closes the descriptor; a second os.close is one too many")
 
     def test_not_a_regular_file_still_refused_and_closed(self):
         sub = os.path.join(self.dir, "sub")

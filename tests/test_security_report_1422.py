@@ -174,6 +174,7 @@ class TestTheConsentBelongsToTheBrowserThatLoggedIn(unittest.TestCase):
         params = AuthorizationParams(state="s", scopes=["*"], code_challenge="x" * 43,
                                      redirect_uri=redirect, redirect_uri_provided_explicitly=True)
         self.pending = _PendingAuthorization(client, params)
+        self.provider._clients["c"] = client       # a code is minted for a registered client only
         self.provider.stash_pending("req1", self.pending)
 
     def _login(self):
@@ -181,11 +182,15 @@ class TestTheConsentBelongsToTheBrowserThatLoggedIn(unittest.TestCase):
                                                   Form(username="op", password=PASSWORD), "10.0.0.1", self.config)
         self.assertEqual(response.status_code, 200)
         cookie = next(v for k, v in response.raw_headers if k == b"set-cookie").decode()
+        # the consent page carries a value of its own, sent back with Allow
+        import re
+        self.form_token = re.search(r'name="consent_token" value="([^"]+)"', response.body.decode()).group(1)
         return response, cookie
 
     def _consent(self, nonce, ip="10.0.0.2"):
-        return oauth_login._handle_consent_step(self.provider, self.pending, "req1",
-                                                Form(action="allow", scope=["*"]), ip, nonce)
+        return oauth_login._handle_consent_step(
+            self.provider, self.pending, "req1",
+            Form(action="allow", scope=["*"], consent_token=getattr(self, "form_token", "")), ip, nonce)
 
     def test_the_login_sets_a_cookie_that_scripts_and_other_sites_cannot_use(self):
         _, cookie = self._login()
@@ -841,8 +846,11 @@ class TestAnOperatorsTokensStayWithinTheOperatorsRights(unittest.TestCase):
     def test_every_handler_that_changes_a_token_uses_it(self):
         import inspect
         from zabbix_mcp.admin.views import tokens
-        for handler in (tokens.token_create, tokens.token_detail, tokens.token_revoke, tokens.token_regenerate):
+        for handler in (tokens.token_create, tokens.token_detail):
             self.assertIn("_beyond_role(session.role", inspect.getsource(handler), handler.__name__)
+        # the whole token, not its scopes alone (tests/test_security_report_1511.py)
+        for handler in (tokens.token_detail, tokens.token_revoke, tokens.token_regenerate):
+            self.assertIn("_above_role(session.role", inspect.getsource(handler), handler.__name__)
 
 
 class TestToolsCheckWhatTheyReadAndWrite(unittest.TestCase):

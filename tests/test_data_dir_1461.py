@@ -279,9 +279,11 @@ class TestThePortalWritesUnderTheDirectoryInForce(_Portal):
         self.assert_everything_under(self.home)
         self.assertEqual(sorted(p.name for p in self.default.iterdir()), [], "nothing in the usual directory")
         mode = lambda path: stat.S_IMODE(path.stat().st_mode)  # noqa: E731
-        self.assertEqual(mode(self.home / "tls"), 0o750)
-        self.assertEqual(mode(self.home / "templates"), 0o750)
-        self.assertEqual(mode(self.home / "state"), 0o750)
+        # next to config.toml the group is the primary group of whoever runs
+        # the server, not the service group of the installer: owner only
+        self.assertEqual(mode(self.home / "tls"), 0o700)
+        self.assertEqual(mode(self.home / "templates"), 0o700)
+        self.assertEqual(mode(self.home / "state"), 0o700)
         self.assertEqual(mode(self.home / "tls" / "key.pem"), 0o600)
 
     def test_a_template_made_there_is_one_the_engine_renders(self):

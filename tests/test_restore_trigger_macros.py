@@ -905,7 +905,7 @@ class TestTheCommandLine(unittest.TestCase):
         self._refused("http://z", "token", "--days")
         self._refused("http://z", "token", "--days", "x")
         self._refused("http://z", "token", "--days", "0")
-        self._refused("http://z")                                   # no credentials
+        self._refused("http://z", "token", "--login", "Admin")      # a password is not given beside --login
         self._refused("http://z", "a", "b", "c")
 
     def test_an_error_is_not_something_left(self):

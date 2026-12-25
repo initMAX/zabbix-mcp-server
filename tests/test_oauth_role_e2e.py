@@ -38,6 +38,12 @@ from tests.test_oauth_e2e import (
 )
 
 
+def _consent_token(page: str) -> str:
+    """The value the consent page carries in a hidden field; Allow sends it back."""
+    import re
+    return re.search(r'name="consent_token" value="([^"]+)"', page).group(1)
+
+
 def _rpc(body):
     """Unwrap a JSON or SSE-framed JSON-RPC response body."""
     if isinstance(body, dict):
@@ -133,7 +139,7 @@ verify_ssl = false
             "request_id": request_id, "username": f"{role}1", "password": self.users[role]})
         self.assertEqual(status, 200, body[:200])
         status, _b, headers = _http_post_form(f"{self.base}/oauth/login",
-            [("request_id", request_id), ("step", "consent"), ("action", "allow")]
+            [("request_id", request_id), ("step", "consent"), ("consent_token", _consent_token(body)), ("action", "allow")]
             + [("scope", s) for s in scopes])
         self.assertEqual(status, 302, _b[:300])
         code = parse_qs(urlparse(headers.get("location") or headers.get("Location")).query)["code"][0]

@@ -17,6 +17,8 @@
 
 """Atomic config.toml write-back with comment preservation."""
 
+import contextlib
+import errno
 import os
 import signal
 import tempfile
@@ -146,7 +148,82 @@ def load_config_document(config_path: str | Path) -> "tomlkit.TOMLDocument":
     with _config_lock:
         path = _validate_config_path(Path(config_path))
         with open(path, "r", encoding="utf-8") as f:
-            return tomlkit.load(f)
+            doc = tomlkit.load(f)
+        _stamp(doc, path)
+        return doc
+
+
+class ConfigChangedError(RuntimeError):
+    """config.toml was saved by another request between the load and the save of this one."""
+
+
+#: config file (resolved path) -> how many times this process has saved it
+_SAVE_COUNT: dict[str, int] = {}
+
+
+def _file_state(path: Path) -> tuple[int, int, int] | None:
+    """What tells one content of *path* from the next: time of the last write,
+    size and inode. None when the file cannot be looked at."""
+    try:
+        status = os.stat(path)
+    except OSError:
+        return None
+    return (status.st_mtime_ns, status.st_size, status.st_ino)
+
+
+def _stamp(doc: object, path: Path) -> None:
+    """Note on *doc* which save of *path* it was read after, and what the file
+    looked like then (see _check_stamp)."""
+    try:
+        doc._zmcp_loaded = (str(path), _SAVE_COUNT.get(str(path), 0), _file_state(path))  # type: ignore[attr-defined]
+    except AttributeError:
+        pass  # a document that takes no attribute is saved unchecked, as before
+
+
+def _check_stamp(doc: object, path: Path) -> None:
+    """Refuse to save a document that is older than the file.
+
+    A save writes the whole file. A document that was loaded before somebody
+    else's save still holds what that save removed (a deleted token, a
+    deleted user, a revoked client) and would write it back. The portal and
+    the MCP endpoint save from different threads, so this can happen within
+    one process; the request that comes second is refused and can be repeated.
+    """
+    loaded = getattr(doc, "_zmcp_loaded", None)
+    if loaded is not None and loaded[0] == str(path) and loaded[1] != _SAVE_COUNT.get(str(path), 0):
+        raise ConfigChangedError(
+            "config.toml was changed by another request at the same moment; nothing was written. Try again.")
+    # The same for a change made outside this process (an editor, the
+    # installer) between the load and the save: the count above knows the
+    # saves of this process only, and the older document was written over
+    # what somebody had just removed by hand.
+    if (loaded is not None and loaded[0] == str(path) and len(loaded) > 2 and loaded[2] is not None
+            and _file_state(path) not in (None, loaded[2])):
+        raise ConfigChangedError(
+            "config.toml was changed outside the portal while this was being saved; nothing was written. "
+            "Open the page again and repeat the change.")
+
+
+@contextlib.contextmanager
+def config_transaction(config_path: str | Path):
+    """Load config.toml, hand the document to the caller and save it, as one step.
+
+    ``with config_transaction(path) as doc: ...`` holds the lock from the load
+    to the save, so no other save of this process can come in between. An
+    exception in the block leaves the file as it was, and a block that changes
+    nothing writes nothing. The running server is told after the lock is
+    released (its reload takes locks of its own).
+    """
+    _require_tomlkit()
+    with _config_lock:
+        doc = load_config_document(config_path)
+        loaded = doc.as_string()
+        yield doc
+        if doc.as_string() == loaded:
+            return
+        state = _before_write(config_path)
+        _save_config_document(config_path, doc)
+    _notify_written(config_path, state)
 
 
 #: config file (resolved path) -> what to call after it was written. The
@@ -197,6 +274,45 @@ def _notify_written(config_path: str | Path, state: object = None) -> None:
         logger.exception("Applying the saved configuration failed")
 
 
+#: Errors of the temporary file or of its rename that mean "this file cannot be
+#: replaced, but it may be written": a config.toml that is one bind-mounted
+#: file (Docker: EXDEV, EBUSY) or sits in a directory the service may not
+#: write to (EACCES, EPERM, EROFS). Only these take the direct write. Any
+#: other error (ENOSPC, EDQUOT, EFBIG, EIO ...) fails the save.
+_DIRECT_WRITE_ERRNOS = frozenset({errno.EXDEV, errno.EBUSY, errno.EACCES, errno.EPERM, errno.EROFS})
+
+
+def _write_in_place(path: Path, content: bytes) -> None:
+    """Write *content* over config.toml where the file cannot be replaced.
+
+    The file is not emptied first: it is overwritten from the start and cut
+    to the new length after the last byte is written, so a write that fails
+    on a full disk has not given up the blocks of the previous content. When
+    the write fails, the previous bytes are put back and the error is raised.
+    """
+    with open(path, "r+b") as f:
+        previous = f.read()
+        try:
+            f.seek(0)
+            f.write(content)
+            f.flush()
+            f.truncate(len(content))
+            os.fsync(f.fileno())
+        except OSError as exc:
+            try:
+                f.seek(0)
+                f.write(previous)
+                f.flush()
+                f.truncate(len(previous))
+                os.fsync(f.fileno())
+            except OSError as again:
+                logger.critical("Config save failed (%s) and the previous content of %s could not be "
+                                "put back (%s): check the file before the next restart", exc, path, again)
+                raise exc from again
+            logger.error("Config save failed, the previous content of %s was put back: %s", path, exc)
+            raise
+
+
 def save_config_document(config_path: str | Path, doc: "tomlkit.TOMLDocument") -> None:
     """Atomically save a tomlkit document back to config.toml.
 
@@ -223,6 +339,7 @@ def _save_config_document(config_path: str | Path, doc: "tomlkit.TOMLDocument") 
         original_mode = original_stat.st_mode
 
         content = tomlkit.dumps(doc)
+        _check_stamp(doc, path)
 
         # Try atomic write (temp + rename), fallback to direct write
         # (rename fails on Docker bind mounts / cross-device)
@@ -239,17 +356,22 @@ def _save_config_document(config_path: str | Path, doc: "tomlkit.TOMLDocument") 
             os.rename(tmp_path, str(path))
             tmp_path = None
             logger.info("Config saved atomically: %s", path)
-        except OSError:
-            # Atomic rename failed (cross-device mount) — fall back to direct write
+        except OSError as exc:
             if fd is not None:
                 os.close(fd)
             if tmp_path is not None and os.path.exists(tmp_path):
-                os.unlink(tmp_path)
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(content)
-                f.flush()
-                os.fsync(f.fileno())
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_path)
+            if exc.errno not in _DIRECT_WRITE_ERRNOS:
+                # A full disk, a quota, an I/O error: the direct write would
+                # meet the same error after it had cut the only copy short.
+                # The save fails and config.toml stays as it was.
+                logger.error("Config not saved, %s left as it was: %s", path, exc)
+                raise
+            _write_in_place(path, content.encode("utf-8"))
             logger.info("Config saved (direct write): %s", path)
+        _SAVE_COUNT[str(path)] = _SAVE_COUNT.get(str(path), 0) + 1
+        _stamp(doc, path)
 
 
 def update_config_section(config_path: str | Path, section: str, data: dict) -> None:
@@ -259,15 +381,13 @@ def update_config_section(config_path: str | Path, section: str, data: dict) -> 
     Creates the section if it doesn't exist.
     """
     _require_tomlkit()
-    doc = load_config_document(config_path)
+    with config_transaction(config_path) as doc:
+        if section not in doc:
+            doc.add(section, tomlkit.table())
 
-    if section not in doc:
-        doc.add(section, tomlkit.table())
+        for key, value in data.items():
+            doc[section][key] = value
 
-    for key, value in data.items():
-        doc[section][key] = value
-
-    save_config_document(config_path, doc)
     logger.info("Updated config section [%s] with keys: %s", section, list(data.keys()))
 
 
@@ -282,22 +402,23 @@ def add_config_table(config_path: str | Path, section: str, key: str, data: dict
     "pise to key i kdyz je to name").
     """
     _require_tomlkit()
-    doc = load_config_document(config_path)
+    # one step from the load to the save: a registration of an OAuth client
+    # runs in a thread of its own, and its save of an older document wrote
+    # back what the portal had removed in between
+    with config_transaction(config_path) as doc:
+        if section not in doc:
+            doc.add(section, tomlkit.table())
 
-    if section not in doc:
-        doc.add(section, tomlkit.table())
+        if key in doc[section]:
+            raise ValueError(f"'{key}' already exists. Pick a different name.")
 
-    if key in doc[section]:
-        raise ValueError(f"'{key}' already exists. Pick a different name.")
+        sub_table = tomlkit.table()
+        for k, v in data.items():
+            sub_table.add(k, v)
 
-    sub_table = tomlkit.table()
-    for k, v in data.items():
-        sub_table.add(k, v)
-
-    # Assigned, not .add(): tomlkit hands out [section.*] tables that are not
-    # adjacent in the file as a proxy that has no add().
-    doc[section][key] = sub_table
-    save_config_document(config_path, doc)
+        # Assigned, not .add(): tomlkit hands out [section.*] tables that are not
+        # adjacent in the file as a proxy that has no add().
+        doc[section][key] = sub_table
     logger.info("Added config table [%s.%s]", section, key)
 
 
@@ -318,24 +439,29 @@ def rename_table_header(doc: "tomlkit.TOMLDocument", section: str, old: str, new
     expected = [(new if k == old else k, v) for k, v in before.pop(section, {}).items()]
     if list(after.pop(section, {}).items()) != expected or after != before:
         return None
+    if hasattr(doc, "_zmcp_loaded"):
+        renamed._zmcp_loaded = doc._zmcp_loaded  # the same file, read at the same moment
     return renamed
 
 
 def remove_config_table(config_path: str | Path, section: str, key: str) -> None:
     """Remove a sub-table. Example: remove_config_table(path, "tokens", "my_token")"""
     _require_tomlkit()
-    doc = load_config_document(config_path)
+    with _config_lock:
+        doc = load_config_document(config_path)
 
-    if section not in doc:
-        logger.warning("Section [%s] not found in config, nothing to remove", section)
-        return
+        if section not in doc:
+            logger.warning("Section [%s] not found in config, nothing to remove", section)
+            return
 
-    if key not in doc[section]:
-        logger.warning("Key '%s' not found in [%s], nothing to remove", key, section)
-        return
+        if key not in doc[section]:
+            logger.warning("Key '%s' not found in [%s], nothing to remove", key, section)
+            return
 
-    del doc[section][key]
-    save_config_document(config_path, doc)
+        del doc[section][key]
+        state = _before_write(config_path)
+        _save_config_document(config_path, doc)
+    _notify_written(config_path, state)
     logger.info("Removed config table [%s.%s]", section, key)
 
 

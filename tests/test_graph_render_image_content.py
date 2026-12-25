@@ -71,6 +71,7 @@ class TestGraphRenderResult(unittest.TestCase):
             return _Answer(body, content_type)
         with patch("zabbix_mcp.api.extensions.urllib.request.urlopen", side_effect=fake_urlopen), \
                 patch.object(self.mgr, "_get_client", return_value=object()), \
+                patch.object(self.mgr, "call", return_value=[{"graphid": "42"}]), \
                 patch.object(self.mgr, "get_version", return_value="7.0.0"), \
                 patch("zabbix_mcp.server._STDIO_ALLOW_RAW_JSON", True):
             res = asyncio.run(self.mcp.call_tool("graph_render", args))

@@ -51,6 +51,128 @@ MAX_LOGO_SIZE = 5 * 1024 * 1024  # 5 MB
 MAX_TLS_SIZE = 100 * 1024  # 100 KB
 
 
+# The logo is drawn into every report. A file of a few kilobytes can still
+# ask for a picture of gigabytes (a PNG that says it is 60000 x 60000 pixels,
+# an SVG whose <use> elements copy each other), and each report then pays for
+# it in the process that also serves MCP. A logo is a few hundred pixels wide;
+# a print-quality one a few thousand.
+#: pixels of a PNG or JPEG logo (width x height), and of one side
+MAX_LOGO_PIXELS = 40_000_000
+MAX_LOGO_SIDE = 20_000
+#: elements of an SVG logo as written, and after every reference in it
+#: (<use href="#id">, fill="url(#id)") is followed; a detailed logo has a few thousand
+MAX_SVG_ELEMENTS = 100_000
+MAX_SVG_EXPANDED_ELEMENTS = 1_000_000
+
+
+def _png_size(content: bytes) -> tuple[int, int] | None:
+    """(width, height) from the header chunk of a PNG, or None when it has none."""
+    if len(content) < 24 or content[12:16] != b"IHDR":
+        return None
+    return int.from_bytes(content[16:20], "big"), int.from_bytes(content[20:24], "big")
+
+
+def _jpeg_size(content: bytes) -> tuple[int, int] | None:
+    """(width, height) from the frame header of a JPEG, or None when none is found."""
+    position, end = 2, len(content)
+    while position + 4 <= end:
+        if content[position] != 0xFF:
+            # bytes that belong to no segment: a decoder skips them, so does this
+            position = content.find(b"\xff", position)
+            if position < 0:
+                return None
+            continue
+        marker = content[position + 1]
+        if marker == 0xFF:                      # fill bytes before a marker
+            position += 1
+            continue
+        if marker in (0x01, *range(0xD0, 0xDA)):  # markers without a segment
+            position += 2
+            continue
+        if marker == 0xDA:                      # the picture data starts: no frame header came before it
+            return None
+        length = int.from_bytes(content[position + 2:position + 4], "big")
+        if length < 2:
+            return None
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            if position + 9 > end:
+                return None
+            height = int.from_bytes(content[position + 5:position + 7], "big")
+            width = int.from_bytes(content[position + 7:position + 9], "big")
+            return width, height
+        position += 2 + length
+    return None
+
+
+def _raster_size_problem(size: tuple[int, int] | None) -> str | None:
+    if size is None:
+        # no header a decoder could take a size from: nothing is drawn from such a file
+        return None
+    width, height = size
+    if width > MAX_LOGO_SIDE or height > MAX_LOGO_SIDE or width * height > MAX_LOGO_PIXELS:
+        return (f"The picture is {width} x {height} pixels, which is more than a logo may have "
+                f"({MAX_LOGO_PIXELS // 1_000_000} million pixels, {MAX_LOGO_SIDE} a side). Upload a smaller one.")
+    return None
+
+
+_SVG_URL_REFERENCE = re.compile(r"url\(\s*[\"']?#([^\"')\s]+)")
+
+
+def _svg_size_problem(root) -> str | None:
+    """Why the SVG under *root* is more than a logo: too many elements, as
+    written or once every reference is followed, or None."""
+    elements = list(root.iter())
+    if len(elements) > MAX_SVG_ELEMENTS:
+        return (f"The SVG file has {len(elements)} elements; a logo may have {MAX_SVG_ELEMENTS}. "
+                "Simplify the picture and upload again.")
+    by_id: dict = {}
+    for element in elements:
+        ident = element.get("id")
+        if ident and ident not in by_id:
+            by_id[ident] = element
+    # what each element draws besides itself: its children, and what it refers to
+    links: dict = {}
+    for element in elements:
+        targets = list(element)
+        for name, value in element.attrib.items():
+            if name.rsplit("}", 1)[-1] == "href" and value.startswith("#"):
+                target = by_id.get(value[1:])
+                if target is not None:
+                    targets.append(target)
+            elif "url(" in value:
+                for ident in _SVG_URL_REFERENCE.findall(value):
+                    target = by_id.get(ident)
+                    if target is not None:
+                        targets.append(target)
+        links[element] = targets
+    # the size of each element with everything it draws, children first; an
+    # element met again while it is still being counted refers to itself
+    sizes: dict = {}
+    open_elements: set = set()
+    stack = [(root, False)]
+    while stack:
+        element, counted = stack.pop()
+        if counted:
+            open_elements.discard(element)
+            sizes[element] = min(1 + sum(sizes[target] for target in links[element]), MAX_SVG_EXPANDED_ELEMENTS + 1)
+            continue
+        if element in sizes:
+            continue
+        if element in open_elements:
+            return "The SVG file has an element that refers to itself. Only a plain picture is accepted."
+        open_elements.add(element)
+        stack.append((element, True))
+        for target in links[element]:
+            if target in open_elements:
+                return "The SVG file has an element that refers to itself. Only a plain picture is accepted."
+            if target not in sizes:
+                stack.append((target, False))
+    if sizes[root] > MAX_SVG_EXPANDED_ELEMENTS:
+        return ("The SVG file repeats its elements (<use>, patterns) more than a million times when it is drawn. "
+                "Simplify the picture and upload again.")
+    return None
+
+
 def _image_problem(ext: str, content: bytes) -> str | None:
     """Why *content* is not the image its extension says, or None.
 
@@ -58,9 +180,13 @@ def _image_problem(ext: str, content: bytes) -> str | None:
     report logo, and so was an SVG with a script in it.
     """
     if ext == ".png":
-        return None if content.startswith(b"\x89PNG\r\n\x1a\n") else "The file is not a PNG image."
+        if not content.startswith(b"\x89PNG\r\n\x1a\n"):
+            return "The file is not a PNG image."
+        return _raster_size_problem(_png_size(content))
     if ext in (".jpg", ".jpeg"):
-        return None if content.startswith(b"\xff\xd8\xff") else "The file is not a JPEG image."
+        if not content.startswith(b"\xff\xd8\xff"):
+            return "The file is not a JPEG image."
+        return _raster_size_problem(_jpeg_size(content))
     if ext == ".gif":
         return None if content[:6] in (b"GIF87a", b"GIF89a") else "The file is not a GIF image."
     if ext == ".webp":
@@ -73,8 +199,11 @@ def _image_problem(ext: str, content: bytes) -> str | None:
 _SVG_ACTIVE = (
     (re.compile(r"<\s*script", re.IGNORECASE), "a <script> element"),
     (re.compile(r"<\s*foreignObject", re.IGNORECASE), "a <foreignObject> element"),
-    # inside a tag only: text such as "once = twice" is not an attribute
-    (re.compile(r"<[^>]*[\s\"'/]on[a-z]+\s*=", re.IGNORECASE), "an event handler attribute (on...=)"),
+    # inside a tag only: text such as "once = twice" is not an attribute.
+    # "[^<>]*" and not "[^>]*": it finds the same files (a tag that holds a
+    # second "<" is found from that one), but a file of "<" without ">" is no
+    # longer read to its end once for every "<" in it.
+    (re.compile(r"<[^<>]*[\s\"'/]on[a-z]+\s*=", re.IGNORECASE), "an event handler attribute (on...=)"),
     (re.compile(r"j\s*a\s*v\s*a\s*s\s*c\s*r\s*i\s*p\s*t\s*:", re.IGNORECASE), "a javascript: URL"),
 )
 
@@ -107,7 +236,37 @@ def _svg_problem(content: bytes) -> str | None:
         return f"The file is not a valid SVG (XML error: {exc})."
     if root.tag.rsplit("}", 1)[-1].lower() != "svg":
         return "The file is not an SVG image (its root element is not <svg>)."
-    return None
+    return _svg_size_problem(root)
+
+
+_STYLE_OPEN = re.compile(r"<style", re.IGNORECASE)
+_STYLE_CLOSE = re.compile(r"</style>", re.IGNORECASE)
+
+
+def _without_active_style_blocks(svg_text: str) -> str:
+    """*svg_text* without the <style> blocks that hold "javascript:" or "expression(".
+
+    One pass over the text. As one pattern ("<style[^>]*>[\\s\\S]*?</style>")
+    every <style> that is never closed was followed to the end of the file,
+    which took hours for a file of 5 MB made of them.
+    """
+    kept: list[str] = []
+    position = 0
+    while True:
+        opening = _STYLE_OPEN.search(svg_text, position)
+        if opening is None:
+            break
+        tag_end = svg_text.find(">", opening.end())
+        closing = _STYLE_CLOSE.search(svg_text, tag_end + 1) if tag_end != -1 else None
+        if closing is None:
+            break  # nothing is closed from here on: there is no block left
+        block = svg_text[opening.start():closing.end()].lower()
+        kept.append(svg_text[position:opening.start()])
+        if "javascript:" not in block and "expression(" not in block:
+            kept.append(svg_text[opening.start():closing.end()])
+        position = closing.end()
+    kept.append(svg_text[position:])
+    return "".join(kept)
 
 
 _PEM_BLOCK = re.compile(r"-----BEGIN ([A-Z0-9 ]+)-----")
@@ -150,6 +309,13 @@ def _sanitize_filename(filename: str) -> str:
     return name
 
 
+def _logged_name(filename: str) -> str:
+    """The file name as the audit log and a message show it: the safe form, and
+    short. The name is the client's text; as it was sent, one refused upload
+    wrote a row of tens of kilobytes."""
+    return _sanitize_filename(filename[:1024])[:100]
+
+
 def _validate_extension(filename: str, allowed: set[str]) -> str | None:
     """Return the lowered extension if allowed, else None."""
     ext = Path(filename).suffix.lower()
@@ -185,16 +351,16 @@ async def upload_logo(request: Request) -> Response:
 
     # Validate extension
     if _validate_extension(filename, LOGO_EXTENSIONS) is None:
-        logger.warning("Logo upload: invalid extension '%s' by %s", filename, session.user)
+        logger.warning("Logo upload: invalid extension '%s' by %s", _logged_name(filename), session.user)
         write_audit("upload_rejected", user=session.user, target_type="logo",
-                     details={"filename": filename, "reason": "invalid_extension"}, ip=client_ip)
-        return admin_app.flash_redirect("/settings", f"Invalid file type: {filename}. Allowed: PNG, JPG, SVG.", "danger")
+                     details={"filename": _logged_name(filename), "reason": "invalid_extension"}, ip=client_ip)
+        return admin_app.flash_redirect("/settings", f"Invalid file type: {_logged_name(filename)}. Allowed: PNG, JPG, SVG.", "danger")
 
     # Validate size
     if len(content) > MAX_LOGO_SIZE:
         logger.warning("Logo upload: file too large (%d bytes) by %s", len(content), session.user)
         write_audit("upload_rejected", user=session.user, target_type="logo",
-                     details={"filename": filename, "reason": "file_too_large", "size": len(content)}, ip=client_ip)
+                     details={"filename": _logged_name(filename), "reason": "file_too_large", "size": len(content)}, ip=client_ip)
         return admin_app.flash_redirect("/settings", "File too large (max 5 MB).", "danger")
 
     if len(content) == 0:
@@ -205,9 +371,9 @@ async def upload_logo(request: Request) -> Response:
     # The content has to be what the extension says
     problem = _image_problem(ext, content)
     if problem:
-        logger.warning("Logo upload: content refused for '%s' by %s: %s", filename, session.user, problem)
+        logger.warning("Logo upload: content refused for '%s' by %s: %s", _logged_name(filename), session.user, problem)
         write_audit("upload_rejected", user=session.user, target_type="logo",
-                     details={"filename": filename, "reason": "invalid_content"}, ip=client_ip)
+                     details={"filename": _logged_name(filename), "reason": "invalid_content"}, ip=client_ip)
         return admin_app.flash_redirect("/settings", f"Logo not uploaded. {problem}", "danger")
 
     # SVG security: strip dangerous content using layered sanitization
@@ -226,7 +392,7 @@ async def upload_logo(request: Request) -> Response:
         # Remove javascript: URLs
         svg_text = _re.sub(r"(?:href|xlink:href|src)\s*=\s*(?:\"javascript:[^\"]*\"|'javascript:[^']*')", "", svg_text, flags=_re.IGNORECASE)
         # Remove <style> blocks containing javascript/expression
-        svg_text = _re.sub(r"<style[^>]*>[\s\S]*?</style>", lambda m: m.group(0) if "javascript:" not in m.group(0).lower() and "expression(" not in m.group(0).lower() else "", svg_text, flags=_re.IGNORECASE)
+        svg_text = _without_active_style_blocks(svg_text)
         # Remove data: URIs except safe image types
         svg_text = _re.sub(r"(?:href|xlink:href|src)\s*=\s*\"data:(?!image/(?:png|jpeg|gif|svg\+xml))[^\"]*\"", "", svg_text, flags=_re.IGNORECASE)
         content = svg_text.encode("utf-8")
@@ -242,11 +408,14 @@ async def upload_logo(request: Request) -> Response:
     if _logo_would_replace_a_foreign_file(dest, admin_app.config_path):
         logger.warning("Logo upload: %s exists and is not the current logo; refused (%s)", dest, session.user)
         write_audit("upload_rejected", user=session.user, target_type="logo",
-                     details={"filename": filename, "reason": "file_exists"}, ip=client_ip)
+                     details={"filename": _logged_name(filename), "reason": "file_exists"}, ip=client_ip)
         return admin_app.flash_redirect(
             "/settings",
             f"Logo not uploaded: a file {safe_name} already exists in {ASSETS_DIR} and is not the current logo. "
             "Upload the logo under another file name.", "danger")
+
+    previous = _current_logo_in_assets(admin_app.config_path)
+    existed = dest.exists() or dest.is_symlink()
 
     try:
         _paths.ensure_dir(ASSETS_DIR, _paths.SUBDIR_MODES["assets"])
@@ -254,6 +423,8 @@ async def upload_logo(request: Request) -> Response:
         logger.info("Logo saved: %s (%d bytes) by %s", dest, len(content), session.user)
     except OSError as e:
         logger.error("Failed to save logo %s: %s", dest, e)
+        if not existed:
+            _remove_logo_file(dest)        # a file cut short by a full disk is not left behind
         return admin_app.flash_redirect("/settings", f"Failed to save file: {e}", "danger")
 
     # Update config.toml
@@ -267,12 +438,54 @@ async def upload_logo(request: Request) -> Response:
             save_config_document(admin_app.config_path, doc)
         except Exception as e:
             logger.error("Failed to update config with logo path: %s", e)
+            if not existed:
+                # no entry of config.toml names this file: left behind, every
+                # failed attempt under a new name kept another 5 MB
+                _remove_logo_file(dest)
+                return admin_app.flash_redirect(
+                    "/settings", f"Logo not uploaded: config.toml could not be updated ({e}).", "danger")
             return admin_app.flash_redirect("/settings", f"File saved but config update failed: {e}", "warning")
+        # The logo this one takes the place of. Nothing names it any more, and
+        # kept, every upload under a new file name added up to 5 MB to the
+        # file system config.toml is on.
+        try:
+            replaced = previous is not None and not os.path.samefile(previous, dest)
+        except OSError:
+            replaced = False
+        if replaced:
+            _remove_logo_file(previous)
 
     write_audit("upload_logo", user=session.user, target_type="logo",
                  details={"filename": safe_name, "path": str(dest), "size": len(content)}, ip=client_ip)
 
     return admin_app.flash_redirect("/settings", f"Logo uploaded: {safe_name}")
+
+
+def _current_logo_in_assets(config_path: str) -> Path | None:
+    """The logo config.toml names, when it is a file of the assets directory
+    itself (an upload put it there). A logo kept anywhere else was put there
+    by hand and is never removed by an upload."""
+    try:
+        doc = load_config_document(config_path) if TOMLKIT_AVAILABLE else {}
+        current = str((doc.get("server") or {}).get("report_logo") or "")
+        if not current:
+            return None
+        path = Path(current)
+        if path.is_symlink() or not path.is_file():
+            return None
+        if path.parent.resolve() != ASSETS_DIR.resolve():
+            return None
+        return ASSETS_DIR / path.name
+    except Exception:  # noqa: BLE001 - when in doubt nothing is removed
+        return None
+
+
+def _remove_logo_file(path: Path) -> None:
+    try:
+        path.unlink()
+        logger.info("Logo file removed: %s", path)
+    except OSError as e:
+        logger.warning("Logo file %s could not be removed: %s", path, e)
 
 
 def _logo_would_replace_a_foreign_file(dest: Path, config_path: str) -> bool:
@@ -304,16 +517,16 @@ async def upload_tls_cert(request: Request) -> Response:
 
     # Validate extension
     if _validate_extension(filename, TLS_CERT_EXTENSIONS) is None:
-        logger.warning("TLS cert upload: invalid extension '%s' by %s", filename, session.user)
+        logger.warning("TLS cert upload: invalid extension '%s' by %s", _logged_name(filename), session.user)
         write_audit("upload_rejected", user=session.user, target_type="tls_cert",
-                     details={"filename": filename, "reason": "invalid_extension"}, ip=client_ip)
-        return admin_app.flash_redirect("/settings", f"Invalid file type: {filename}. Allowed: PEM, CRT.", "danger")
+                     details={"filename": _logged_name(filename), "reason": "invalid_extension"}, ip=client_ip)
+        return admin_app.flash_redirect("/settings", f"Invalid file type: {_logged_name(filename)}. Allowed: PEM, CRT.", "danger")
 
     # Validate size
     if len(content) > MAX_TLS_SIZE:
         logger.warning("TLS cert upload: file too large (%d bytes) by %s", len(content), session.user)
         write_audit("upload_rejected", user=session.user, target_type="tls_cert",
-                     details={"filename": filename, "reason": "file_too_large", "size": len(content)}, ip=client_ip)
+                     details={"filename": _logged_name(filename), "reason": "file_too_large", "size": len(content)}, ip=client_ip)
         return admin_app.flash_redirect("/settings", "File too large (max 100 KB).", "danger")
 
     if len(content) == 0:
@@ -322,9 +535,9 @@ async def upload_tls_cert(request: Request) -> Response:
 
     problem = _tls_cert_problem(content)
     if problem:
-        logger.warning("TLS cert upload: content refused for '%s' by %s", filename, session.user)
+        logger.warning("TLS cert upload: content refused for '%s' by %s", _logged_name(filename), session.user)
         write_audit("upload_rejected", user=session.user, target_type="tls_cert",
-                     details={"filename": filename, "reason": "invalid_content"}, ip=client_ip)
+                     details={"filename": _logged_name(filename), "reason": "invalid_content"}, ip=client_ip)
         return admin_app.flash_redirect("/settings", f"Certificate not uploaded. {problem}", "danger")
 
     dest = TLS_DIR / "cert.pem"
@@ -388,16 +601,16 @@ async def upload_tls_key(request: Request) -> Response:
 
     # Validate extension
     if _validate_extension(filename, TLS_KEY_EXTENSIONS) is None:
-        logger.warning("TLS key upload: invalid extension '%s' by %s", filename, session.user)
+        logger.warning("TLS key upload: invalid extension '%s' by %s", _logged_name(filename), session.user)
         write_audit("upload_rejected", user=session.user, target_type="tls_key",
-                     details={"filename": filename, "reason": "invalid_extension"}, ip=client_ip)
-        return admin_app.flash_redirect("/settings", f"Invalid file type: {filename}. Allowed: PEM, KEY.", "danger")
+                     details={"filename": _logged_name(filename), "reason": "invalid_extension"}, ip=client_ip)
+        return admin_app.flash_redirect("/settings", f"Invalid file type: {_logged_name(filename)}. Allowed: PEM, KEY.", "danger")
 
     # Validate size
     if len(content) > MAX_TLS_SIZE:
         logger.warning("TLS key upload: file too large (%d bytes) by %s", len(content), session.user)
         write_audit("upload_rejected", user=session.user, target_type="tls_key",
-                     details={"filename": filename, "reason": "file_too_large", "size": len(content)}, ip=client_ip)
+                     details={"filename": _logged_name(filename), "reason": "file_too_large", "size": len(content)}, ip=client_ip)
         return admin_app.flash_redirect("/settings", "File too large (max 100 KB).", "danger")
 
     if len(content) == 0:
@@ -406,9 +619,9 @@ async def upload_tls_key(request: Request) -> Response:
 
     problem = _tls_key_problem(content)
     if problem:
-        logger.warning("TLS key upload: content refused for '%s' by %s", filename, session.user)
+        logger.warning("TLS key upload: content refused for '%s' by %s", _logged_name(filename), session.user)
         write_audit("upload_rejected", user=session.user, target_type="tls_key",
-                     details={"filename": filename, "reason": "invalid_content"}, ip=client_ip)
+                     details={"filename": _logged_name(filename), "reason": "invalid_content"}, ip=client_ip)
         return admin_app.flash_redirect("/settings", f"Private key not uploaded. {problem}", "danger")
 
     dest = TLS_DIR / "key.pem"

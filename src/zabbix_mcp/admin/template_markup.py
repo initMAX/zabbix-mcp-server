@@ -36,7 +36,31 @@ import re
 
 # Elements that run script or load another document.
 _ELEMENTS = ("script", "iframe", "frame", "frameset", "object", "embed", "applet", "base", "portal")
-_ELEMENT = re.compile(r"<\s*/?\s*(" + "|".join(_ELEMENTS) + r")(?=[\s/>]|$)", re.IGNORECASE)
+# The white space before the name is written so that it matches in one way only:
+# with "\s*/?\s*" a "<" followed by a long run of spaces was tried in every
+# split of the run, which took hours for a template of a megabyte.
+_ELEMENT = re.compile(r"<\s*(?:/\s*)?(" + "|".join(_ELEMENTS) + r")(?=[\s/>]|$)", re.IGNORECASE)
+# <meta http-equiv="refresh"> sends whatever shows the template (the editor's
+# canvas, which is a frame on the portal's own page) to another address. Other
+# <meta> tags (charset, viewport) are part of an ordinary page and stay.
+# Looked for in two steps, a <meta and then the attribute anywhere after it:
+# as one pattern that ran from the "<" to the attribute over "[^<>]", a ">"
+# inside a quoted value in front of it (content="a>b") ended the search, while a
+# browser reads on to the end of the tag. The white space around the quote is
+# written so that it matches in one way only: as "\s*[\"']?\s*" a long run of
+# spaces after the "=" was split in every way (two seconds for 20 000 spaces,
+# hours for a megabyte).
+_META = re.compile(r"<\s*meta(?=[\s/])", re.IGNORECASE)
+_HTTP_EQUIV_REFRESH = re.compile(r"http-equiv\s*=\s*(?:[\"']\s*)?refresh", re.IGNORECASE)
+#: Longer text is not looked at and counts as refused. The figure is the size
+#: past which the portal renders no template (template_render.MAX_TEMPLATE_CHARS).
+MAX_CHECKED_CHARS = 8 * 1024 * 1024
+TOO_LONG = "a template too long to check"
+
+
+def _meta_refresh(text: str) -> bool:
+    meta = _META.search(text)
+    return bool(meta and _HTTP_EQUIV_REFRESH.search(text, meta.end()))
 # Event handlers, attributes that carry a document or an action of their own, and
 # GrapesJS's data-gjs-* attributes: the editor turns them into component properties,
 # and data-gjs-script becomes a script it runs in its canvas.
@@ -51,10 +75,14 @@ def unsafe_markup(content: str) -> list[str]:
     """What in *content* is refused (empty when nothing is), for the message."""
     found: list[str] = []
     text = str(content or "")
+    if len(text) > MAX_CHECKED_CHARS:
+        return [TOO_LONG]
     for match in _ELEMENT.finditer(text):
         name = f"<{match.group(1).lower()}>"
         if name not in found:
             found.append(name)
+    if _meta_refresh(text) or _meta_refresh(html.unescape(text)):
+        found.append("<meta http-equiv=refresh>")
     for match in _ATTRIBUTE.finditer(text):
         name = f"{match.group(1).lower()}="
         if name not in found:
@@ -71,5 +99,8 @@ def refusal(content: str) -> str | None:
     found = unsafe_markup(content)
     if not found:
         return None
+    if found == [TOO_LONG]:
+        return (f"The template is too large ({len(str(content))} characters; the limit is {MAX_CHECKED_CHARS}). "
+                "Shorten it, for example by embedding smaller images.")
     return ("A report template may not contain markup that runs script or loads another "
             "document (reports never run script): " + ", ".join(found) + ". Remove it and save again.")

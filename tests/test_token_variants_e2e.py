@@ -41,6 +41,12 @@ LEGACY = "variants-legacy-auth-token-0123456789"
 PASSWORDS = {"operator": "Operator_Pass_2026!", "viewer": "Viewer_Pass_2026!"}
 
 
+def _consent_token(page: str) -> str:
+    """The value the consent page carries in a hidden field; Allow sends it back."""
+    import re
+    return re.search(r'name="consent_token" value="([^"]+)"', page).group(1)
+
+
 def _rpc(body):
     if isinstance(body, dict):
         return body
@@ -125,7 +131,7 @@ class _Stack:
         assert status == 200, body[:200]
         status, body, headers = _http_post_form(
             f"{self.base}/oauth/login",
-            [("request_id", request_id), ("step", "consent"), ("action", "allow")] + [("scope", s) for s in scopes])
+            [("request_id", request_id), ("step", "consent"), ("consent_token", _consent_token(body)), ("action", "allow")] + [("scope", s) for s in scopes])
         assert status == 302, body[:300]
         code = parse_qs(urlparse(headers.get("location") or headers.get("Location")).query)["code"][0]
         status, body, _ = _http_post_form(f"{self.base}/token", {

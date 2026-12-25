@@ -64,7 +64,7 @@ Zabbix 5.0 and 5.2 have no API tokens (introduced in 5.4) and are out of upstrea
 - Authorization Code grant + PKCE S256 (mandatory; non-PKCE clients refused at startup)
 - RFC 8707 audience binding: every issued access token's `aud` is bound to `[server].public_url`; tokens issued for one MCP deployment cannot be replayed against another
 - Dynamic client registration (RFC 7591) - off via `[oauth].dynamic_registration_enabled = false` if you do not want untrusted callers registering clients
-- Login rate limit on `/oauth/login`: 5 failed attempts per client address per 5-minute rolling window (the same limits as the admin portal `/login`)
+- Login rate limit on `/oauth/login`: 5 failed attempts per client address per 5-minute rolling window, counted together with the admin portal `/login`, and 500 per account from all addresses (`[limits].login_failures_per_account`)
 - Login uses the existing `[admin.users.*]` table (scrypt-hashed) - no second identity store
 - Authorization codes are one-shot, 10-minute TTL, in-memory
 - Refresh tokens rotated on each use (OAuth 2.1 §4.3.1)
@@ -164,10 +164,10 @@ The route is served outside the MCP endpoint's `TransportSecuritySettings`, so i
 
 Both are off until switched on. See [docs/TELEMETRY.md](docs/TELEMETRY.md) for every series and attribute.
 
-- **`GET /metrics` needs a token with `allow_metrics`.** The answer names every MCP token and OAuth client with its call counts, so another token gets 403 and a request without one 401, also on a server without authentication. Only an admin of the portal can give a token that right.
+- **`GET /metrics` needs a token with `allow_metrics`.** The answer names every MCP token and OAuth client with its call counts, so another token gets 403 and a request without one 401, also on a server without authentication. Only an admin of the portal can give a token that right, and only an admin can edit, revoke or regenerate a token that has it (since v1.51.1; in v1.51 an operator could when the token's scopes were within the operator's).
 - **What is never in `/metrics` or in an export:** tool arguments, answers, token values, addresses, paths, lists of hosts or recipients, headers, keys and passwords. The settings series carry switches, numeric limits and seven fixed choices only.
 - **Exported log records** carry the server's own messages. The text of an exception raised by another library is left out (its type and stack are sent), because such a text can quote a request. The record of a refused request follows the `telemetry_logs` switch of the token it belongs to.
-- **Leaving a token or an OAuth client out of the export** is for an admin of the portal only; an operator sees the switches greyed out.
+- **Leaving a token or an OAuth client out of the export** is for an admin of the portal only; an operator sees the switches greyed out, and a copy of a token made by an operator starts with every signal included (since v1.51.1).
 - **`protocol = "grpc+tls"` stays encrypted** whatever `OTEL_EXPORTER_OTLP_INSECURE` says. With `"https"` and `"grpc+tls"` the collector's certificate is checked, against `certificate_file` when one is set.
 - **The collector receives who called which tool and when.** Send it to a collector you trust as much as the audit log.
 - **An admin of the portal can read the environment of the server process.** A value with `${ENV_VAR}` (a telemetry header, a Zabbix API token, the SMTP password) is resolved by the server and sent to the address the same admin sets. This is how secrets are kept out of `config.toml`, and it means the portal admin role is as trusted as a shell account of the service user: keep secrets of other applications out of the environment of `zabbix-mcp-server`. Operators and viewers cannot change these settings.
@@ -186,14 +186,15 @@ Fixes, security fixes included, are released as a new version; older versions ar
 
 | Version | Supported |
 |---|---|
-| 1.51 (latest) | Yes |
-| 1.30 - 1.50 | Upgrade to the latest version |
+| 1.51.1 (latest) | Yes |
+| 1.30 - 1.51 | Upgrade to the latest version |
 | < 1.30 | No |
 
 Releases that fixed a privately reported vulnerability (other releases carry smaller hardening too, see the Security sections of the changelog):
 
 | Fixed in | Who should upgrade from an older version |
 |---|---|
+| 1.51.1 | Every installation with the admin portal or with OAuth enabled; installations with operator accounts first |
 | 1.42.2 | Installations with operator accounts in the admin portal, OAuth, `[admin.ai]` with a server key, or tokens limited to reading |
 | 1.37.3 | Installations with `[oauth] enabled = true` |
 

@@ -32,6 +32,7 @@ from zabbix_mcp.admin.config_writer import (
     TOMLKIT_AVAILABLE,
 )
 from zabbix_mcp.admin.audit_writer import write_audit
+from zabbix_mcp.admin.log_text import has_control_characters, log_safe
 from zabbix_mcp.config import TOOL_GROUPS
 from zabbix_mcp.token_store import TokenStore
 
@@ -252,6 +253,77 @@ def _not_scope_names(scopes) -> list[str]:
     return [str(s)[:40] for s in (scopes or []) if not _SCOPE_NAME_RE.match(str(s))]
 
 
+#: Scope names of one token. There are about a hundred names to choose from
+#: (the tool groups and the tool prefixes), so no token needs more.
+MAX_TOKEN_SCOPES = 1000
+
+
+def _scope_list(names) -> tuple[list[str], str | None]:
+    """*names* without repeats, and the error when there are too many.
+
+    The list was stored as typed. Every tool call of the token expands it, one
+    entry at a time, so "monitoring" written ninety thousand times became a
+    list of millions on the MCP event loop for each call.
+    """
+    scopes = list(dict.fromkeys(str(name) for name in names))
+    if len(scopes) > MAX_TOKEN_SCOPES:
+        return [], f"Scopes: at most {MAX_TOKEN_SCOPES} names are accepted (you entered {len(scopes)})."
+    return scopes, None
+
+
+def _name_problem(name: str) -> str | None:
+    """Why *name* cannot be the name of a token, or None."""
+    # Cap token name at 100 chars - prevents the token list table
+    # layout breaking on extreme input (reported 2026-04-17 with a
+    # 5000-char name that pushed the Delete button off-screen).
+    if len(name) > 100:
+        return f"Token name must be 100 characters or fewer (you entered {len(name)})."
+    # a line break inside a name started a new line wherever the name was logged
+    if has_control_characters(name):
+        return "Token name must not contain line breaks, tabs or other control characters."
+    return None
+
+
+def tokens_created_by(admin_app, username: str) -> list[str]:
+    """The ids of the usable tokens whose secret *username* was shown.
+
+    A bearer token is not tied to the portal account that made it: it keeps
+    working when that account is deleted, disabled, demoted or given a new
+    password. They are not revoked by themselves (a token of a CI job would
+    stop with the colleague who set it up); the admin is told which ones
+    there are and decides.
+    """
+    from datetime import datetime, timezone
+    from zabbix_mcp.token_store import parse_expiry
+    found: list[str] = []
+    now = datetime.now(timezone.utc)
+    for token in admin_app.token_store.list_tokens():
+        if token.created_by != username or token.revoked:
+            continue
+        if token.expires_at:
+            try:
+                if parse_expiry(token.expires_at) <= now:
+                    continue
+            except (ValueError, TypeError):
+                pass  # a date nobody can read: listed, the admin looks at it
+        found.append(token.id)
+    return sorted(found)
+
+
+#: Token ids one message names; the audit row holds all of them.
+NOTE_TOKENS_SHOWN = 8
+
+
+def created_tokens_note(token_ids: list[str]) -> str:
+    """The sentence about *token_ids* for the message after a user was changed ("" for none)."""
+    if not token_ids:
+        return ""
+    shown = ", ".join(token_ids[:NOTE_TOKENS_SHOWN]) + (
+        f" and {len(token_ids) - NOTE_TOKENS_SHOWN} more" if len(token_ids) > NOTE_TOKENS_SHOWN else "")
+    return (f" This user created {len(token_ids)} token(s) that still work: {shown}. "
+            "Review them under Tokens: revoke or regenerate those that should not.")
+
+
 def _beyond_role(role: str, scopes) -> list[str]:
     """The scopes of a token that *role* may not hand out (empty when all are within it).
 
@@ -269,6 +341,44 @@ def _beyond_role(role: str, scopes) -> list[str]:
     for group in cap:
         allowed.update(TOOL_GROUPS.get(group, []))
     return [s for s in (scopes or ["*"]) if s not in allowed]
+
+
+def _above_role(role: str, token) -> bool:
+    """Whether *token* is one that *role* may not edit, revoke or regenerate.
+
+    A viewer changes nothing. Anybody else is held to what the role may hand
+    out: the scopes (:func:`_beyond_role`) and the rights only an admin gives,
+    which is ``allow_metrics``. Looking at the scopes alone let an operator
+    regenerate a metrics token with monitoring scopes and read GET /metrics
+    with the new secret, or lift its address list.
+    """
+    if role == "admin":
+        return False
+    if role != "operator":      # a viewer, and any role this portal does not know
+        return True
+    if getattr(token, "allow_metrics", False):
+        return True
+    return bool(_beyond_role(role, token.scopes))
+
+
+def _stored_above_role(role: str, table) -> bool:
+    """The same question asked of a ``[tokens.<id>]`` table just read from config.toml.
+
+    The handlers decide on the token store, which is as old as its last load.
+    A right written into the file since then (by hand, by another process)
+    is in the table that is about to be saved and not in the store, so it is
+    asked again right before the write.
+    """
+    if role == "admin":
+        return False
+    if role != "operator":      # a viewer, and any role this portal does not know
+        return True
+    from zabbix_mcp.config import parse_bool
+    if parse_bool(table.get("allow_metrics"), False) is not False:   # set, or not a boolean at all
+        return True
+    scopes = table.get("scopes")
+    return bool(_beyond_role(role, list(scopes) if isinstance(scopes, (list, tuple)) else None))
+
 
 def _role_scope_cap(role: str) -> list[str]:
     """The scope groups *role* may put on a token, for the form's default
@@ -292,7 +402,7 @@ async def token_list(request: Request) -> Response:
         # the tokens this role may edit, duplicate, revoke or regenerate: the
         # page offered all of that on every token and the handler then refused
         "manageable_token_ids": [t.id for t in tokens
-                                 if session.role != "viewer" and not _beyond_role(session.role, t.scopes)],
+                                 if not _above_role(session.role, t)],
     })
 
 
@@ -301,7 +411,7 @@ async def token_create(request: Request) -> Response:
     session = admin_app.require_auth(request)
     if not session:
         return RedirectResponse("/login", status_code=303)
-    if session.role == "viewer":
+    if session.role not in ("admin", "operator"):
         return admin_app.refuse(session, "/tokens", "operator")
 
     # Capture return_to so the form (and any error re-renders) can pass
@@ -333,7 +443,8 @@ async def token_create(request: Request) -> Response:
                 ctx["form_allow_report"] = bool(getattr(src, "allow_report", True))
                 ctx["form_allow_report_email"] = bool(getattr(src, "allow_report_email", False))
                 ctx["form_allow_metrics"] = bool(getattr(src, "allow_metrics", False))
-                ctx["telemetry_values"] = telemetry_values(src)
+                # leaving a token out of the export is an admin's decision, also for a copy
+                ctx["telemetry_values"] = telemetry_values(src if session.role == "admin" else None)
                 # what is greyed out is not in the form: the copy takes it from its source
                 ctx["duplicated_from"] = src.id
                 ctx["form_timezone"] = getattr(src, "timezone", None) or ""
@@ -351,6 +462,9 @@ async def token_create(request: Request) -> Response:
     return_to = _safe_return_to(str(form.get("return_to", return_to) or return_to))
     name = str(form.get("name", "")).strip()
     copied_from = admin_app.token_store.get_token(str(form.get("_duplicated_from", "") or ""))
+    # the switches an operator cannot set are not taken from another token either:
+    # a copy of a token an admin left out of the export would be left out too
+    telemetry_source = copied_from if session.role == "admin" else None
     # Re-render context that preserves what the operator already typed
     # so a validation failure does not wipe the whole form.
     def _err(msg: str) -> Response:
@@ -366,7 +480,7 @@ async def token_create(request: Request) -> Response:
             "form_allow_report": "allow_report" in form,
             "form_allow_report_email": "allow_report_email" in form,
             "form_allow_metrics": "allow_metrics" in form,
-            "telemetry_values": telemetry_values(copied_from, telemetry_submitted(form, session.role)),
+            "telemetry_values": telemetry_values(telemetry_source, telemetry_submitted(form, session.role)),
             "duplicated_from": copied_from.id if copied_from is not None else "",
             "form_scopes": str(form.get("scopes", "") or ""),
             "form_allowed_servers": str(form.get("allowed_servers", "") or ""),
@@ -378,11 +492,9 @@ async def token_create(request: Request) -> Response:
 
     if not name:
         return _err("Name is required.")
-    # Cap token name at 100 chars - prevents the token list table
-    # layout breaking on extreme input (reported 2026-04-17 with a
-    # 5000-char name that pushed the Delete button off-screen).
-    if len(name) > 100:
-        return _err(f"Token name must be 100 characters or fewer (you entered {len(name)}).")
+    name_problem = _name_problem(name)
+    if name_problem:
+        return _err(name_problem)
     # Display-name uniqueness - matches the same check on the edit
     # path. Two tokens with the same visible name (different ids)
     # render ambiguously in the list.
@@ -398,6 +510,9 @@ async def token_create(request: Request) -> Response:
         scopes = form.getlist("scopes")
     if not scopes:
         scopes = ["*"]
+    scopes, scopes_problem = _scope_list(scopes)
+    if scopes_problem:
+        return _err(scopes_problem)
     if _not_scope_names(scopes):
         return _err("Scopes: only tool group and tool names are accepted (lower-case words, or * for all).")
     beyond = _beyond_role(session.role, scopes)
@@ -496,6 +611,8 @@ async def token_create(request: Request) -> Response:
         "scopes": list(scopes),
         "read_only": read_only,
         "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        # who was shown the secret (see tokens_created_by)
+        "created_by": session.user,
     }
     token_data["allowed_servers"] = allowed_servers
     if allowed_ips:
@@ -514,7 +631,7 @@ async def token_create(request: Request) -> Response:
         token_data["allow_report_email"] = True
     if allow_metrics:
         token_data["allow_metrics"] = True
-    for signal, included in telemetry_values(copied_from, telemetry_submitted(form, session.role)).items():
+    for signal, included in telemetry_values(telemetry_source, telemetry_submitted(form, session.role)).items():
         if not included:
             token_data[f"telemetry_{signal}"] = False
     if timezone_name:
@@ -524,7 +641,7 @@ async def token_create(request: Request) -> Response:
         add_config_table(admin_app.config_path, "tokens", token_id, token_data)
         # Reload token store
         _reload_tokens(admin_app)
-        logger.info("Token '%s' created by %s", name, session.user)
+        logger.info("Token '%s' created by %s", log_safe(name), session.user)
         client_ip = request.client.host if request.client else ""
         write_audit("token_create", user=session.user, target_type="token", target_id=token_id, ip=client_ip)
     except Exception as e:
@@ -561,16 +678,17 @@ async def token_detail(request: Request) -> Response:
     if not token:
         return admin_app.flash_redirect("/tokens", "That token does not exist (any more). These are the tokens there are.", "warning")
 
-    if request.method == "POST" and session.role == "viewer":
+    may_change = session.role in ("admin", "operator")
+    if request.method == "POST" and not may_change:
         # it fell through to the page as if the save had simply done nothing
         return admin_app.refuse(session, f"/tokens/{token_id}", "operator")
-    if request.method == "POST" and session.role != "viewer" and _beyond_role(session.role, token.scopes):
+    if request.method == "POST" and _above_role(session.role, token):
         return admin_app.flash_redirect(
             f"/tokens/{token_id}",
-            f"This token has scopes your role ({session.role}) cannot hand out; only an admin can change it.",
+            f"This token has rights your role ({session.role}) cannot hand out; only an admin can change it.",
             "danger",
         )
-    if request.method == "POST" and session.role != "viewer":
+    if request.method == "POST" and may_change:
         form = await request.form()
 
         # Concurrent-edit guard: GET embedded the config.toml mtime in
@@ -594,8 +712,9 @@ async def token_detail(request: Request) -> Response:
         updates = {}
         name = str(form.get("name", "")).strip()
         if name:
-            if len(name) > 100:
-                return _invalid(f"Token name must be 100 characters or fewer (you entered {len(name)}).")
+            name_problem = _name_problem(name)
+            if name_problem:
+                return _invalid(name_problem)
             # Display-name uniqueness across tokens - without this two
             # tokens can end up with the same visible name (different
             # ids, same label), which renders ambiguously in the list.
@@ -611,6 +730,9 @@ async def token_detail(request: Request) -> Response:
             scopes = [s.strip() for s in scopes_raw.split(",") if s.strip()]
         else:
             scopes = form.getlist("scopes")
+        scopes, scopes_problem = _scope_list(scopes)
+        if scopes_problem:
+            return _invalid(scopes_problem)
         if scopes and _not_scope_names(scopes):
             return _invalid("Scopes: only tool group and tool names are accepted (lower-case words, or * for all).")
         if scopes:
@@ -703,6 +825,13 @@ async def token_detail(request: Request) -> Response:
             # Read current, merge updates
             doc = load_config_document(admin_app.config_path)
             tokens_section = doc.get("tokens", {})
+            if token_id in tokens_section and _stored_above_role(session.role, tokens_section[token_id]):
+                _reload_tokens(admin_app)
+                return admin_app.flash_redirect(
+                    f"/tokens/{token_id}",
+                    f"This token has rights your role ({session.role}) cannot hand out; only an admin can change it.",
+                    "danger",
+                )
             if token_id in tokens_section:
                 for k, v in updates.items():
                     tokens_section[token_id][k] = v
@@ -781,7 +910,7 @@ def _render_detail(admin_app, request: Request, session, token, form=None, error
             ctx["usage_30d"] = stats.summary(now - 30 * 86400, now, caller=clean_id(token_id))["total"]
     except Exception:  # noqa: BLE001 - the page works without the numbers
         logger.debug("Usage of token %s not read", token_id, exc_info=True)
-    ctx["can_manage"] = session.role != "viewer" and not _beyond_role(session.role, token.scopes)
+    ctx["can_manage"] = not _above_role(session.role, token)
     ctx["role_scope_cap"] = _role_scope_cap(session.role)
     return admin_app.render("tokens/detail.html", request, ctx)
 
@@ -789,16 +918,19 @@ def _render_detail(admin_app, request: Request, session, token, form=None, error
 async def token_revoke(request: Request) -> Response:
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
-    if not session or session.role == "viewer":
+    if not session or session.role not in ("admin", "operator"):
         return admin_app.refuse(session, "/tokens", "operator")
 
     token_id = request.path_params["token_id"]
     existing = admin_app.token_store.get_token(token_id)
-    if existing is not None and _beyond_role(session.role, existing.scopes):
+    if existing is not None and _above_role(session.role, existing):
         return admin_app.flash_redirect("/tokens", "Only an admin can change this token.", "danger")
     try:
         doc = load_config_document(admin_app.config_path)
         tokens_section = doc.get("tokens", {})
+        if token_id in tokens_section and _stored_above_role(session.role, tokens_section[token_id]):
+            _reload_tokens(admin_app)
+            return admin_app.flash_redirect("/tokens", "Only an admin can change this token.", "danger")
         if token_id in tokens_section:
             # the token store's reading: a quoted "false" is revoked, and so
             # is anything that is no spelling of a boolean
@@ -835,14 +967,14 @@ async def token_regenerate(request: Request) -> Response:
     """
     admin_app = request.app.state.admin_app
     session = admin_app.require_auth(request)
-    if not session or session.role == "viewer":
+    if not session or session.role not in ("admin", "operator"):
         return admin_app.refuse(session, "/tokens", "operator")
 
     token_id = request.path_params["token_id"]
     token = admin_app.token_store.get_token(token_id)
     if not token:
         return admin_app.flash_redirect("/tokens", f"Token '{token_id}' not found.", "danger")
-    if _beyond_role(session.role, token.scopes):
+    if _above_role(session.role, token):
         # a new secret for a wider token would hand it to whoever asked
         return admin_app.flash_redirect("/tokens", "Only an admin can regenerate this token.", "danger")
 
@@ -852,7 +984,12 @@ async def token_regenerate(request: Request) -> Response:
         tokens_section = doc.get("tokens", {})
         if token_id not in tokens_section:
             return admin_app.flash_redirect("/tokens", f"Token '{token_id}' not in config.", "danger")
+        if _stored_above_role(session.role, tokens_section[token_id]):
+            _reload_tokens(admin_app)
+            return admin_app.flash_redirect("/tokens", "Only an admin can regenerate this token.", "danger")
         tokens_section[token_id]["token_hash"] = token_hash
+        # the new secret is shown to this user, and to nobody else any more
+        tokens_section[token_id]["created_by"] = session.user
         from zabbix_mcp.admin.config_writer import save_config_document
         save_config_document(admin_app.config_path, doc)
         _reload_tokens(admin_app)
@@ -880,27 +1017,20 @@ async def token_delete(request: Request) -> Response:
 
     token_id = request.path_params["token_id"]
     try:
+        was_legacy = _is_legacy(admin_app, [token_id])
         remove_config_table(admin_app.config_path, "tokens", token_id)
+        legacy_note = _forget_auth_token(admin_app, session.user) if was_legacy else ""
         _reload_tokens(admin_app)
         logger.info("Token '%s' deleted by %s", token_id, session.user)
         client_ip = request.client.host if request.client else ""
         write_audit("token_delete", user=session.user, target_type="token", target_id=token_id, ip=client_ip)
-        try:
-            nothing_left = (admin_app.token_store.token_count == 0
-                            and not getattr(getattr(admin_app.config, "oauth", None), "enabled", False))
-        except Exception:
-            nothing_left = False
-        if nothing_left:
+        open_note = _open_after_restart(admin_app)
+        if open_note:
             # No token, no OAuth: the next start wires no authentication at all
             return admin_app.flash_redirect(
-                "/tokens",
-                f"Token '{token_id}' deleted. That was the last token: every client is refused now, and "
-                "after the next restart the MCP endpoint accepts requests WITHOUT authentication. "
-                "Create a token before restarting.",
-                "warning",
-            )
-        return admin_app.flash_redirect(
-            "/tokens", *admin_app.saved_message(f"Token '{token_id}' deleted.", session.user))
+                "/tokens", f"Token '{token_id}' deleted.{legacy_note} {open_note}", "warning")
+        message, kind = admin_app.saved_message(f"Token '{token_id}' deleted.{legacy_note}", session.user)
+        return admin_app.flash_redirect("/tokens", message, kind)
     except Exception as e:
         logger.error("Failed to delete token: %s", e)
         return admin_app.flash_redirect("/tokens", f"Failed to delete token: {e}", "danger")
@@ -939,6 +1069,7 @@ async def token_bulk_delete(request: Request) -> Response:
             return admin_app.flash_redirect("/tokens", "No tokens section in config.", "danger")
         deleted: list[str] = []
         missing: list[str] = []
+        was_legacy = _is_legacy(admin_app, ids)
         for tid in ids:
             if tid in tokens_section:
                 del tokens_section[tid]
@@ -946,18 +1077,87 @@ async def token_bulk_delete(request: Request) -> Response:
             else:
                 missing.append(tid)
         save_config_document(admin_app.config_path, doc)
+        legacy_note = _forget_auth_token(admin_app, session.user) if was_legacy else ""
         _reload_tokens(admin_app)
         client_ip = request.client.host if request.client else ""
         for tid in deleted:
             write_audit("token_delete", user=session.user, target_type="token", target_id=tid, ip=client_ip)
         logger.info("Bulk-deleted %d token(s) by %s: %s", len(deleted), session.user, deleted)
-        msg = f"Deleted {len(deleted)} token(s)."
+        msg = f"Deleted {len(deleted)} token(s).{legacy_note}"
         if missing:
             msg += f" Skipped (not found): {', '.join(missing)}."
+        open_note = _open_after_restart(admin_app)
+        if open_note:
+            return admin_app.flash_redirect("/tokens", f"{msg} {open_note}", "warning")
         return admin_app.flash_redirect("/tokens", *admin_app.saved_message(msg, session.user))
     except Exception as e:
         logger.error("Bulk-delete tokens failed: %s", e)
         return admin_app.flash_redirect("/tokens", f"Bulk-delete failed: {e}", "danger")
+
+
+def _open_after_restart(admin_app) -> str:
+    """The warning for a delete that leaves the server without authentication
+    at its next start, or "" when something is left.
+
+    Decided from config.toml, as the start decides it, and not from the
+    running config: [oauth].enabled is read once at start, so after OAuth was
+    switched off on its page the running value is still true until the
+    restart. Going by it, deleting the last token then gave no warning, and
+    the restart the portal asks for opened the MCP endpoint to everybody.
+    """
+    try:
+        from zabbix_mcp.admin.views.oauth_clients import _authenticated_without_oauth
+        from zabbix_mcp.config import parse_bool
+        doc = load_config_document(admin_app.config_path)
+        if parse_bool((doc.get("oauth") or {}).get("enabled", False), False) is True:
+            return ""
+        if _authenticated_without_oauth(admin_app.config_path, doc):
+            return ""
+    except Exception:  # noqa: BLE001 - the delete itself is done; the page still loads
+        logger.exception("Could not tell whether authentication is left after the delete")
+        return ""
+    if getattr(getattr(admin_app.config, "oauth", None), "enabled", False):
+        now = ("That was the last token and OAuth is switched off in config.toml: OAuth clients are "
+               "served until the restart, and")
+    else:
+        now = "That was the last token: every client is refused now, and"
+    return (f"{now} after the next restart the MCP endpoint accepts requests WITHOUT authentication. "
+            "Create a token before restarting.")
+
+
+def _is_legacy(admin_app, token_ids) -> bool:
+    """Whether one of *token_ids* is the token migrated from [server].auth_token."""
+    for token_id in token_ids:
+        token = admin_app.token_store.get_token(token_id)
+        if token is not None and token.is_legacy:
+            return True
+    return False
+
+
+def _forget_auth_token(admin_app, user: str) -> str:
+    """Take ``auth_token`` out of ``[server]`` after its migrated token was deleted;
+    the sentence for the message, or "" when the file has none.
+
+    The raw value stays in the file after the migration, and a start that
+    finds no token imports it again: the token an admin deleted (after a
+    leak, say) was back with every scope after the next restart, once no
+    other token was left.
+    """
+    try:
+        from zabbix_mcp.admin.config_writer import save_config_document
+        doc = load_config_document(admin_app.config_path)
+        server = doc.get("server")
+        if server is None or "auth_token" not in server:
+            return ""
+        del server["auth_token"]
+        save_config_document(admin_app.config_path, doc)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Could not remove [server].auth_token after the legacy token was deleted: %s", exc)
+        return (" Its source, auth_token in [server] of config.toml, could NOT be removed: remove it by "
+                "hand, or the token is back after a restart that finds no other token.")
+    logger.info("[server].auth_token removed from config.toml by %s (its migrated token was deleted)", user)
+    write_audit("auth_token_remove", user=user, target_type="config", target_id="server.auth_token")
+    return " Its source, auth_token in [server] of config.toml, was removed too, so it does not come back."
 
 
 def _reload_tokens(admin_app) -> None:

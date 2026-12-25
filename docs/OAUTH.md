@@ -400,6 +400,11 @@ canonical URL. A token issued for `https://mcp.alpha.com` cannot be
 replayed against `https://mcp.beta.com` even if both servers share
 their token-store key material.
 
+The refresh token keeps the audience of the grant, so a refreshed token is
+bound to the same address. A client that asks for another address than
+`[server].public_url` is given a token this server refuses; the log names
+the address at its sign-in.
+
 ## Operator role cap on consent
 
 The consent screen renders the per-scope checkboxes pre-ticked
@@ -467,6 +472,64 @@ Individual tool prefixes also work as scopes; e.g. a client granted
 `scopes = ["host", "graph_render"]` sees only `host_*` and
 `graph_render` in `tools/list` (#38) and is denied any other tool
 at runtime.
+
+What a call reaches through its parameters is held to the scopes as well,
+for the two groups that hold credentials and server settings:
+
+- A `select*` parameter (for example `selectMacros` on `host_get`,
+  `selectUsers` on `mediatype_get`) or a nested object of a write (`macros`
+  in `host_create`) that belongs to a family of `users` or `administration`
+  needs that family or group in the token's scopes. So a `monitoring` token
+  reads hosts but not the list of their macros (`selectMacros`, `usermacro_get`);
+  add `usermacro` (or `users`) to allow it. This is about the macro objects,
+  not about every place a macro value shows: Zabbix puts the values of text
+  macros into the trigger names, comments and expressions it expands
+  (`expandDescription`, `expandComment`, `expandExpression` of `trigger_get`),
+  as it does for every Zabbix user who can see the trigger. Secret and vault
+  macros are not expanded there by Zabbix.
+- Selects of every other family stay allowed across groups: a `monitoring`
+  token still reads `selectParentTemplates`, `selectValueMaps`, `selectItems`,
+  `selectTriggers`, `selectInterfaces` and so on.
+- `configuration` is a scope of its own. A token that holds it (or the
+  `administration` group) exports and imports what `configuration_export` and
+  `configuration_import` cover: whole hosts and templates with their items,
+  triggers, graphs, discovery rules, web scenarios, value maps and groups,
+  and media types. An export contains the text values of the user macros of
+  those hosts and templates, and an import writes them (secret macros are
+  exported without their value). So grant `configuration` only to a token
+  that may see and write all of that; the `host`, `template` or `usermacro`
+  scope is not asked for again. Maps, images and (Zabbix 8.0) global regular
+  expressions are families of `administration` themselves and still need
+  their own scope.
+- `zabbix_raw_api_call`, `action_prepare` and `action_confirm` need the
+  `extensions` group (or the name of the tool) in the scopes, on top of the
+  scope of the method they send.
+
+The same parameters are refused for every caller when the family is
+switched off on the server with `[server].disabled_tools`. A `[server].tools`
+list names the tools that are offered: a family it leaves out is kept back in
+a select or an export only when it belongs to the `users` or `administration`
+group (`host_get` with `selectItems` works on a server that lists only
+`host`; `selectMacros` there does not).
+
+`disabled_tools` is held strictly for an export and an import as well, also
+for what they carry without naming it. With a family in `disabled_tools`:
+
+- `configuration_export` of hosts or templates is refused when `usermacro`,
+  `item`, `trigger`, `graph`, `discoveryrule` (or one of the prototype
+  families), `httptest` or `valuemap` is switched off (for templates also
+  `templatedashboard`): the export holds those objects and cannot leave them
+  out.
+- `configuration_import` and `configuration_importcompare` are refused when
+  a rule that is on reaches a family that is switched off: `hosts` or
+  `templates` also reach `usermacro`; a part rule (`items`, `triggers`,
+  `graphs`, `discoveryRules`, `httptests`, `valueMaps`, `templateDashboards`)
+  reaches the family of the part; and every part rule and `templateLinkage`
+  is a write to hosts and templates that exist, so it is refused when `host`
+  or `template` is switched off.
+
+The message names the rule or option and the family. A `[server].tools` list
+and a token scope do not apply these carried parts.
 
 ## Persistence
 

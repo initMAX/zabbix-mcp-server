@@ -108,6 +108,11 @@ log_file = "/var/log/zabbix-mcp/server.log"
 # Option 2 — For Docker — just uncomment this line (do not change the value here,
 #             set the actual token in your .env file):
 # auth_token = "${MCP_AUTH_TOKEN}"
+#
+# An auth_token that refers to a variable and comes out empty (the variable is
+# not set in .env, or set to nothing) is a configuration error over HTTP while
+# nothing else authenticates clients (no [tokens.*], no OAuth): the server does
+# not start. Give it a value or comment the line out.
 
 # Maximum number of Zabbix API calls per minute per client (sliding window).
 # The counter is per token: every client using the same token shares it, and
@@ -547,6 +552,21 @@ compact_output = true
 # Examples:
 #   disabled_tools = ["users", "administration"]
 #   disabled_tools = ["script", "configuration"]
+#
+# A family that is switched off here is switched off for every way to reach it
+# (a family only left out of `tools` is kept back this way when it belongs to
+# the "users" or "administration" group): zabbix_raw_api_call and action_prepare do not send
+# its methods, a select parameter of another tool does not return its objects
+# (selectMacros on host_get with "usermacro" off), a write does not carry them
+# (macros in host_create), and the tools that read it on their own
+# (problem_active_get reads triggers) are not registered.
+# configuration_export and configuration_import are held to it too, also for
+# what they carry without naming it: an export of hosts or templates is refused
+# when "usermacro", "item", "trigger", "graph", "discoveryrule", "httptest" or
+# "valuemap" is switched off (it holds those objects), and an import is refused
+# when a rule that is on writes a family that is switched off; a part rule
+# (items, triggers, templateLinkage ...) is also a write to existing hosts and
+# templates, so it is refused with "host" or "template" switched off.
 
 # ---------------------------------------------------------------------------
 # Custom Report Templates (BETA)
@@ -795,6 +815,195 @@ compact_output = true
 # service_name = "zabbix-mcp-server"
 
 # ---------------------------------------------------------------------------
+# Limits (optional)
+# ---------------------------------------------------------------------------
+# What one request, one caller or one report may take of the server: sizes,
+# deadlines and places in a queue. Every option is optional and shown with
+# its default; the defaults are generous, and the message somebody gets at a
+# limit names it. Raise one when a legitimate use reaches it.
+#
+# A value has to be a whole number in the range given in brackets; anything
+# else, and a name that is not listed here, is refused when the file is
+# loaded. All of them are applied without a restart (a reload, or a save on
+# the Settings page of the admin portal, where the same options are under
+# "Limits").
+
+# [limits]
+#
+# -- Zabbix Answers --------------------------------------------------------
+#
+# Largest answer of the Zabbix API that is read; a larger one is given up
+# and the caller is asked to narrow the call. (MiB, 1 - 65536)
+# zabbix_reply_max_mib = 1024
+#
+# Largest graph image read from the Zabbix frontend by graph_render.
+# (MiB, 1 - 4096)
+# graph_image_max_mib = 32
+#
+# -- Reports ---------------------------------------------------------------
+#
+# Most hosts one report covers; a larger host group is refused before any
+# data is read. (hosts, 1 - 1000000)
+# report_max_hosts = 20000
+#
+# Longest period one report may cover. (days, 1 - 36600)
+# report_max_period_days = 3660
+#
+# Time reading the data of one report from Zabbix may take before the report
+# is given up. (seconds, 60 - 86400)
+# report_fetch_deadline_seconds = 3600
+#
+# Time rendering one report (HTML and PDF) may take before it is stopped.
+# (seconds, 30 - 86400)
+# report_render_deadline_seconds = 1800
+#
+# Largest HTML of one report that is handed to the PDF step. (MiB, 1 - 4096)
+# report_html_max_mib = 128
+#
+# Largest PDF one report may be, when it is rendered and when it is stored
+# for download. (MiB, 1 - 4096)
+# report_pdf_max_mib = 128
+#
+# Address space of the process that renders a report (enforced on Linux).
+# (MiB, 1024 - 1048576)
+# report_render_memory_mib = 8192
+#
+# Reports generated at the same time, from the reading of their data to the
+# PDF; further ones wait for a place. (reports, 1 - 256)
+# report_concurrent_renders = 16
+#
+# Time a report waits for a place before the caller is told to try again.
+# (seconds, 1 - 86400)
+# report_render_wait_seconds = 300
+#
+# Reports of one caller generated at the same time; further ones of that
+# caller wait for a place. (reports, 1 - 256)
+# report_concurrent_per_caller = 8
+#
+# Most table rows one report holds (a network report has one for every
+# interface of every host); a larger one is given up while its data is read.
+# (rows, 1 - 100000000)
+# report_max_rows = 200000
+#
+# -- Template Editor -------------------------------------------------------
+#
+# Time one render of a report template in the portal (preview, check before
+# save) may take. (seconds, 5 - 3600)
+# template_render_deadline_seconds = 30
+#
+# Address space of the process that renders a template in the portal
+# (enforced on Linux). (MiB, 512 - 1048576)
+# template_render_memory_mib = 1024
+#
+# Template renders of the portal at the same time, all users together;
+# further ones wait. (renders, 1 - 256)
+# template_concurrent_renders = 4
+#
+# Largest reply of the AI provider that is read when a template is
+# generated. (MiB, 1 - 1024)
+# ai_reply_max_mib = 32
+#
+# Templates generated with AI at the same time, all users together.
+# (generations, 1 - 256)
+# ai_concurrent_generations = 16
+#
+# Templates one portal user generates with AI at the same time.
+# (generations, 1 - 256)
+# ai_concurrent_generations_per_user = 4
+#
+# -- OAuth -----------------------------------------------------------------
+#
+# Sign-ins of one OAuth client that are in progress at the same time; past
+# it the oldest one expires (it is also bounded by the number for all
+# clients). (sign-ins, 10 - 1000000)
+# oauth_pending_signins_per_client = 5000
+#
+# Sign-ins in progress and authorization codes not yet exchanged, all
+# clients together. (sign-ins, 10 - 1000000)
+# oauth_pending_signins_total = 10000
+#
+# Most OAuth clients that can be registered; past it a new registration is
+# refused until unused clients are removed. (clients, 1 - 100000)
+# oauth_max_clients = 200
+#
+# Client registrations accepted from one address within an hour.
+# (registrations, 1 - 100000)
+# oauth_registrations_per_address_per_hour = 200
+#
+# Access and refresh token pairs one portal user holds; past it that user's
+# oldest client signs in again. (token pairs, 10 - 10000000)
+# oauth_token_pairs_per_user = 20000
+#
+# OAuth access tokens kept for all users together. (tokens, 100 - 10000000)
+# oauth_access_tokens_total = 50000
+#
+# OAuth refresh tokens kept for all users together. (tokens, 100 - 10000000)
+# oauth_refresh_tokens_total = 50000
+#
+# Passwords checked at the same time at an OAuth sign-in; each check takes
+# about 128 MB of memory while it runs. (threads, 1 - 64)
+# oauth_password_check_threads = 2
+#
+# OAuth sign-ins that may wait for a password check; past it a sign-in is
+# answered 503 and asked to try again. (sign-ins, 1 - 100000)
+# oauth_password_checks_waiting = 500
+#
+# -- Sign-In ---------------------------------------------------------------
+#
+# Failed sign-ins against one account from all addresses within 5 minutes
+# before further attempts on it are refused. (failed sign-ins, 5 - 1000000)
+# login_failures_per_account = 500
+#
+# Audit rows written within an hour for failed sign-ins and client
+# registrations from one address; further ones are counted, not written.
+# (rows, 1 - 1000000)
+# audit_rows_before_login_per_address_per_hour = 300
+#
+# Audit rows written within an hour for failed sign-ins and client
+# registrations from all addresses together, so that they cannot push the
+# rows of signed-in actions out of the log. (rows, 1 - 10000000)
+# audit_rows_before_login_per_hour = 3000
+#
+# -- MCP Endpoint ----------------------------------------------------------
+#
+# Requests with a bearer token that is not accepted, from one address within
+# a minute, before that address is answered 429. (requests, 10 - 1000000)
+# bearer_failures_per_address_per_minute = 600
+#
+# Writes one caller has prepared with action_prepare and not yet confirmed.
+# (prepared writes, 1 - 100000)
+# prepared_writes_per_caller = 100
+#
+# Prepared writes waiting for action_confirm, all callers together.
+# (prepared writes, 1 - 1000000)
+# prepared_writes_total = 1000
+#
+# Background tasks (for example report_generate run as a task) one caller
+# holds; it is also bounded by the number for all callers.
+# (tasks, 1 - 100000)
+# tasks_per_caller = 50
+#
+# Background tasks the server holds for all callers together.
+# (tasks, 1 - 100000)
+# tasks_total = 100
+#
+# Largest file read for source_file of a configuration import.
+# (MiB, 1 - 4096)
+# source_file_max_mib = 64
+#
+# Audit rows written per minute for calls of one caller that were refused
+# before they reached Zabbix; further ones are counted, not written.
+# (rows, 1 - 100000)
+# refused_call_audit_rows_per_minute = 60
+#
+# MCP sessions one caller (a token, a portal user signed in with OAuth, or an
+# address on an endpoint without authentication) holds open at the same time;
+# a further one is answered 429 until one is closed or expires. All callers
+# together are bounded at 10000.
+# (sessions, 1 - 1000000)
+# sessions_per_caller = 5000
+
+# ---------------------------------------------------------------------------
 # Admin Portal
 # ---------------------------------------------------------------------------
 # Web-based administration portal for managing MCP tokens, users, report
@@ -862,6 +1071,13 @@ update_check_enabled = true
 #
 # When no [tokens.*] sections exist, the legacy auth_token above is used.
 # When [tokens.*] sections exist, they take precedence over auth_token.
+# The token migrated from auth_token ([tokens.legacy], is_legacy = true)
+# follows it when it was migrated by v1.51.1 or later (the table then holds
+# migrated_from): a new auth_token value replaces its hash at the next
+# restart, unless that token was regenerated in the portal since. A token
+# migrated earlier keeps its value, and the start says so. Removing the
+# auth_token line does not end that token: delete or revoke it in the
+# portal, or remove the [tokens.legacy] table.
 #
 # Generate a token using the installer:
 #   sudo ./deploy/install.sh generate-token <name>
@@ -875,6 +1091,11 @@ update_check_enabled = true
 # name = "My MCP Client"
 # token_hash = "sha256:<hex>"      # SHA-256 hash of the bearer token
 # scopes = ["*"]                   # Tool groups: monitoring, data_collection, alerts, users, administration, or * for all
+#                                  # Objects of "users" and "administration" (macros, users, proxies, ...) are also
+#                                  # not returned through a select parameter of another tool without that scope.
+#                                  # "configuration" (in "administration") is a scope of its own: it exports and imports
+#                                  # whole hosts and templates, with the text values of their user macros. Grant it only
+#                                  # to a token that may see and write them.
 # read_only = true
 # allowed_ips = ["10.0.0.0/24"]   # Optional IP/CIDR whitelist
 # allowed_servers = ["*"]          # Optional: restrict to specific Zabbix servers

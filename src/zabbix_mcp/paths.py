@@ -60,6 +60,13 @@ ENV_VAR = "ZABBIX_MCP_DATA_DIR"
 #: the data subdirectories; a new one is created with this mode (the installer
 #: and the Docker image: tls and templates 0750)
 SUBDIR_MODES = {"templates": 0o750, "assets": 0o755, "tls": 0o750, "state": 0o750}
+# The modes above belong to /etc/zabbix-mcp, which the installer gives to the
+# service user and its group. Anywhere else (a user-mode install keeps the
+# data next to config.toml in the checkout) the group is the primary group of
+# whoever runs the server, "staff" or "users", with other people in it: a
+# directory created there is for the owner alone.
+_SYSTEM_SUBDIR_MODES = dict(SUBDIR_MODES)
+_PRIVATE_SUBDIR_MODE = 0o700
 
 # (module, attribute, how to build it from the base directory)
 _TARGETS = (
@@ -167,6 +174,9 @@ def configure(config_path: str | os.PathLike | None = None) -> Path:
     directory in force and why (one line at every start)."""
     global BASE_DIR
     BASE_DIR, reason, warning = _decide(config_path)
+    private = BASE_DIR != DEFAULT_BASE_DIR
+    for name, mode in _SYSTEM_SUBDIR_MODES.items():
+        SUBDIR_MODES[name] = _PRIVATE_SUBDIR_MODE if private else mode
     if warning:
         logger.warning("%s", warning)
     logger.info("Data directory: %s (%s)", BASE_DIR, reason)

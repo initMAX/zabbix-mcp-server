@@ -48,10 +48,11 @@ OS="$(uname -s)"
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
-info()  { echo -e "\e[1;34m>>>\e[0m $*"; }
-ok()    { echo -e "\e[1;32m>>>\e[0m $*"; }
-warn()  { echo -e "\e[1;33m>>>\e[0m $*"; }
-error() { echo -e "\e[1;31m>>>\e[0m $*" >&2; }
+# only the coloured prefix is a format: the text is printed as it stands
+info()  { printf '\e[1;34m>>>\e[0m %s\n' "$*"; }
+ok()    { printf '\e[1;32m>>>\e[0m %s\n' "$*"; }
+warn()  { printf '\e[1;33m>>>\e[0m %s\n' "$*"; }
+error() { printf '\e[1;31m>>>\e[0m %s\n' "$*" >&2; }
 
 show_help() {
     cat <<HELP
@@ -118,10 +119,135 @@ setup_config() {
         exit 1
     fi
     info "Copying example config to $CONFIG_FILE ..."
-    cp "$example" "$CONFIG_FILE"
+    # For this user only from the first byte on: the file is where the Zabbix
+    # API token goes, and the portal keeps its password and token hashes in it.
+    (umask 077 && cp "$example" "$CONFIG_FILE")
+    chmod 600 "$CONFIG_FILE"
     # Redirect log_file to user-writable path (default /var/log/... requires root)
     sed -i.bak "s|^log_file = .*|log_file = \"${LOG_DIR}/server.log\"|" "$CONFIG_FILE" && rm -f "${CONFIG_FILE}.bak"
     ok "Config created. Edit before starting: $CONFIG_FILE"
+}
+
+# The server listens on 127.0.0.1, and a loopback port is open to every
+# account of the machine: without a token any of them called the MCP tools,
+# and through them used the Zabbix API token of config.toml, a file they
+# cannot read. A config this installer creates therefore gets one MCP token.
+# The file keeps its hash, as the admin portal would write it; the token
+# itself is shown once, at the end of the installation. A config that was
+# already there is not touched.
+#
+# Nothing of the token is an argument of a process, and Python runs isolated
+# (-I): the checkout is the current directory more often than not.
+CLIENT_TOKEN=""
+setup_client_token() {
+    local token=""
+    token=$("$VENV/bin/python" -I - "$CONFIG_FILE" <<'PY'
+import hashlib
+import secrets
+import sys
+from datetime import datetime, timezone
+
+token = "zmcp_" + secrets.token_hex(32)
+created = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+with open(sys.argv[1], "a", encoding="utf-8") as config:
+    config.write(
+        "\n# The MCP token of this installation (deploy/install-user.sh). Clients send it as\n"
+        "# 'Authorization: Bearer <token>'; only its hash is kept here. More tokens, or a new\n"
+        "# one in its place: admin portal, MCP Tokens.\n"
+        "[tokens.local]\n"
+        'name = "Local install"\n'
+        f'token_hash = "sha256:{hashlib.sha256(token.encode()).hexdigest()}"\n'
+        'scopes = ["*"]\n'
+        "read_only = false\n"
+        f'created_at = "{created}"\n'
+    )
+print(token)
+PY
+    ) || token=""
+    if [[ "$token" != zmcp_* ]]; then
+        # never a new installation that listens without a token because this
+        # step failed: the config goes, and the next run starts it again
+        rm -f "$CONFIG_FILE"
+        error "Could not write the MCP token into $CONFIG_FILE. Nothing was started; run the installer again."
+        exit 1
+    fi
+    CLIENT_TOKEN="$token"
+    ok "MCP token created ([tokens.local] in $CONFIG_FILE)"
+}
+
+# A config that was already there is not given a token (it is the owner's
+# file), and an update never touches it. Such a config may have no token at
+# all: it was made before this installer created one, or by hand. The server
+# then takes MCP calls from every account of the machine, and the only word
+# about it was a line in server.log. Said here, on install over an existing
+# config and on every update, until the config asks its clients for something.
+#
+# Read with the TOML parser of the venv; a file that does not parse, or a
+# Python that does not start, says nothing here (the server reports that).
+warn_without_token() {
+    [[ -f "$CONFIG_FILE" ]] || return 0
+    local state=""
+    state=$("$VENV/bin/python" -I - "$CONFIG_FILE" 2>/dev/null <<'PY'
+import sys
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
+with open(sys.argv[1], "rb") as config:
+    doc = tomllib.load(config)
+server = doc.get("server") or {}
+if str(server.get("transport", "stdio")).lower() == "stdio":
+    print("stdio")
+elif any(isinstance(t, dict) and t.get("token_hash") for t in (doc.get("tokens") or {}).values()):
+    print("token")
+elif str(server.get("auth_token") or "").strip() or (doc.get("oauth") or {}).get("enabled") is True:
+    print("token")
+else:
+    print("open")
+PY
+    ) || state=""
+    if [[ "$state" == "open" ]]; then
+        warn "================================================================================"
+        warn "$CONFIG_FILE has no MCP token: the server takes MCP calls WITHOUT"
+        warn "authentication. It listens on this machine only, but every account of this"
+        warn "machine can call its tools, and through them use the Zabbix API token of the"
+        warn "config. Create a token in the admin portal (MCP Tokens), or add [tokens.<id>]"
+        warn "to the config (see config.example.toml), then restart the service."
+        warn "================================================================================"
+    fi
+    return 0
+}
+
+# config.toml holds the Zabbix API token and the portal's password hashes.
+# server.log receives the standard error of the service, which is where the
+# password of the first administrator is printed, and audit.log lies next to
+# it. All of that is for this user alone, whatever the umask of the shell or
+# of the service manager is: the checkout often sits in a home directory that
+# other accounts of the machine can enter.
+#
+# Run on install and on update, so that what an earlier version created is
+# tightened as well. Nothing here stops the run: a file that is not there is
+# skipped, a mode that cannot be set is reported.
+secure_file_modes() {
+    if [[ -f "$CONFIG_FILE" ]]; then
+        chmod 600 "$CONFIG_FILE" || warn "Could not restrict $CONFIG_FILE - run: chmod 600 $CONFIG_FILE"
+    fi
+    if [[ ! -d "$LOG_DIR" ]]; then
+        return 0
+    fi
+    chmod 700 "$LOG_DIR" || warn "Could not restrict $LOG_DIR - run: chmod 700 $LOG_DIR"
+    # The service manager creates a missing server.log with its own umask:
+    # the file is there, with the right mode, before the service starts.
+    if [[ ! -e "$LOG_DIR/server.log" ]]; then
+        (umask 077 && : >> "$LOG_DIR/server.log") || true
+    fi
+    local entry
+    for entry in "$LOG_DIR"/*; do
+        if [[ -f "$entry" && ! -L "$entry" ]]; then
+            chmod 600 "$entry" || warn "Could not restrict $entry - run: chmod 600 $entry"
+        fi
+    done
+    return 0
 }
 
 # --------------------------------------------------------------------------- #
@@ -129,6 +255,7 @@ setup_config() {
 # --------------------------------------------------------------------------- #
 install_launchd() {
     mkdir -p "$LOG_DIR" "$(dirname "$PLIST_FILE")"
+    secure_file_modes
     cat > "$PLIST_FILE" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -195,6 +322,7 @@ restart_launchd() {
 # --------------------------------------------------------------------------- #
 install_systemd_user() {
     mkdir -p "$LOG_DIR" "$(dirname "$SYSTEMD_UNIT_FILE")"
+    secure_file_modes
     cat > "$SYSTEMD_UNIT_FILE" <<UNIT
 [Unit]
 Description=Zabbix MCP Server (user mode)
@@ -262,7 +390,14 @@ do_install() {
     echo
     find_python
     setup_venv
+    local new_config=true
+    [[ -f "$CONFIG_FILE" ]] && new_config=false
     setup_config
+    if $new_config; then
+        setup_client_token
+    else
+        warn_without_token
+    fi
     service_install
     echo
     ok "=== Installation complete ==="
@@ -271,6 +406,12 @@ do_install() {
     echo "  Logs:         $LOG_DIR/server.log"
     echo "  Health check: curl http://127.0.0.1:8080/health"
     echo
+    if [[ -n "$CLIENT_TOKEN" ]]; then
+        echo "  MCP token (shown only now; clients send it as \"Authorization: Bearer <token>\"):"
+        echo "    $CLIENT_TOKEN"
+        echo "  In the client configuration:  \"headers\": {\"Authorization\": \"Bearer <token>\"}"
+        echo
+    fi
     echo "  Edit config, then restart:"
     if [[ "$OS" == "Darwin" ]]; then
         echo "    launchctl kickstart -k gui/\$(id -u)/${PLIST_LABEL}"
@@ -290,6 +431,9 @@ do_update() {
     git -C "$SCRIPT_DIR" pull
     find_python
     setup_venv
+    # before the restart: a server.log the new process opens is already private
+    secure_file_modes
+    warn_without_token
     service_restart
     local new_ver
     new_ver=$("$VENV/bin/zabbix-mcp-server" --version 2>/dev/null || echo "unknown")

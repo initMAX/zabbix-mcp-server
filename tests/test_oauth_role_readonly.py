@@ -33,7 +33,11 @@ from zabbix_mcp.token_store import TokenInfo, check_token_authorization, current
 
 
 def _provider() -> ZmcpOAuthProvider:
-    return ZmcpOAuthProvider(public_url="http://127.0.0.1:1", token_store=None)
+    provider = ZmcpOAuthProvider(public_url="http://127.0.0.1:1", token_store=None)
+    # a token is minted for, and accepted from, a registered client only
+    provider._clients["c"] = OAuthClientInformationFull.model_validate(
+        {"client_id": "c", "redirect_uris": ["http://127.0.0.1:9/cb"]})
+    return provider
 
 
 def _mint(provider, role, scopes=("monitoring",)):
@@ -80,7 +84,7 @@ class TestRoleToReadOnly(unittest.TestCase):
         p = _provider()
         self.assertTrue(_load(p, _mint(p, "").access_token).read_only)
         self.assertTrue(_load(p, _mint(p, "superuser").access_token).read_only)
-        for role, expected in (("viewer", True), ("Viewer", True), ("operator", False), ("ADMIN", False), (None, True)):
+        for role, expected in (("viewer", True), ("Viewer", True), ("operator", False), ("ADMIN", True), ("admin", False), (None, True)):
             with self.subTest(role=role):
                 self.assertEqual(_read_only_for_role(role), expected)
 

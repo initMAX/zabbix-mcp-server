@@ -314,6 +314,7 @@ After the update, verify your templates show up in the admin portal and that `re
 - The `period` argument is limited to a single suffix (`"30d"`, `"7d"`, `"24h"`); explicit `period_from` / `period_to` cannot be passed from the LLM.
 - The `backup` fetcher uses heuristic key/trigger matching - works for common backup tools but may need a `backup_item_key` override for unusual setups (currently only settable from a Python call, not the MCP tool).
 - The visual editor (GrapesJS) covers a fixed set of blocks; complex layouts still require switching to the HTML tab.
+- One report covers at most 20000 hosts and a period of 3660 days; reading its data may take an hour, its HTML may come to 128 MiB and its PDF to 128 MiB. A report holds at most 200000 table rows (a network report has one for every interface). Every report is rendered in a process of its own that is ended after 30 minutes and has a ceiling on its memory; where that process cannot be started, a built-in template is rendered by the server itself and a custom template is refused. 16 reports are generated at the same time, 8 of one caller (one more waits up to 5 minutes for a place, without holding a worker thread), counted from the reading of the data to the PDF. A report past one of these bounds is refused with a message that names the bound.
 - Internationalization is limited - templates are English-only and the date format is fixed (`YYYY-MM-DD HH:MM`, in the resolved time zone).
 
 **Planned improvements:**

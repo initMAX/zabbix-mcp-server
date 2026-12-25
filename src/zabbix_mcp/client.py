@@ -27,6 +27,7 @@ import time
 from typing import Any
 
 from zabbix_utils import ZabbixAPI
+from zabbix_utils.api import APIObject as _APIObject, ZabbixAPI as _LibraryClient
 from zabbix_utils.exceptions import APINotSupported, APIRequestError, ProcessingError
 
 # OpenSSL 3.0 (RHEL 9, Ubuntu 22.04+) disables unsafe legacy
@@ -63,11 +64,149 @@ def _build_ssl_context(verify_ssl: bool) -> ssl.SSLContext:
 #
 # The library has no constructor hook for headers, so we wrap
 # `urllib.request.urlopen` inside the zabbix_utils.api module with a
-# function that mutates the outgoing Request before forwarding. The
-# wrap is scoped to that one module via `_zb_api_mod.ul.urlopen`, so
-# it does NOT affect any other urllib calls in the process (admin
-# portal HTTP fetches, update_check GitHub poll, etc.).
+# function that mutates the outgoing Request before forwarding.
+#
+# The library reads the whole answer with one `read()` and sends its
+# credential as an ordinary header, which urllib passes on to wherever a
+# redirect points. Both are put right here as well, for the calls the
+# library makes (told by the module the call comes from): the credential
+# does not follow a redirect, an answer that is somebody else's page is
+# refused, and the answer is read up to a size and a time (`read_bounded`).
+
+
+class ReplyLimitError(Exception):
+    """An answer was not read to its end: it is larger than the size this
+    server reads, or it did not arrive within the time given to it.
+
+    Neither a ValueError nor an OSError on purpose: zabbix_utils turns the
+    first into "Unable to parse json" and the callers of the second send the
+    request again."""
+
+    def __init__(self, kind: str, limit: float, what: str = "The answer") -> None:
+        self.kind = kind            # "size" (limit in bytes) or "time" (limit in seconds)
+        self.limit = limit
+        if kind == "size":
+            text = f"{what} is larger than {int(limit) // (1024 * 1024)} MiB and was not read to the end."
+        else:
+            text = f"{what} did not arrive in full within {int(limit)} s and was not read to the end."
+        super().__init__(text)
+
+
+#: The most that is read of one answer of the Zabbix API, in bytes. Zabbix
+#: builds an answer in the memory of its PHP process (memory_limit, 128 MiB as
+#: shipped, a few times that on a large installation), so a long history read
+#: or the export of large templates stays far below this; it is here to stop
+#: an answer without end.
+ZABBIX_REPLY_MAX_BYTES = 1024 * 1024 * 1024
+#: An answer has four times the request timeout to arrive in full, and never
+#: less than ten minutes: the timeout itself is per socket operation, so a
+#: peer that sends a byte now and then would never reach it.
+REPLY_DEADLINE_FACTOR = 4
+REPLY_DEADLINE_MIN_S = 600
+_READ_PIECE = 64 * 1024
+
+
+def reply_deadline_s(timeout: Any) -> float:
+    """Seconds an answer may take as a whole, for a request sent with *timeout*."""
+    try:
+        seconds = float(timeout or 300)
+    except (TypeError, ValueError):
+        seconds = 300.0
+    return max(REPLY_DEADLINE_FACTOR * seconds, float(REPLY_DEADLINE_MIN_S))
+
+
+def read_bounded(response: Any, limit: int, *, deadline: float | None = None,
+                 what: str = "The answer") -> bytes:
+    """The body of *response*, or ``ReplyLimitError`` when it is longer than
+    *limit* bytes or not complete at *deadline* (``time.monotonic()`` seconds).
+
+    The body is taken in pieces as they arrive, so the time is looked at
+    after every piece and a body without end is given up at the limit, not
+    when the memory is gone. Anything that is not a real HTTP response (the
+    stand-in of a test) is read in one go and measured afterwards."""
+    import http.client
+    if not isinstance(response, http.client.HTTPResponse):
+        data = response.read()
+        if isinstance(data, (bytes, bytearray)) and len(data) > limit:
+            raise ReplyLimitError("size", limit, what)
+        return data
+    announced = getattr(response, "length", None)
+    if isinstance(announced, int) and announced > limit:
+        response.close()
+        raise ReplyLimitError("size", limit, what)
+    pieces: list[bytes] = []
+    total = 0
+    started = time.monotonic()
+    while True:
+        if deadline is not None and time.monotonic() > deadline:
+            response.close()
+            raise ReplyLimitError("time", max(0.0, deadline - started), what)
+        piece = response.read1(_READ_PIECE)
+        if not piece:
+            break
+        total += len(piece)
+        if total > limit:
+            response.close()
+            raise ReplyLimitError("size", limit, what)
+        pieces.append(piece)
+    return b"".join(pieces)
+
+
+class _BoundedReply:
+    """The response zabbix_utils reads its answer from: everything is the
+    response's own, except that ``read()`` stops at a size and a time."""
+
+    def __init__(self, response: Any, limit: int, deadline: float) -> None:
+        self._response = response
+        self._limit = limit
+        self._deadline = deadline
+
+    def read(self, amt: int | None = None) -> bytes:
+        if amt is not None:
+            return self._response.read(amt)
+        return read_bounded(self._response, self._limit, deadline=self._deadline,
+                            what="The answer of Zabbix")
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._response, name)
+
+    def __enter__(self) -> "_BoundedReply":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self._response.close()
+
+
+def refuse_redirects(req: Any) -> None:
+    """Make urllib answer a redirect to *req* with an HTTPError instead of
+    following it.
+
+    urllib follows a 301/302/303/307/308 by itself: it sends a GET to
+    wherever the answer points, and only then can the caller see that the
+    answer is not the one it asked for. The peer so chooses an address the
+    MCP server sends a request to (an internal service, a metadata
+    endpoint). urllib counts the redirects of a request in
+    ``req.redirect_dict`` and gives up, before it sends anything, when
+    there were ``max_redirections`` of them: a request that starts with
+    that many is not redirected once. ``refused_redirect`` reads the error."""
+    import urllib.request as request
+    req.redirect_dict = dict.fromkeys(range(request.HTTPRedirectHandler.max_redirections), 1)
+
+
+def refused_redirect(exc: BaseException, asked: str) -> str | None:
+    """Where the redirect that *exc* stands for points to, or None when
+    *exc* is not the error of a request made with ``refuse_redirects``."""
+    import urllib.error
+    from urllib.parse import urljoin
+    if not isinstance(exc, urllib.error.HTTPError) or exc.code not in (301, 302, 303, 307, 308):
+        return None
+    headers = exc.headers
+    target = (headers.get("Location") or headers.get("URI") or "") if headers is not None else ""
+    return urljoin(asked, str(target))
+
+
 try:
+    import sys as _sys
     import zabbix_utils.api as _zb_api_mod
     import urllib.request as _ul
 
@@ -78,6 +217,11 @@ try:
     _orig_urlopen = _zb_api_mod.ul.urlopen
 
     def _patched_urlopen(req, *args, **kwargs):
+        # `ul` in the library is urllib.request itself, so every urlopen of
+        # the process comes through here. What is done for the library's own
+        # calls only is decided by where the call comes from.
+        from_library = _sys._getframe(1).f_globals.get("__name__") == _zb_api_mod.__name__
+        started = time.monotonic()
         # Only mutate Request objects (not bare URL strings).
         if isinstance(req, _ul.Request):
             req.add_header("User-Agent", _BROWSER_UA)
@@ -92,7 +236,43 @@ try:
                 req.add_header("Referer", origin + "/")
             except Exception:
                 pass  # no usable URL on the request: it goes without Origin / Referer
-        return _orig_urlopen(req, *args, **kwargs)
+            if from_library:
+                # The shared API token (Zabbix 6.4+) is for the Zabbix at this
+                # URL only: as an ordinary header urllib would send it on to
+                # wherever a 301/302/303 points, another host or plain http
+                # included (see _send_with_session).
+                credential = req.headers.pop("Authorization", None)
+                if credential is not None:
+                    req.add_unredirected_header("Authorization", credential)
+        if not from_library:
+            return _orig_urlopen(req, *args, **kwargs)
+        asked = req.full_url if isinstance(req, _ul.Request) else str(req)
+        if isinstance(req, _ul.Request):
+            # a redirect is not followed: no request goes to an address the peer names
+            refuse_redirects(req)
+        try:
+            response = _orig_urlopen(req, *args, **kwargs)
+        except Exception as exc:
+            final_url = refused_redirect(exc, asked)
+            if final_url is None:
+                raise
+            exc.close()
+            response = None
+        else:
+            final_url = response.geturl() if hasattr(response, "geturl") else None
+        # response is None: a redirect was answered and not followed, also one
+        # that names the asked address itself or no address at all
+        if response is None or (isinstance(final_url, str) and final_url.split("#")[0] != asked.split("#")[0]):
+            # the answer is somebody else's page, not Zabbix's JSON
+            if response is not None:
+                response.close()
+            raise RedirectedError(
+                f"Zabbix at {_redirect_target(asked)} answered the API call with a redirect to "
+                f"{_redirect_target(final_url or asked)} instead of an API answer. The credential of the MCP server "
+                "was not sent there. Check the url of this [zabbix.<name>] entry: it has to be the address "
+                "the Zabbix API answers on directly (no login page or SSO in front of api_jsonrpc.php).")
+        return _BoundedReply(
+            response, ZABBIX_REPLY_MAX_BYTES, started + reply_deadline_s(kwargs.get("timeout")))
 
     _zb_api_mod.ul.urlopen = _patched_urlopen
 except Exception:
@@ -140,6 +320,11 @@ class RedirectedError(ConnectionError):
 class UnknownOutcomeError(Exception):
     """The connection broke after a method that changes something had been
     sent: Zabbix may or may not have applied it, so it is not sent again."""
+
+
+class ReplyTooLargeError(ValueError):
+    """The answer of Zabbix to a read was given up at the size or the time
+    this server reads (a ValueError: every tool reports its text to the caller)."""
 
 
 # Methods a lost answer may simply be asked for again: they change nothing
@@ -207,15 +392,40 @@ class _RateLimiter:
 
 
 def _calling_client() -> str | None:
-    """Whose call this is, for the rate limit: the MCP token (for OAuth, the registered
-    client). It was one shared count always, so one token could use up the limit of all
-    of them. Without a token (stdio, or an unauthenticated server) it stays one shared
-    count: a count per address would let a client that changes its address go past it."""
+    """Whose call this is, for the rate limit: the MCP token; for OAuth, the portal user
+    behind the registered client. It was one shared count always, so one token could use
+    up the limit of all of them, and one count per OAuth client let one user of a client
+    use up the limit of everybody who signed in through the same client. Without a token
+    (stdio, or an unauthenticated server) it stays one shared count: a count per address
+    would let a client that changes its address go past it."""
     from zabbix_mcp.token_store import current_token_info
     token = current_token_info.get()
     if token is not None and getattr(token, "id", None):
-        return f"token:{token.id}"
+        token_id = str(token.id)
+        name = str(getattr(token, "name", "") or "")
+        if token_id.startswith("oauth:") and name.startswith(token_id + ":"):
+            # an OAuth access token is published as "oauth:<client>" with the
+            # name "oauth:<client>:<user>" (oauth_provider.py). A user can
+            # register and authorise any number of clients: counted per
+            # client, each of them would bring a limit of its own.
+            subject = name[len(token_id) + 1:]
+            if subject and subject != "anonymous":
+                return f"token:oauth-user:{subject}"
+            return f"token:{name}"
+        return f"token:{token_id}"
     return None
+
+
+def _refused_reply(method: str, exc: ReplyLimitError) -> Exception:
+    """What the caller of *method* gets when its answer was given up (``read_bounded``)."""
+    if not resend_is_safe(method):
+        return UnknownOutcomeError(
+            f"{exc} That was the answer to {method}, which had been sent: Zabbix may or may not "
+            f"have applied it, so the call was not sent again. Read the object back with a get call "
+            f"before repeating it.")
+    return ReplyTooLargeError(
+        f"{method} was given up: {exc} Narrow the call (a limit, fewer objects or output fields, "
+        f"a shorter time range) and ask again.")
 
 
 _NEWER_RE = re.compile(r"Version of Zabbix API \[(\d+)\.(\d+)[^\]]*\] was not tested")
@@ -258,6 +468,13 @@ class ClientManager:
 
     #: zabbix_mcp.observability.Observer while /metrics or [telemetry] is in use, else None
     observer: Any = None
+    # Held for the moment a connection is put into (or taken out of) the
+    # table of connections, never while one is made: ``forget`` must not wait
+    # for a connect, and a connection made from a definition that ``forget``
+    # has just ended must not be put back after it.
+    _table_lock = threading.Lock()
+    #: connects in a row to an entry that changed while the connect was under way
+    _CONNECT_ATTEMPTS = 3
 
     def __init__(self, config: AppConfig) -> None:
         self._config = config
@@ -379,7 +596,6 @@ class ClientManager:
             client = self._clients.get(name)
             if client is None:
                 client = self._connect_current(name)
-                self._clients[name] = client
             return client
 
     def connected(self, name: str) -> ZabbixAPI:
@@ -392,14 +608,33 @@ class ClientManager:
 
     def _connect_current(self, name: str) -> ZabbixAPI:
         """``_connect`` to the entry as it is configured when the connection
-        is there. A configuration reload may replace the entry while a slow
-        connect to the old one is under way; that connection is dropped and
-        one to the new definition is made."""
-        definition = self._config.zabbix_servers.get(name)
-        client = self._connect(name)
-        if self._config.zabbix_servers.get(name) != definition:
+        is there, and keep that connection for the calls to come. A
+        configuration reload may replace the entry while a slow connect to
+        the old one is under way; that connection is dropped and one to the
+        new definition is made. An entry that changes every time serves this
+        one call and nothing is kept."""
+        client = None
+        for _attempt in range(self._CONNECT_ATTEMPTS):
+            definition = self._config.zabbix_servers.get(name)
             client = self._connect(name)
+            if self._keep(name, client, definition, replace=True):
+                break
         return client
+
+    def _keep(self, name: str, client: ZabbixAPI, definition: Any, *, replace: bool) -> bool:
+        """Put *client* into the table of connections when *definition*, the
+        entry it was made from, is still the configured one. The comparison
+        and the insert are one step for ``forget``, which a reload calls
+        after it replaced the entry: a connection made before the change is
+        either refused here or taken out there, never left behind."""
+        with self._table_lock:
+            if self._config.zabbix_servers.get(name) != definition:
+                return False
+            if replace:
+                self._clients[name] = client
+            else:
+                self._clients.setdefault(name, client)
+            return True
 
     def _reconnect(self, name: str) -> ZabbixAPI:
         """Force reconnect to a server."""
@@ -407,7 +642,6 @@ class ClientManager:
         with self._lock:
             self._clients.pop(name, None)
             client = self._connect_current(name)
-            self._clients[name] = client
             # A reconnect sees the server as it is NOW - most visibly a
             # Zabbix upgrade behind the same URL. Refresh the cached
             # version alongside the cached connection, otherwise
@@ -430,10 +664,18 @@ class ClientManager:
         that finishes later notices the entry changed (``_connect_current``).
         The logout is a request of its own and runs in the background."""
         sessions = []
+        import sys
+        # the frontend session graph_render keeps for a server, when that
+        # module is in use: it was opened at the address and with the
+        # credentials of the definition that ends here
+        graphs = getattr(sys.modules.get("zabbix_mcp.api.extensions"), "_GRAPH_SESSION_CACHE", None)
         for name in names:
-            client = self._clients.pop(name, None)
+            with self._table_lock:
+                client = self._clients.pop(name, None)
             self._versions.pop(name, None)
             self._zabbix_zones.pop(name, None)
+            if graphs is not None:
+                graphs.pop(name, None)
             if client is not None and getattr(client, "_ZabbixAPI__use_token", True) is False:
                 sessions.append(client)
 
@@ -553,12 +795,14 @@ class ClientManager:
                 except Exception as e:  # noqa: BLE001 - startup warm-up, never fatal
                     logger.info("Version of '%s' not known yet: %s", name, e)
                     continue
-                if self._config.zabbix_servers.get(name) != definition:
-                    # the entry changed or went while this connect was under way (a
-                    # configuration reload): the connection is to what is no longer configured
-                    continue
                 with self._lock:
-                    self._clients.setdefault(name, client)
+                    # Compared at the moment of the insert, not before the wait
+                    # for the lock (another thread may hold it for a whole
+                    # connect): the entry changed or went while this connect was
+                    # under way (a configuration reload), and the connection is
+                    # to what is no longer configured.
+                    if not self._keep(name, client, definition, replace=False):
+                        continue
                     self._versions.setdefault(name, str(client.api_version()))
         t = threading.Thread(target=_run, name="zabbix-mcp-version-warmup", daemon=True)
         t.start()
@@ -612,6 +856,20 @@ class ClientManager:
             from zabbix_mcp import secret_mask
             return secret_mask.guarded(
                 method, params, lambda: self.call_with_session(server, method, params, sessionid))
+        if not rate_limit_counted.get():
+            # A call that comes here directly (user_logout, user_checkauthentication
+            # and userdirectory_test with auth_sessionid) is counted against the
+            # caller's rate limit as every other; one that call() passed on under
+            # the caller's own token was counted there.
+            limiter = getattr(self, "_rate_limiter", None)
+            if limiter is not None:
+                limiter.check(_calling_client())
+            # ... and its audit row says which server it went to and under
+            # whose Zabbix identity, as call() says it for every other
+            record = current_call_record.get()
+            if record is not None:
+                record["server"] = server
+                record["identity"] = "caller's session"
         if self.observer is not None:
             return self.observer.request(
                 server, method, [params, sessionid],
@@ -697,16 +955,35 @@ class ClientManager:
         # the same rule as _connect: 0 (or nothing) is the 300 s default. urllib reads
         # timeout=0 as "do not wait at all" and fails before the request is sent.
         timeout = getattr(srv, "request_timeout", 300) or 300
-        with _urllib_request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        deadline = time.monotonic() + reply_deadline_s(timeout)
+        def _redirected(target: str) -> RedirectedError:
+            return RedirectedError(
+                f"Zabbix server '{server}' answered {method} with a redirect to "
+                f"{_redirect_target(target)} instead of an API answer. The credential of this call "
+                f"was not sent there. Check [zabbix.{server}].url: it has to be the address the Zabbix "
+                f"API answers on directly (no login page or SSO in front of api_jsonrpc.php).")
+
+        # a redirect is not followed: no request goes to an address the peer names
+        refuse_redirects(req)
+        try:
+            opened = _urllib_request.urlopen(req, timeout=timeout, context=ctx)
+        except Exception as exc:
+            target = refused_redirect(exc, url)
+            if target is None:
+                raise
+            exc.close()
+            raise _redirected(target) from None
+        with opened as resp:
             final_url = resp.geturl() if hasattr(resp, "geturl") else None
             if isinstance(final_url, str) and final_url.split("#")[0] != url:
                 # the answer is somebody else's page, not Zabbix's JSON
-                raise RedirectedError(
-                    f"Zabbix server '{server}' answered {method} with a redirect to "
-                    f"{_redirect_target(final_url)} instead of an API answer. The credential of this call "
-                    f"was not sent there. Check [zabbix.{server}].url: it has to be the address the Zabbix "
-                    f"API answers on directly (no login page or SSO in front of api_jsonrpc.php).")
-            data = _json.loads(resp.read().decode("utf-8"))
+                raise _redirected(final_url)
+            try:
+                raw = read_bounded(resp, ZABBIX_REPLY_MAX_BYTES, deadline=deadline,
+                                   what="The answer of Zabbix")
+            except ReplyLimitError as exc:
+                raise _refused_reply(method, exc) from None
+            data = _json.loads(raw.decode("utf-8"))
         if "error" in data:
             err = data["error"]
             from zabbix_utils.exceptions import APIRequestError
@@ -774,7 +1051,12 @@ class ClientManager:
             record["server"] = server
             record["identity"] = "caller's token" if caller_token is not None else "shared token"
         if caller_token is not None:
-            return self._call_as_caller(server, method, params, caller_token)
+            # counted above: call_with_session, which sends it, does not count it again
+            counted = rate_limit_counted.set(True)
+            try:
+                return self._call_as_caller(server, method, params, caller_token)
+            finally:
+                rate_limit_counted.reset(counted)
         if self.observer is not None:
             return self.observer.request(
                 server, method, params, lambda: self._call_shared(server, method, params))
@@ -802,11 +1084,24 @@ class ClientManager:
             # a script's output or an echoed parameter may say "re-login"
             # too, and that call did run.
             data = getattr(e, "data", None)
-            text = data if isinstance(data, str) else str(e)
-            if not text.strip().endswith("Session terminated, re-login, please."):
+            phrase = "Session terminated, re-login, please."
+            # the data of the error is that sentence and nothing else: a
+            # longer text that ends with it is the output of something that ran
+            if isinstance(data, str) and data.strip():
+                terminated = data.strip() == phrase
+            else:
+                # no data on the error: the sentence after the short message
+                # of Zabbix ("Invalid params.", "Not authorised.")
+                whole = str(e).strip()
+                terminated = whole.endswith(phrase) and len(whole) <= len(phrase) + 40
+            if not terminated:
                 raise
             client = self._reconnect(server)
             return self._do_call(client, method, params)
+        except RedirectedError:
+            # nothing was applied and nothing is sent again: the address is
+            # answered by something that is not the Zabbix API
+            raise
         except (ConnectionError, TimeoutError, ssl.SSLError, OSError) as e:
             if not resend_is_safe(method):
                 try:
@@ -888,7 +1183,7 @@ class ClientManager:
         import socket
         import ssl
         import urllib.error
-        if not self._METHOD_RE.match(method):
+        if not self._METHOD_RE.fullmatch(method):
             raise ValueError(
                 f"Invalid API method format: '{method}'. "
                 f"Expected 'object.method' (e.g. 'host.get')."
@@ -950,7 +1245,7 @@ class ClientManager:
 
     def _do_call(self, client: ZabbixAPI, method: str, params: Any) -> Any:
         """Execute the actual API call by traversing the method path."""
-        if not self._METHOD_RE.match(method):
+        if not self._METHOD_RE.fullmatch(method):
             raise ValueError(
                 f"Invalid API method format: '{method}'. "
                 f"Expected 'object.method' (e.g. 'host.get')."
@@ -958,11 +1253,24 @@ class ClientManager:
         parts = method.split(".")
         obj: Any = client
         for part in parts:
+            # zabbix_utils makes an API object for any name it does not know
+            # (__getattr__). A name the client or the API object has for itself
+            # (url, timeout, version, login, parent) is not a Zabbix API name:
+            # "url.strip" would return the configured address of the server.
+            if isinstance(obj, (_LibraryClient, _APIObject)) and (
+                    part in getattr(obj, "__dict__", {}) or hasattr(type(obj), part)):
+                raise ValueError(
+                    f"Unknown Zabbix API method '{method}': '{part}' is not an object or a method "
+                    f"of the Zabbix API. Expected 'object.method' (e.g. 'host.get')."
+                )
             obj = getattr(obj, part)
-        # Array-based methods (delete, history.clear, etc.) need positional arg
-        if isinstance(params, list):
-            return obj(params)
-        return obj(**params)
+        try:
+            # Array-based methods (delete, history.clear, etc.) need positional arg
+            if isinstance(params, list):
+                return obj(params)
+            return obj(**params)
+        except ReplyLimitError as exc:
+            raise _refused_reply(method, exc) from None
 
     def check_connection(self, server: str) -> dict:
         """Verify connectivity and auth (API token or user/password) to a Zabbix server.

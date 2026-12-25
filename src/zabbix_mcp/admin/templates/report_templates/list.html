@@ -133,6 +133,7 @@
 
 {% block scripts %}
 <script>
+var previewPolicy = {{ preview_csp | tojson }};
 function previewBuiltin(templateId, displayName) {
     // A custom template has a name of its own; a built-in one is named after its id.
     document.getElementById('preview-title').textContent = (displayName || templateId.replace(/_/g, ' ').replace(/\b\w/g, function(l){ return l.toUpperCase(); })) + ' - Preview';
@@ -155,8 +156,15 @@ function previewBuiltin(templateId, displayName) {
             });
         })
         .then(function(res) {
-            var html = res.text;
-            iframe.srcdoc = html;   // sandboxed: the preview runs no script
+            // The frame is sandboxed, so the preview runs no script. Read with
+            // fetch, the answer has lost its Content-Security-Policy header,
+            // and a document in srcdoc takes the policy of this page, which
+            // lets images, styles and fonts load from anywhere: a template
+            // could make the browser of whoever previews it call hosts of its
+            // author's choosing. The same policy is put in front as a <meta>.
+            var html = '<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="' +
+                previewPolicy + '">' + res.text.replace(/^\s*<!DOCTYPE[^>]*>/i, '');
+            iframe.srcdoc = html;
             status.textContent = res.ok ? '' : 'The template could not be rendered; the reason is shown below.';
         })
         .catch(function(e) {

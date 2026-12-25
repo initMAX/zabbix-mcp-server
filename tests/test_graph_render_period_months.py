@@ -40,6 +40,9 @@ class _Manager:
     def _get_client(self, server):
         return SimpleNamespace()
 
+    def call(self, server, method, params):
+        return [{"graphid": "42"}]          # the check that the graph exists, before it is rendered
+
 
 def _from_of(period):
     frontend = _Frontend()

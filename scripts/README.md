@@ -155,10 +155,26 @@ the MCP server uses, since the log cannot tell a number somebody typed on purpos
 from the value an expansion left when the two are the same.
 
 ```bash
-python3 scripts/restore_trigger_macros.py https://zabbix.example.com <api-token> --user mcp            # list only
-python3 scripts/restore_trigger_macros.py https://zabbix.example.com <api-token> --user mcp --restore
-python3 scripts/restore_trigger_macros.py https://zabbix.example.com Admin <password> --days 31
+read -rs ZABBIX_API_TOKEN && export ZABBIX_API_TOKEN     # typed without echo; or leave it unset and the script asks
+python3 scripts/restore_trigger_macros.py https://zabbix.example.com --user mcp            # list only
+python3 scripts/restore_trigger_macros.py https://zabbix.example.com --user mcp --restore
+python3 scripts/restore_trigger_macros.py https://zabbix.example.com --login Admin --days 31   # asks for the password
 ```
+
+The API token is read from `ZABBIX_API_TOKEN`, with `--login USER` the password
+from `ZABBIX_PASSWORD`; what is not in the environment is asked for on the
+terminal without echo. The script needs `auditlog.get` and `trigger.update`, in
+practice a Super admin credential, so keep it off the command line: the old
+forms `URL <api-token>` and `URL USER <password>` still work, but every account
+of the machine can read them in the process list while the script runs, and
+they stay in the shell history.
+
+Everything the list shows from Zabbix (trigger names, expressions, user names)
+is printed with control characters written out (`\n`, `\x1b`), so a trigger
+name cannot add lines to the list. An update that cannot be matched place by
+place within a fixed amount of work (dozens of macros side by side in one
+string), and a regular expression context with too many ways to match, are not
+evaluated: such a trigger is listed as `REVIEW` and left alone.
 
 Two things it does not see: one macro put in the place of another with nothing
 else changed (somebody's choice), and, since macros are counted over the whole

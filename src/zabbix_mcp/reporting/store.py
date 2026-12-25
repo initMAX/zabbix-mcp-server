@@ -33,6 +33,9 @@ import threading
 import time
 import uuid
 
+from zabbix_mcp import reporting as _reporting
+from zabbix_mcp.reporting import ReportLimitError
+
 logger = logging.getLogger("zabbix_mcp.reporting.store")
 
 DEFAULT_TTL_S = 3600          # 1 hour: long enough to click, short enough to forget
@@ -49,6 +52,8 @@ class ReportStore:
         self._lock = threading.Lock()
         # report_id -> (pdf_bytes, filename, expires_at_monotonic)
         self._items: dict[str, tuple[bytes, str, float]] = {}
+        # report_id -> the caller it was generated for ("" when there is none)
+        self._owners: dict[str, str] = {}
 
     def set_limits(self, ttl_s: int, max_reports: int) -> None:
         """New limits after a configuration reload. Reports already stored keep
@@ -60,21 +65,52 @@ class ReportStore:
     def _sweep_locked(self) -> None:
         now = time.monotonic()
         for rid in [r for r, (_, _, exp) in self._items.items() if exp <= now]:
-            del self._items[rid]
+            self._drop_locked(rid)
 
-    def put(self, pdf_bytes: bytes, filename: str) -> str:
-        """Store *pdf_bytes* and return the report id."""
+    def _drop_locked(self, rid: str) -> None:
+        del self._items[rid]
+        self._owners.pop(rid, None)
+
+    def _oldest_locked(self, rids: list[str]) -> str:
+        return min(rids, key=lambda r: self._items[r][2])
+
+    def put(self, pdf_bytes: bytes, filename: str, owner: str = "") -> str:
+        """Store *pdf_bytes* and return the report id. *owner* is the caller
+        the report was generated for; see the share below."""
+        if len(pdf_bytes) > _reporting.MAX_PDF_BYTES:
+            raise ReportLimitError(
+                f"The report is {len(pdf_bytes) // (1024 * 1024)} MiB, above the "
+                f"{_reporting.MAX_PDF_BYTES // (1024 * 1024)} MiB a report may be. Ask for a shorter period "
+                "or a smaller host group.")
+        owner = str(owner or "")
         with self._lock:
             self._sweep_locked()
+            # Where several callers have reports here, one of them holds at
+            # most half of the store: filling it up then costs that caller
+            # its own oldest links, not everybody else's (the same rule as
+            # for chart links). A caller that is alone has all of it.
+            own = [r for r in self._items if owner and self._owners.get(r) == owner]
+            shared = len(own) < len(self._items)
+            share = max(1, self._max // 2) if shared and self._max >= 2 else self._max
+            if owner and own and len(own) >= share:
+                self._drop_locked(self._oldest_locked(own))
             # Oldest-out rather than refusing: a stale report nobody
-            # fetched matters less than the one just generated.
+            # fetched matters less than the one just generated. Room is made
+            # at the expense of whoever holds the most.
             while len(self._items) >= self._max:
-                oldest = min(self._items, key=lambda r: self._items[r][2])
-                del self._items[oldest]
+                held: dict[str, int] = {}
+                for r in self._items:
+                    who = self._owners.get(r, "")
+                    held[who] = held.get(who, 0) + 1
+                biggest = max(held.values())
+                self._drop_locked(self._oldest_locked(
+                    [r for r in self._items if held[self._owners.get(r, "")] == biggest]))
             rid = uuid.uuid4().hex
             self._items[rid] = (pdf_bytes, filename, time.monotonic() + self._ttl_s)
-            logger.info("Stored report %s (%s, %d bytes), ttl %ds",
-                        rid, filename, len(pdf_bytes), self._ttl_s)
+            self._owners[rid] = owner
+            # only the start of the id: the id is all it takes to download the report
+            logger.info("Stored report %s... (%s, %d bytes), ttl %ds",
+                        rid[:8], filename, len(pdf_bytes), self._ttl_s)
             return rid
 
     def get(self, report_id: str) -> tuple[bytes, str] | None:

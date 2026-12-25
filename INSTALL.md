@@ -201,7 +201,11 @@ ADMIN_PORT=9090        # Admin portal port published by Docker (default: 9090); 
 MCP_AUTH_TOKEN=...     # Bearer token for authentication (optional but recommended)
 ```
 
-> **Security:** Docker deployments are often exposed to the network. Set `MCP_AUTH_TOKEN` in `.env` and uncomment `auth_token = "${MCP_AUTH_TOKEN}"` in `config.toml` to require authentication.
+> **Security:** Docker deployments are often exposed to the network. Set `MCP_AUTH_TOKEN` in `.env` and uncomment `auth_token = "${MCP_AUTH_TOKEN}"` in `config.toml` to require authentication (or create tokens in the admin portal, MCP Tokens).
+>
+> The two belong together. With the `auth_token` line uncommented, `MCP_AUTH_TOKEN` missing or empty in `.env`, and no other authentication (no token in `[tokens.*]`, OAuth off), the container does not start (`Configuration error: '[server].auth_token' is set but empty`): through v1.51 it started without authentication and said so only in the log. Give the variable a value, or comment the line out again. Once the server has tokens of its own (it stores the first `auth_token` as `[tokens.legacy]`), an empty variable only gets a warning.
+>
+> Without any token the endpoint is open to whatever reaches the published port; with the default `MCP_HOST=127.0.0.1` that is every account and program on the Docker host. Inside the container the server listens on `0.0.0.0`, so it cannot tell by the address that a request is local. A web page open in a browser on the Docker host is still kept out: while no client authentication is configured, a request that a browser sends (it carries `Origin` or `Sec-Fetch-Site`) is refused unless its `Host` is `localhost`, an IP address or the name in `public_url`. That closes DNS rebinding, where a page gives its own name the address 127.0.0.1. MCP clients are not browsers and are not affected; a browser-based client that reaches the server under a DNS name needs `public_url` set to that name, or a token.
 
 ### Step 3: Start
 
@@ -323,7 +327,7 @@ List the proxy in `config.toml`, also when it runs on the same host: `trusted_pr
 sudo ./deploy/install.sh request-tls --hostname mcp.example.com --email you@example.com
 ```
 
-Runs certbot, symlinks the cert into `/etc/zabbix-mcp/tls/`, writes `tls_cert_file` + `tls_key_file` into `config.toml`, installs a deploy hook that reloads the service after each renewal, and enables auto-renewal. Re-run any time you rotate hostnames. Works with OAuth, bearer tokens, or no auth - it is general HTTPS, not OAuth-specific.
+Runs certbot, symlinks the cert into `/etc/zabbix-mcp/tls/`, writes `tls_cert_file` + `tls_key_file` into `config.toml`, installs a deploy hook that reloads the service after each renewal of this certificate (it does not touch other certificates of the host), and enables auto-renewal. Re-run any time you rotate hostnames. Works with OAuth, bearer tokens, or no auth - it is general HTTPS, not OAuth-specific.
 
 See the [TLS / HTTPS section](README.md#tls--https) in README for details.
 

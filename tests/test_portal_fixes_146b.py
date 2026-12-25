@@ -734,8 +734,11 @@ class TestAFlashCookieABrowserKeeps(_Case):
 
     def test_what_is_written_is_what_the_next_page_shows(self):
         client = self.client()
-        client.cookies.set("_flash", self._cookie(self.admin.flash_redirect("/", "Ж" * 500, "danger")))
+        written = self.admin.flash_redirect("/", "Ж" * 500, "danger")
+        client.cookies.set("_flash", self._cookie(written))
         client.cookies.set("_flash_type", "danger")
+        client.cookies.set("_flash_sig", [h[1] for h in written.raw_headers if h[1].startswith(b"_flash_sig=")][0]
+                           .split(b";")[0].split(b"=", 1)[1].decode())
         page = client.get("/tokens")
         self.assertEqual(page.status_code, 200)
         self.assertIn("Ж" * 100, page.text)

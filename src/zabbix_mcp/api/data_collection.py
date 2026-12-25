@@ -1526,7 +1526,8 @@ _CONFIGURATION_METHODS: list[MethodDef] = [
             ParamDef(
                 "params", "dict",
                 "Comparison parameters. Same structure as configuration.import: 'format', "
-                "'source' (or 'source_file'), and 'rules'.",
+                "'source' (or 'source_file', which reads a file on the MCP server and so needs a "
+                "token and a server that may write, as the import does), and 'rules'.",
                 required=True,
             ),
         ],

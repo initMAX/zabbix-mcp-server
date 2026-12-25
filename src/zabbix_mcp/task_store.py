@@ -56,6 +56,17 @@ logger = logging.getLogger("zabbix_mcp.task_store")
 DEFAULT_TTL_MS = 60 * 60 * 1000  # 1 hour
 MAX_TTL_MS = 24 * 60 * 60 * 1000  # 24 hours
 MAX_LIVE_TASKS = 100
+#: One caller holds at most this many of them, so that one caller cannot fill
+#: the store for everybody else. Past it, the caller's own oldest finished
+#: task makes room for its new one.
+MAX_TASKS_PER_CALLER = MAX_LIVE_TASKS // 2
+#: The shortest lifetime a task is given. A ttl of 0 (or below) made the task
+#: expire as it was created: it then ran without a slot and without a way to
+#: cancel it.
+MIN_TTL_MS = 1000
+#: A finished task is kept at least this long, however short its ttl was and
+#: however long the work took: the client has to be able to fetch the result.
+RESULT_GRACE_S = 60.0
 SWEEP_INTERVAL_S = 300  # 5 minutes
 POLL_INTERVAL_MS = 2000  # suggested client poll cadence
 
@@ -74,6 +85,11 @@ class _Entry:
     expires_at_monotonic: float
     payload: CallToolResult | None = None
     cancel_scope: anyio.CancelScope | None = field(default=None, repr=False)
+    #: who created it (the MCP token or OAuth client), None without authentication
+    owner: str | None = None
+    created_monotonic: float = field(default_factory=time.monotonic)
+    #: when its work ended (completed, failed or cancelled), None while it runs
+    finished_monotonic: float | None = None
 
 
 class BoundedInMemoryTaskStore:
@@ -90,22 +106,51 @@ class BoundedInMemoryTaskStore:
         *,
         default_ttl_ms: int = DEFAULT_TTL_MS,
         max_ttl_ms: int = MAX_TTL_MS,
-        max_live_tasks: int = MAX_LIVE_TASKS,
+        max_live_tasks: int | None = None,
+        max_tasks_per_caller: int | None = None,
     ) -> None:
         self._default_ttl_ms = default_ttl_ms
         self._max_ttl_ms = max_ttl_ms
-        self._max_live_tasks = max_live_tasks
+        # None: the module's MAX_LIVE_TASKS as it is when a task is created.
+        # The server builds this store once; a copy taken here would keep the
+        # value of the start whatever [limits].tasks_total says later.
+        self._own_max_live_tasks = max_live_tasks
+        self._max_per_caller = max_tasks_per_caller
         self._tasks: dict[str, _Entry] = {}
         self._create_lock = anyio.Lock()
 
+    @property
+    def _max_live_tasks(self) -> int:
+        return MAX_LIVE_TASKS if self._own_max_live_tasks is None else self._own_max_live_tasks
+
     # -- storage primitives -------------------------------------------------
+
+    _RUNNING = ("working", "input_required")
 
     def _cleanup_expired(self) -> None:
         now = time.monotonic()
-        for tid in [t for t, e in self._tasks.items() if e.expires_at_monotonic <= now]:
+        for tid, entry in list(self._tasks.items()):
+            if entry.expires_at_monotonic > now:
+                continue
+            if entry.task.status in self._RUNNING:
+                # A task that is still running keeps its slot and stays
+                # cancellable past a short ttl: the work goes on whether the
+                # entry is there or not. Past the longest lifetime a task can
+                # have it is stopped and dropped.
+                if now - entry.created_monotonic < self._max_ttl_ms / 1000.0:
+                    continue
+                if entry.cancel_scope is not None:
+                    entry.cancel_scope.cancel()
             del self._tasks[tid]
 
-    async def create_task(self, metadata: TaskMetadata, task_id: str | None = None) -> Task:
+    def _finished(self, entry: _Entry) -> None:
+        """The work of *entry* ended: its result stays fetchable for a while."""
+        entry.expires_at_monotonic = max(entry.expires_at_monotonic, time.monotonic() + RESULT_GRACE_S)
+        if entry.finished_monotonic is None:
+            entry.finished_monotonic = time.monotonic()
+
+    async def create_task(self, metadata: TaskMetadata, task_id: str | None = None,
+                          owner: str | None = None) -> Task:
         ttl = metadata.ttl
         if ttl is None:
             ttl = self._default_ttl_ms
@@ -114,9 +159,33 @@ class BoundedInMemoryTaskStore:
                 "Client requested TTL %d ms (>%d max), capping", ttl, self._max_ttl_ms,
             )
             ttl = self._max_ttl_ms
+        elif ttl < MIN_TTL_MS:
+            ttl = MIN_TTL_MS
 
         async with self._create_lock:
             self._cleanup_expired()
+            per_caller = MAX_TASKS_PER_CALLER if self._max_per_caller is None else self._max_per_caller
+            own = [(tid, e) for tid, e in self._tasks.items() if e.owner == owner]
+            # (a store smaller than the share of one caller has only its total)
+            if 0 < per_caller < self._max_live_tasks and len(own) >= per_caller:
+                done = [(tid, e) for tid, e in own if e.task.status not in self._RUNNING]
+                if not done:
+                    raise TaskStoreFull(
+                        f"{len(own)} tasks of this caller are still running (at most {per_caller} "
+                        f"at a time). Wait for some to complete and retry."
+                    )
+                oldest = min(done, key=lambda pair: pair[1].created_monotonic)[0]
+                del self._tasks[oldest]
+            if len(self._tasks) >= self._max_live_tasks:
+                # A task whose work ended more than RESULT_GRACE_S ago makes
+                # room, whoever owns it: kept for the lifetime its caller asked
+                # for (up to 24 h), the finished tasks of two callers held
+                # every place and nobody else could start one.
+                now = time.monotonic()
+                fetched = [(tid, e) for tid, e in self._tasks.items()
+                           if e.finished_monotonic is not None and now - e.finished_monotonic >= RESULT_GRACE_S]
+                if fetched:
+                    del self._tasks[min(fetched, key=lambda pair: pair[1].finished_monotonic)[0]]
             if len(self._tasks) >= self._max_live_tasks:
                 raise TaskStoreFull(
                     f"Task store is full ({self._max_live_tasks} live tasks). "
@@ -134,6 +203,7 @@ class BoundedInMemoryTaskStore:
             self._tasks[task.task_id] = _Entry(
                 task=task,
                 expires_at_monotonic=time.monotonic() + ttl / 1000.0,
+                owner=owner,
             )
             return task
 
@@ -154,6 +224,7 @@ class BoundedInMemoryTaskStore:
             return
         entry.payload = payload
         self._touch(entry, "completed")
+        self._finished(entry)
 
     def fail(self, task_id: str, message: str) -> None:
         entry = self._tasks.get(task_id)
@@ -162,6 +233,7 @@ class BoundedInMemoryTaskStore:
         entry.payload = CallToolResult(
             content=[TextContent(type="text", text=message)], is_error=True)
         self._touch(entry, "failed", message)
+        self._finished(entry)
 
     def cancel(self, task_id: str) -> bool:
         entry = self._tasks.get(task_id)
@@ -170,6 +242,7 @@ class BoundedInMemoryTaskStore:
         if entry.cancel_scope is not None:
             entry.cancel_scope.cancel()
         self._touch(entry, "cancelled")
+        self._finished(entry)
         return True
 
 
@@ -201,13 +274,19 @@ def build_tasks_extension(store: BoundedInMemoryTaskStore, task_augmented_tools:
 
             metadata = params.task if isinstance(params.task, TaskMetadata) else TaskMetadata(
                 ttl=getattr(params.task, "ttl", None))
+            from zabbix_mcp.client import _calling_client
             try:
-                task = await store.create_task(metadata)
+                task = await store.create_task(metadata, owner=_calling_client())
             except TaskStoreFull as exc:
                 return CallToolResult(
                     content=[TextContent(type="text", text=str(exc))], is_error=True)
 
             entry = store.get_entry(task.task_id)
+            if entry is None:
+                # no slot and no way to cancel it: such a task is not started
+                return CallToolResult(
+                    content=[TextContent(type="text", text="The task could not be stored. Try again.")],
+                    is_error=True)
 
             async def _run_in_background() -> None:
                 with anyio.CancelScope() as scope:

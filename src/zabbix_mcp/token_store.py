@@ -239,6 +239,10 @@ class TokenInfo:
     # When the portal created the token (ISO 8601, UTC); None for a token
     # written by hand. Shown on the token's page, nothing else reads it.
     created_at: str | None = None
+    # The portal user who created the token or last gave it a new secret, so
+    # that an admin can review the tokens of a user who leaves; None for a
+    # token written by hand. Shown in the portal, nothing else reads it.
+    created_by: str | None = None
     # Zone this token's caller lives in (issue #75): ``<field>_local``
     # renderings and zone-less date inputs use it. Wins over the Zabbix
     # entry's and ``[server]``'s ``timezone``. None = inherit.
@@ -317,132 +321,142 @@ class TokenStore:
             tokens_config = {}
 
         for token_id, cfg in tokens_config.items():
-            if not isinstance(cfg, Mapping):
-                logger.warning("[tokens].%s is %s, not a token table; skipping",
-                               token_id, type(cfg).__name__)
-                continue
-            token_hash = cfg.get("token_hash", "")
-            if not token_hash:
-                logger.warning("Token '%s' has no token_hash, skipping", token_id)
-                continue
-            if not isinstance(token_hash, str):
-                # token_hash = 0x1234 / 1234 / true: one entry like that raised
-                # here and dropped every token - at start the server then ran
-                # without authentication, a reload kept a revoked token valid
-                logger.warning("Token '%s' has token_hash=%r, which is not a string; skipping",
-                               token_id, token_hash)
-                continue
+            try:
+                if not isinstance(cfg, Mapping):
+                    logger.warning("[tokens].%s is %s, not a token table; skipping",
+                                   token_id, type(cfg).__name__)
+                    continue
+                token_hash = cfg.get("token_hash", "")
+                if not token_hash:
+                    logger.warning("Token '%s' has no token_hash, skipping", token_id)
+                    continue
+                if not isinstance(token_hash, str):
+                    # token_hash = 0x1234 / 1234 / true: one entry like that raised
+                    # here and dropped every token - at start the server then ran
+                    # without authentication, a reload kept a revoked token valid
+                    logger.warning("Token '%s' has token_hash=%r, which is not a string; skipping",
+                                   token_id, token_hash)
+                    continue
 
-            # Parse allowed_ips: accept string (newline/comma separated) or list
-            raw_ips = cfg.get("allowed_ips")
-            allowed_ips = None
-            if raw_ips:
-                if isinstance(raw_ips, str):
-                    allowed_ips = [
-                        s.strip() for s in raw_ips.replace(",", "\n").split("\n")
-                        if s.strip()
-                    ]
-                elif isinstance(raw_ips, list):
-                    allowed_ips = raw_ips
+                # Parse allowed_ips: accept string (newline/comma separated) or list
+                raw_ips = cfg.get("allowed_ips")
+                allowed_ips = None
+                if raw_ips:
+                    if isinstance(raw_ips, str):
+                        allowed_ips = [
+                            s.strip() for s in raw_ips.replace(",", "\n").split("\n")
+                            if s.strip()
+                        ]
+                    elif isinstance(raw_ips, list):
+                        allowed_ips = raw_ips
 
-            hash_value = token_hash.split(":", 1)[1] if ":" in token_hash else token_hash
-            # Last-4 suffix instead of first-12 prefix - reported
-            # 2026-05-04 as a "this column is too wide" issue on
-            # /tokens. Last 4 hex chars are still enough to tell
-            # tokens apart at a glance, and the leading "..." flips
-            # the visual cue so the eye reads the part that varies.
-            token_prefix = "..." + hash_value[-4:]
+                hash_value = token_hash.split(":", 1)[1] if ":" in token_hash else token_hash
+                # Last-4 suffix instead of first-12 prefix - reported
+                # 2026-05-04 as a "this column is too wide" issue on
+                # /tokens. Last 4 hex chars are still enough to tell
+                # tokens apart at a glance, and the leading "..." flips
+                # the visual cue so the eye reads the part that varies.
+                token_prefix = "..." + hash_value[-4:]
 
-            # allow_raw_json must be a real bool; reject string ``"true"`` /
-            # ``"false"`` etc. that an operator might typo into config.toml.
-            # bool("false") is True so a quiet bool() cast would silently
-            # opt-in - default to False on anything that is not exactly
-            # True or False, with a warning so the operator notices.
-            raw_arj = cfg.get("allow_raw_json", False)
-            if isinstance(raw_arj, bool):
-                allow_raw_json_val = raw_arj
-            else:
-                logger.warning(
-                    "Token '%s' has non-boolean allow_raw_json=%r in config; "
-                    "treating as False (use plain `true` / `false`)",
-                    token_id, raw_arj,
+                # allow_raw_json must be a real bool; reject string ``"true"`` /
+                # ``"false"`` etc. that an operator might typo into config.toml.
+                # bool("false") is True so a quiet bool() cast would silently
+                # opt-in - default to False on anything that is not exactly
+                # True or False, with a warning so the operator notices.
+                raw_arj = cfg.get("allow_raw_json", False)
+                if isinstance(raw_arj, bool):
+                    allow_raw_json_val = raw_arj
+                else:
+                    logger.warning(
+                        "Token '%s' has non-boolean allow_raw_json=%r in config; "
+                        "treating as False (use plain `true` / `false`)",
+                        token_id, raw_arj,
+                    )
+                    allow_raw_json_val = False
+
+                def _strict_bool(key: str, default: bool) -> bool:
+                    raw = cfg.get(key, default)
+                    if isinstance(raw, bool):
+                        return raw
+                    logger.warning("Token '%s' has non-boolean %s=%r in config; treating as %s",
+                                   token_id, key, raw, default)
+                    return default
+                allow_report_val = _strict_bool("allow_report", True)
+                allow_report_email_val = _strict_bool("allow_report_email", False)
+                allow_metrics_val = _strict_bool("allow_metrics", False)
+
+                # read_only / is_active / is_legacy: a quoted "false" means false
+                # (``not "false"`` kept a token the operator revoked by hand
+                # working). Anything that is no spelling of a boolean takes the
+                # closed side: read-only, revoked.
+                from zabbix_mcp.config import parse_bool
+
+                def _switch(key: str, default: bool, closed: bool) -> bool:
+                    raw = cfg.get(key)
+                    value = parse_bool(raw, default)
+                    if value is None:
+                        logger.warning("Token '%s' has %s=%r in config, which is not true or false; "
+                                       "treating as %s", token_id, key, raw, closed)
+                        return closed
+                    return value
+                read_only_val = _switch("read_only", True, True)
+                is_active_val = _switch("is_active", True, False)
+                is_legacy_val = _switch("is_legacy", False, False)
+
+                # timezone: an unknown zone is ignored with a warning rather
+                # than refusing the token - a typo here must not lock a
+                # client out, it only falls back to the next level.
+                tz_val: str | None = None
+                raw_tz = cfg.get("timezone")
+                if isinstance(raw_tz, str) and raw_tz.strip():
+                    from zabbix_mcp.timezones import validate_timezone
+                    try:
+                        tz_val = validate_timezone(raw_tz)
+                    except ValueError as e:
+                        logger.warning("Token '%s': %s; ignoring its timezone", token_id, e)
+                elif raw_tz not in (None, ""):
+                    logger.warning("Token '%s' has non-string timezone=%r; ignoring", token_id, raw_tz)
+
+                info = TokenInfo(
+                    id=token_id,
+                    name=cfg.get("name", token_id),
+                    token_hash=token_hash,
+                    token_prefix=token_prefix,
+                    scopes=cfg.get("scopes", ["*"]),
+                    read_only=read_only_val,
+                    allowed_ips=allowed_ips,
+                    allowed_servers=cfg.get("allowed_servers", ["*"]),
+                    expires_at=cfg.get("expires_at"),
+                    is_legacy=is_legacy_val,
+                    revoked=not is_active_val,
+                    allow_raw_json=allow_raw_json_val,
+                    allow_report=allow_report_val,
+                    allow_report_email=allow_report_email_val,
+                    allow_metrics=allow_metrics_val,
+                    **{f"telemetry_{signal}": telemetry_switch(f"Token '{token_id}'", cfg, signal)
+                       for signal in TELEMETRY_SIGNALS},
+                    created_at=(str(cfg.get("created_at")) if cfg.get("created_at") else None),
+                    created_by=(str(cfg.get("created_by")) if cfg.get("created_by") else None),
+                    timezone=tz_val,
                 )
-                allow_raw_json_val = False
 
-            def _strict_bool(key: str, default: bool) -> bool:
-                raw = cfg.get(key, default)
-                if isinstance(raw, bool):
-                    return raw
-                logger.warning("Token '%s' has non-boolean %s=%r in config; treating as %s",
-                               token_id, key, raw, default)
-                return default
-            allow_report_val = _strict_bool("allow_report", True)
-            allow_report_email_val = _strict_bool("allow_report_email", False)
-            allow_metrics_val = _strict_bool("allow_metrics", False)
+                # Preserve runtime stats from existing token
+                existing = self._by_id.get(token_id)
+                if existing is not None and existing.token_hash == token_hash:
+                    info.last_used_at = existing.last_used_at
+                    info.last_used_ip = existing.last_used_ip
+                    info.use_count = existing.use_count
 
-            # read_only / is_active / is_legacy: a quoted "false" means false
-            # (``not "false"`` kept a token the operator revoked by hand
-            # working). Anything that is no spelling of a boolean takes the
-            # closed side: read-only, revoked.
-            from zabbix_mcp.config import parse_bool
-
-            def _switch(key: str, default: bool, closed: bool) -> bool:
-                raw = cfg.get(key)
-                value = parse_bool(raw, default)
-                if value is None:
-                    logger.warning("Token '%s' has %s=%r in config, which is not true or false; "
-                                   "treating as %s", token_id, key, raw, closed)
-                    return closed
-                return value
-            read_only_val = _switch("read_only", True, True)
-            is_active_val = _switch("is_active", True, False)
-            is_legacy_val = _switch("is_legacy", False, False)
-
-            # timezone: an unknown zone is ignored with a warning rather
-            # than refusing the token - a typo here must not lock a
-            # client out, it only falls back to the next level.
-            tz_val: str | None = None
-            raw_tz = cfg.get("timezone")
-            if isinstance(raw_tz, str) and raw_tz.strip():
-                from zabbix_mcp.timezones import validate_timezone
-                try:
-                    tz_val = validate_timezone(raw_tz)
-                except ValueError as e:
-                    logger.warning("Token '%s': %s; ignoring its timezone", token_id, e)
-            elif raw_tz not in (None, ""):
-                logger.warning("Token '%s' has non-string timezone=%r; ignoring", token_id, raw_tz)
-
-            info = TokenInfo(
-                id=token_id,
-                name=cfg.get("name", token_id),
-                token_hash=token_hash,
-                token_prefix=token_prefix,
-                scopes=cfg.get("scopes", ["*"]),
-                read_only=read_only_val,
-                allowed_ips=allowed_ips,
-                allowed_servers=cfg.get("allowed_servers", ["*"]),
-                expires_at=cfg.get("expires_at"),
-                is_legacy=is_legacy_val,
-                revoked=not is_active_val,
-                allow_raw_json=allow_raw_json_val,
-                allow_report=allow_report_val,
-                allow_report_email=allow_report_email_val,
-                allow_metrics=allow_metrics_val,
-                **{f"telemetry_{signal}": telemetry_switch(f"Token '{token_id}'", cfg, signal)
-                   for signal in TELEMETRY_SIGNALS},
-                created_at=(str(cfg.get("created_at")) if cfg.get("created_at") else None),
-                timezone=tz_val,
-            )
-
-            # Preserve runtime stats from existing token
-            existing = self._by_id.get(token_id)
-            if existing is not None and existing.token_hash == token_hash:
-                info.last_used_at = existing.last_used_at
-                info.last_used_ip = existing.last_used_ip
-                info.use_count = existing.use_count
-
-            new_tokens[token_hash] = info
-            new_by_id[token_id] = info
+                new_tokens[token_hash] = info
+                new_by_id[token_id] = info
+            except Exception as exc:  # noqa: BLE001
+                # One entry the loader does not get through (a value of a
+                # type nobody thought of, a time zone the platform raises
+                # OSError on) took every token with it: the callers logged
+                # the exception and went on with an empty store, and at start
+                # the endpoint was then served without authentication.
+                logger.error("Token '%s' could not be loaded and is skipped: %s: %s",
+                             token_id, type(exc).__name__, exc)
 
         self._tokens = new_tokens
         self._by_id = new_by_id

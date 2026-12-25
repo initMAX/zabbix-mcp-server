@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 
 from zabbix_mcp import __version__
-from zabbix_mcp.config import ConfigError, load_config
+from zabbix_mcp.config import ConfigError, load_config, refuse_blank_auth_token
 from zabbix_mcp.server import run_server
 
 logger = logging.getLogger("zabbix_mcp")
@@ -40,7 +40,10 @@ def configure_logging(level: str, log_file: str | None) -> None:
     """
     log_level = getattr(logging, str(level).upper(), logging.INFO)
     log_format = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
-    formatter = logging.Formatter(log_format)
+    # control characters in a message are written as escapes: text a client or
+    # a Zabbix server sent cannot start a line of its own (zabbix_mcp.log_text)
+    from zabbix_mcp.log_text import OneLineFormatter
+    formatter = OneLineFormatter(log_format)
 
     # Build handler list: when log_file is set, write ONLY to file (not stderr).
     # When log_file is not set, write to stderr (goes to journal under systemd).
@@ -159,7 +162,20 @@ def main() -> None:
 
     configure_logging(config.server.log_level, config.server.log_file)
 
+    # [limits]: the bounds of the running server take the values of the file
+    # before anything is served (a reload sets what changes later).
+    from zabbix_mcp import limits
+    limits.apply_config(config.limits)
+
     transport = args.transport if args.transport is not None else config.server.transport
+    if transport != "stdio":
+        # the file says stdio and --transport asks for HTTP: an auth_token that
+        # holds nothing is refused here as load_config refuses it for the file
+        try:
+            refuse_blank_auth_token(config)
+        except ConfigError as e:
+            print(f"Configuration error: {e}", file=sys.stderr)
+            sys.exit(1)
     host = args.host if args.host is not None else config.server.host
     port = args.port if args.port is not None else config.server.port
 

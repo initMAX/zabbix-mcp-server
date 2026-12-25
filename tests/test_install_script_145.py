@@ -76,6 +76,7 @@ class TestVenvModule(_Case):
     def _python(self) -> Path:
         # "python" whose ensurepip appears once the package is "installed"
         return self.stub("python3.11", f'''
+[[ "$1" == "-I" ]] && shift      # the installer starts Python in isolated mode
 if [[ "$1" == "-c" && "$2" == "import ensurepip" ]]; then [[ -f "{self.tmp}/venv-installed" ]]; exit $?; fi
 if [[ "$1" == "-c" ]]; then echo "3.11"; exit 0; fi
 exit 0''')
@@ -164,7 +165,7 @@ class TestSignalReload(_Case):
 
     def _reloading(self, line: str) -> subprocess.CompletedProcess:
         log = self.tmp / "log" / "server.log"
-        self._prepare(f'case "$1" in is-active) exit 0;; reload) echo "2026-12-01 [INFO] zabbix_mcp.reload: {line}" >> "{log}"; exit 0;; esac')
+        self._prepare(f'case "$1" in is-active) exit 0;; reload) echo "2026-12-01 10:00:00,000 [INFO] zabbix_mcp.reload: {line}" >> "{log}"; exit 0;; esac')
         return self._run()
 
     def test_what_the_server_made_of_it_is_printed(self):

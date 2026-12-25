@@ -20,9 +20,11 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING, Any
 
+from zabbix_mcp.reporting import ReportLimitError, report_given_up
 from zabbix_mcp.timezones import zone_name
 
 if TYPE_CHECKING:
@@ -46,6 +48,79 @@ def _ts_to_str(ts: int | float, tz: tzinfo | None = None) -> str:
     return local.strftime("%Y-%m-%d %H:%M ") + zone_name(zone)
 
 
+# One report is one tool call, counted once against the caller's rate limit,
+# and it makes several Zabbix calls for every host. So what one report may
+# cover is bounded, far above what a report is asked for:
+#: hosts in one report (a row or more of the PDF each)
+MAX_REPORT_HOSTS = 20000
+#: the period of one report, in seconds. Zabbix keeps trends for a year as shipped.
+MAX_REPORT_PERIOD_S = 3660 * 86400
+#: seconds the reading of the data may take as a whole
+REPORT_FETCH_DEADLINE_S = 3600
+#: rows of the tables of one report. The hosts bound the rows that are one
+#: per host; a network report has a row for every interface of every host.
+MAX_REPORT_ROWS = 200000
+#: recovery events asked for in one event.get
+EVENT_CHUNK = 1000
+
+
+class _Budget:
+    """What one report has to read its data in: the time, looked at before
+    every call to Zabbix, and the rows it may come to. A report nobody waits
+    for any more (the call was cancelled) is given up at the same places."""
+
+    def __init__(self) -> None:
+        self._started = time.monotonic()
+        self._rows = 0
+        self._given_up = report_given_up.get()
+
+    def check(self) -> None:
+        if self._given_up is not None and self._given_up.is_set():
+            raise ReportLimitError("The report was given up: the call that asked for it was cancelled.")
+        if time.monotonic() - self._started > REPORT_FETCH_DEADLINE_S:
+            raise ReportLimitError(
+                f"The report was given up: reading its data from Zabbix took more than "
+                f"{REPORT_FETCH_DEADLINE_S // 60} minutes. Ask for a shorter period or a smaller host group.")
+
+    def rows(self, count: int) -> None:
+        """*count* more rows; refused above what one report may hold."""
+        self._rows += count
+        if self._rows > MAX_REPORT_ROWS:
+            raise ReportLimitError(
+                f"The report was given up: it would hold more than {MAX_REPORT_ROWS} rows. "
+                "Generate it for a smaller host group.")
+
+    def watch(self, client_manager: Any) -> Any:
+        """*client_manager* with this budget looked at before every call."""
+        return _Watched(client_manager, self)
+
+
+class _Watched:
+    """A ClientManager whose ``call`` first asks the budget of the report."""
+
+    def __init__(self, manager: Any, budget: _Budget) -> None:
+        self._manager = manager
+        self._budget = budget
+
+    def call(self, *args: Any, **kwargs: Any) -> Any:
+        self._budget.check()
+        return self._manager.call(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._manager, name)
+
+
+def _period(params: dict) -> tuple[int, int]:
+    """(period_from, period_to) of a report, refused when it is longer than a report may be."""
+    period_from = int(params["period_from"])
+    period_to = int(params["period_to"])
+    if period_to - period_from > MAX_REPORT_PERIOD_S:
+        raise ReportLimitError(
+            f"The period of a report can be {MAX_REPORT_PERIOD_S // 86400} days at most "
+            f"(this one is {(period_to - period_from) // 86400} days).")
+    return period_from, period_to
+
+
 def _get_hosts(
     client_manager: ClientManager,
     server_name: str,
@@ -53,13 +128,13 @@ def _get_hosts(
 ) -> list[dict[str, Any]]:
     """Resolve hosts from hostgroupid or explicit hostids."""
     if "hostids" in params:
-        return client_manager.call(
+        hosts = client_manager.call(
             server_name,
             "host.get",
             {"hostids": params["hostids"], "output": ["hostid", "host", "name"]},
         )
-    if "hostgroupid" in params:
-        return client_manager.call(
+    elif "hostgroupid" in params:
+        hosts = client_manager.call(
             server_name,
             "host.get",
             {
@@ -67,7 +142,13 @@ def _get_hosts(
                 "output": ["hostid", "host", "name"],
             },
         )
-    raise ValueError("Either 'hostgroupid' or 'hostids' must be provided in params")
+    else:
+        raise ValueError("Either 'hostgroupid' or 'hostids' must be provided in params")
+    if isinstance(hosts, list) and len(hosts) > MAX_REPORT_HOSTS:
+        raise ReportLimitError(
+            f"The host group has {len(hosts)} hosts; one report covers {MAX_REPORT_HOSTS} at most. "
+            "Generate it for a smaller host group.")
+    return hosts
 
 
 # ---------------------------------------------------------------------------
@@ -92,15 +173,17 @@ def fetch_availability_data(
 
     Returns a dict suitable as Jinja2 context for ``availability.html``.
     """
+    period_from, period_to = _period(params)
     hosts = _get_hosts(client_manager, server_name, params)
-    period_from = int(params["period_from"])
-    period_to = int(params["period_to"])
     total_seconds = period_to - period_from
+    budget = _Budget()
+    client_manager = budget.watch(client_manager)
 
     host_results: list[dict[str, Any]] = []
     total_events = 0
 
     for host in hosts:
+        budget.check()
         hostid = host["hostid"]
 
         # Every problem that was open at some moment of the period. The
@@ -125,6 +208,21 @@ def fetch_availability_data(
             },
         )
 
+        # When each problem was over: the recovery events of the host in a
+        # few calls, not one call for every problem (a busy host has
+        # thousands of them in a month, and one report is one counted call).
+        recovery_ids = list(dict.fromkeys(
+            str(e["r_eventid"]) for e in events if e.get("r_eventid") and e["r_eventid"] != "0"))
+        recovered_at: dict[str, int] = {}
+        for offset in range(0, len(recovery_ids), EVENT_CHUNK):
+            budget.check()
+            for recovery in client_manager.call(
+                server_name,
+                "event.get",
+                {"eventids": recovery_ids[offset:offset + EVENT_CHUNK], "output": ["eventid", "clock"]},
+            ):
+                recovered_at[str(recovery["eventid"])] = int(recovery["clock"])
+
         # The part of the period each problem covers
         intervals: list[tuple[int, int]] = []
         for event in events:
@@ -132,17 +230,9 @@ def fetch_availability_data(
             start = max(event_time, period_from)
             end = period_to  # unresolved: open until the end of the period
             if event.get("r_eventid") and event["r_eventid"] != "0":
-                recovery_events = client_manager.call(
-                    server_name,
-                    "event.get",
-                    {
-                        "eventids": [event["r_eventid"]],
-                        "output": ["clock"],
-                    },
-                )
-                if not recovery_events:
+                if str(event["r_eventid"]) not in recovered_at:
                     continue
-                end = min(int(recovery_events[0]["clock"]), period_to)
+                end = min(recovered_at[str(event["r_eventid"])], period_to)
             if end > start:
                 intervals.append((start, end))
 
@@ -325,9 +415,10 @@ def fetch_capacity_host_data(
 
     Returns a dict suitable as Jinja2 context for ``capacity_host.html``.
     """
+    period_from, period_to = _period(params)
     hosts = _get_hosts(client_manager, server_name, params)
-    period_from = int(params["period_from"])
-    period_to = int(params["period_to"])
+    budget = _Budget()
+    client_manager = budget.watch(client_manager)
 
     metrics: list[dict[str, Any]] = []
 
@@ -335,6 +426,7 @@ def fetch_capacity_host_data(
         rows: list[dict[str, Any]] = []
 
         for host in hosts:
+            budget.check()
             hostid = host["hostid"]
             host_name = host.get("name") or host.get("host", "")
 
@@ -388,6 +480,7 @@ def fetch_capacity_host_data(
                     "max": 100.0 - stats["min"],  # inverted
                 }
 
+            budget.rows(1)
             rows.append(
                 {
                     "endpoint": host_name,
@@ -429,14 +522,16 @@ def fetch_capacity_network_data(
 
     Returns a dict suitable as Jinja2 context for ``capacity_network.html``.
     """
+    period_from, period_to = _period(params)
     hosts_raw = _get_hosts(client_manager, server_name, params)
-    period_from = int(params["period_from"])
-    period_to = int(params["period_to"])
+    budget = _Budget()
+    client_manager = budget.watch(client_manager)
 
     cpu_rows: list[dict[str, Any]] = []
     host_results: list[dict[str, Any]] = []
 
     for host in hosts_raw:
+        budget.check()
         hostid = host["hostid"]
         host_name = host.get("name") or host.get("host", "")
 
@@ -466,6 +561,7 @@ def fetch_capacity_network_data(
                     "max": 100.0 - cpu_stats["min"],
                 }
             if cpu_stats:
+                budget.rows(1)
                 cpu_rows.append(
                     {
                         "endpoint": host_name,
@@ -512,6 +608,8 @@ def fetch_capacity_network_data(
                 elif key.startswith(("net.if.out[", "net.if.get.out[")):
                     iface_map[iface_name]["out"] = item["itemid"]
 
+        # a row each, counted before the trends of the interfaces are read
+        budget.rows(len(iface_map))
         interfaces: list[dict[str, Any]] = []
         for iface_name, item_ids in sorted(iface_map.items()):
             # Get bandwidth from either in or out trends
@@ -587,9 +685,10 @@ def fetch_backup_data(
 
     Returns a dict suitable as Jinja2 context for ``backup.html``.
     """
+    period_from, period_to = _period(params)
     hosts = _get_hosts(client_manager, server_name, params)
-    period_from = int(params["period_from"])
-    period_to = int(params["period_to"])
+    budget = _Budget()
+    client_manager = budget.watch(client_manager)
     period_label = params.get("period_label", "")
     backup_key = params.get("backup_item_key", "")
 
@@ -605,9 +704,11 @@ def fetch_backup_data(
     # day number twice (more than a month) gets "day.month." labels, or
     # 5 October and 5 November would share one column.
     dates: list[tuple[int, int]] = []
+    seen: set[tuple[int, int]] = set()
     current = from_dt
     while current < to_dt:
-        if (current.month, current.day) not in dates:
+        if (current.month, current.day) not in seen:
+            seen.add((current.month, current.day))
             dates.append((current.month, current.day))
         current = current.replace(hour=0, minute=0, second=0) + timedelta(days=1)
     by_number = len({day for _, day in dates}) == len(dates)
@@ -630,6 +731,7 @@ def fetch_backup_data(
     )
 
     for host in hosts:
+        budget.check()
         hostid = host["hostid"]
         host_name = host.get("name") or host.get("host", "")
 

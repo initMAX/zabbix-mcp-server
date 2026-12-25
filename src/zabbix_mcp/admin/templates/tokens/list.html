@@ -106,6 +106,8 @@
                                data-name="{{ token.name }}">{{ token.name }}</a>
                         </span>
                     </span>
+                    {# who was shown the secret: an admin reviews these when that user leaves #}
+                    {% if token.created_by %}<div class="text-sm text-muted token-created-by">created by {{ token.created_by }}</div>{% endif %}
                 </td>
                 <td>
                     <code class="monospace">{{ token.token_prefix }}</code>
@@ -215,7 +217,7 @@
                            is the destructive action and operators
                            rely on reading the word before they click
                            it. #}
-                        {# can_manage is false for a token whose scopes are above the
+                        {# can_manage is false for a token whose scopes or rights are above the
                            signed-in role: the handlers refuse it, so no buttons. #}
                         {% set _manage = can_edit and ((token.id in manageable_token_ids) if manageable_token_ids is defined else true) %}
                         {% if _manage %}

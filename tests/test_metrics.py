@@ -302,8 +302,15 @@ class TestCounting(unittest.TestCase):
         clients.call("a", "host.get", {})
         with self.assertRaises(RateLimitError):
             clients.call("a", "host.get", {})
-        with self.assertRaises(OSError):
-            clients.call_with_session("a", "host.get", {}, "session")      # nothing listens there
+        # as call() hands a caller's own token on: the call was counted there (a direct
+        # call_with_session is counted itself and would be refused by the used-up limit)
+        from zabbix_mcp.client import rate_limit_counted
+        counted = rate_limit_counted.set(True)
+        try:
+            with self.assertRaises(OSError):
+                clients.call_with_session("a", "host.get", {}, "session")      # nothing listens there
+        finally:
+            rate_limit_counted.reset(counted)
         s = self.series()
         self.assertEqual(s[("zabbix_mcp_zabbix_api_requests_total", ("server", "a"), ("result", "ok"))], 1)
         self.assertEqual(s[("zabbix_mcp_zabbix_api_requests_total", ("server", "a"), ("result", "error"))], 1,
@@ -551,6 +558,8 @@ class TestAnOAuthToken(unittest.TestCase):
         parts.watch.configure()
         provider = ZmcpOAuthProvider(public_url="https://mcp.example.com", token_store=parts.store)
         base = {"client_id": "claude.ai", "scopes": ["*"], "resource": None}
+        # a token is accepted from a registered client only
+        provider._clients["claude.ai"] = SimpleNamespace(client_id="claude.ai", scope=None)
         provider._access_tokens["good"] = SimpleNamespace(expires_at=int(time.time()) + 60, **base)
         provider._access_tokens["old"] = SimpleNamespace(expires_at=1, **base)
 

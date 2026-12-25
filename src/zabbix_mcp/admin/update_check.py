@@ -75,6 +75,9 @@ CACHE_PATH = _paths.state_dir() / "version-cache.json"
 # ``force_check()``. Theoretical worst case at 60 sec: 60 polls/hour
 # vs the public 60 req/h/IP rate limit - matches but does not exceed.
 CHECK_INTERVAL_SECONDS = 60
+# "Check Now" asks GitHub at most this often; in between it answers with what
+# is known (see force_check).
+FORCE_INTERVAL_SECONDS = 60
 HTTP_TIMEOUT_SECONDS = 5
 
 
@@ -121,6 +124,8 @@ class UpdateChecker:
         # means trigger_async() is a no-op so we never reach out.
         self.enabled: bool = False
         self._busy = threading.Lock()
+        # when "Check Now" last asked GitHub, whatever came of it
+        self._last_forced: float | None = None
         self._load_cache()
 
     # ----- public API used by templates -----
@@ -205,6 +210,13 @@ class UpdateChecker:
                 # Another thread polled while we were waiting on the
                 # lock - the result is fresh enough, skip the duplicate.
                 return {"ok": True, "reused_in_flight": True, **self.to_context()}
+            # One forced poll a minute. Every signed-in role has the button,
+            # and pressed in a loop it used up the 60 requests an hour GitHub
+            # gives this address: the notice of a new release then stayed away.
+            recent = max(self._last_forced or 0.0, self.last_checked or 0.0)
+            if 0 <= entered_at - recent < FORCE_INTERVAL_SECONDS:
+                return {"ok": True, "reused_recent": True, **self.to_context()}
+            self._last_forced = entered_at
             try:
                 self._check()
             except Exception as exc:

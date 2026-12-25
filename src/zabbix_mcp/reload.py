@@ -69,7 +69,10 @@ SETTINGS: dict[str, tuple[str, str, str]] = {
     "server.port": (RESTART, "Port", _SOCKET),
     "server.log_level": (LIVE, "Log level", ""),
     "server.log_file": (LIVE, "Log file", ""),
-    "server.auth_token": (RESTART, "Legacy auth_token", "it is read once at start; use [tokens.*], which apply at once"),
+    "server.auth_token": (RESTART, "Legacy auth_token",
+                          "it is read at start: a new value then replaces the one in [tokens.legacy], and a "
+                          "removed line does not end that token (delete it on the Tokens page); "
+                          "use [tokens.*], which apply at once"),
     "server.rate_limit": (LIVE, "Rate limit", ""),
     "server.tools": (RESTART, "Enabled tools", _CATALOG),
     "server.disabled_tools": (RESTART, "Disabled tools", _CATALOG),
@@ -165,6 +168,16 @@ SETTINGS: dict[str, tuple[str, str, str]] = {
     "admin.update_check_enabled": (LIVE, "Update check", ""),
 }
 
+# [limits]: one entry per option of zabbix_mcp.limits.LIMITS. A limit is a
+# constant that is read when it is used, so it applies at once unless its
+# entry says that something built at start holds the value.
+from zabbix_mcp import limits as _limits
+
+SETTINGS.update({
+    f"limits.{entry.name}": (RESTART if entry.restart else LIVE, f"Limit: {entry.label}", entry.restart_why)
+    for entry in _limits.LIMITS
+})
+
 #: Whole sections that are taken over as they are.
 LIVE_SECTIONS: dict[str, str] = {
     "zabbix": "Zabbix servers",
@@ -190,7 +203,8 @@ def restart_keys(section: str) -> set[str]:
 
 def _show(key: str, value: Any) -> str:
     """*value* as the portal and the log may print it."""
-    if any(word in key.rsplit(".", 1)[-1] for word in _SECRET_WORDS):
+    # (a limit is a number, also when its name says what it counts: tokens, passwords)
+    if not key.startswith("limits.") and any(word in key.rsplit(".", 1)[-1] for word in _SECRET_WORDS):
         return "(set)" if value else "(not set)"
     if value is None or value == "" or value == []:
         return "(not set)"
@@ -323,6 +337,7 @@ class ConfigReloader:
             "telemetry": copy.deepcopy(config.telemetry),
             "admin.ai": copy.deepcopy(config.admin_ai),
             "oauth": copy.deepcopy(config.oauth),
+            "limits": copy.deepcopy(config.limits),
         }
         raw = _raw(config_path) if config_path else {}
         self._boot_admin = _admin_values(raw)
@@ -498,6 +513,7 @@ class ConfigReloader:
             ("telemetry", self.config.telemetry, new.telemetry),
             ("admin.ai", self.config.admin_ai, new.admin_ai),
             ("oauth", self.config.oauth, new.oauth),
+            ("limits", self.config.limits, new.limits),
         ]
         for section, running, fresh in pairs:
             boot = self._boot[section]
@@ -520,6 +536,13 @@ class ConfigReloader:
                 elif getattr(boot, f.name) != value:
                     result.pending.append(Change(
                         key, label, _show(key, getattr(boot, f.name)), _show(key, value), why))
+
+        # [limits]: the constants take the new values here, not in a hook, so
+        # that a portal that runs without the server's hooks applies them too.
+        # Only what changed is set: every other constant keeps what it has.
+        changed_limits = {key.split(".", 1)[1] for key in changed if key.startswith("limits.")}
+        if changed_limits:
+            _limits.apply({name: getattr(self.config.limits, name) for name in changed_limits})
 
         # [admin]: the port and the switch wait, the rest is read from the file
         admin_now = _admin_values(raw)

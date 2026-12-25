@@ -37,6 +37,7 @@ logger = logging.getLogger("zabbix_mcp.admin")
 # Fields that wait for a restart; every other setting is applied when it is
 # saved. One source for the server and the portal: zabbix_mcp.reload.SETTINGS.
 from zabbix_mcp.reload import MIXED as _MIXED, RESTART as _RESTART, SETTINGS as _SETTINGS
+from zabbix_mcp import limits as _limits
 
 #: the [server] settings that wait (the other sections: _restart_marks)
 RESTART_REQUIRED = {key.split(".", 1)[1] for key, (mode, _l, _w) in _SETTINGS.items()
@@ -142,6 +143,14 @@ SECTION_CONFIG = {
         "allowed_keys": {"enabled", "provider", "api_key", "model", "api_base", "timeout", "max_tokens"},
         "min_role": "admin",
     },
+    # [limits] - what one request, caller or report may take. The fields are
+    # generated from zabbix_mcp.limits.LIMITS. Admin-only: a bound set too low
+    # refuses the work of everybody, one set too high takes the bound away.
+    "limits": {
+        "toml_section": "limits",
+        "allowed_keys": {entry.name for entry in _limits.LIMITS},
+        "min_role": "admin",
+    },
 }
 
 def _restart_marks() -> dict[str, dict[str, dict[str, str]]]:
@@ -163,6 +172,113 @@ def _restart_marks() -> dict[str, dict[str, dict[str, str]]]:
 # The settings UI sends "" for api_key when the operator does not want
 # to rotate the stored secret; treat that as "keep current value".
 SECRET_KEEP_EMPTY = {"api_key", "smtp_password", "headers"}
+
+
+# A stored secret and what decides where it is sent. The secret is never put
+# into the page, and an empty field keeps it. Changing the destination while
+# the field stays empty sent the stored secret to the new place: an admin who
+# is not meant to read the provider key, the SMTP password or the collector's
+# headers pointed the section at a host of their own and read it there.
+# section -> (secret key, its name in the message, the keys that name the destination)
+_SECRET_DESTINATIONS = {
+    "admin_ai": ("api_key", "API key", ("provider", "api_base")),
+    "report_email": ("smtp_password", "SMTP password", ("smtp_host",)),
+    "telemetry": ("headers", "headers", ("otlp_endpoint", "protocol")),
+}
+# [reporting.email]: the switches that protect the password on its way, and their defaults
+_MAIL_TLS_DEFAULTS = {"use_starttls": True, "use_ssl": False, "verify_tls": True}
+
+
+def _plain(value):
+    """A value of the TOML document as plain Python, for a comparison."""
+    return value.unwrap() if hasattr(value, "unwrap") else value
+
+
+def _destination(section: str, table) -> dict | None:
+    """The secret of *section* and where it goes, as *table* says now (None for a section without one)."""
+    entry = _SECRET_DESTINATIONS.get(section)
+    if entry is None:
+        return None
+    secret, _label, keys = entry
+    state = {key: str(_plain(table.get(key, "")) or "").strip().rstrip("/") for key in keys}
+    if section == "telemetry":
+        # without the scheme: the save adds it to an address written without
+        # one, and that is not another address ("protocol" says plain or TLS)
+        import re as _re
+        state["otlp_endpoint"] = _re.sub(r"^https?://", "", state["otlp_endpoint"], flags=_re.IGNORECASE)
+    if section == "report_email":
+        from zabbix_mcp.config import parse_bool
+        tls = {key: parse_bool(_plain(table.get(key)), default) is True for key, default in _MAIL_TLS_DEFAULTS.items()}
+        state["encrypted"] = tls["use_starttls"] or tls["use_ssl"]
+        state["verify_tls"] = tls["verify_tls"]
+    state["secret"] = bool(_plain(table.get(secret)))
+    return state
+
+
+def _secret_kept_for_new_destination(section: str, before: dict | None, table, entered: bool) -> str | None:
+    """The refusal for a save that moves a stored secret to another destination, or None.
+
+    *entered*: the secret was typed in this save (or its removal was ticked).
+    """
+    after = _destination(section, table)
+    if before is None or after is None or entered or not before["secret"]:
+        return None
+    _secret, label, keys = _SECRET_DESTINATIONS[section]
+    # "provider" and "protocol" have a default: a file that does not name
+    # them says nothing a first save from the form could differ from
+    changed = [key for key in keys
+               if before[key] != after[key] and (before[key] or key not in ("provider", "protocol"))]
+    if section == "report_email":
+        # switched off, not on: a password that was sent encrypted and checked would no longer be
+        changed += [key for key in ("encrypted", "verify_tls") if before[key] and not after[key]]
+    if not changed:
+        return None
+    names = {"provider": "the provider", "api_base": "the API base", "smtp_host": "the SMTP host",
+             "otlp_endpoint": "the collector address", "protocol": "the protocol",
+             "encrypted": "the encryption of the connection", "verify_tls": "the certificate check"}
+    what = " and ".join(names.get(key, key) for key in changed)
+    return (f"Not saved: {what} changed, and the stored {label} would be sent to the new destination. "
+            f"Enter the {label} again to confirm it"
+            + (", or tick \"Remove the stored headers\"." if section == "telemetry" else "."))
+
+
+def _log_file_problem(admin_app, log_file: str) -> str | None:
+    """Why the portal does not take *log_file* as the new log file, or None.
+
+    The server opens that path for appending, and part of what it appends is
+    text somebody sent (a user name at a failed sign-in). With any path
+    accepted, a portal admin could have lines added to any file the service
+    account can write: a shell profile, authorized_keys. From the portal the
+    log therefore stays where logs already are: the directory of the log file
+    in use or of the audit log, under a name that ends in ``.log``. Any other
+    place is set in config.toml, by somebody with a shell on the host.
+    """
+    import os as _os
+    from zabbix_mcp.admin import audit_writer
+
+    def _real(path: str) -> str:
+        return _os.path.realpath(_os.path.expanduser(path))
+
+    stored = ""
+    try:
+        stored = str((load_config_document(admin_app.config_path).get("server", {}) or {}).get("log_file", "") or "")
+    except Exception:  # noqa: BLE001 - an unreadable file is reported by the save itself
+        stored = ""
+    running = str(getattr(admin_app.config.server, "log_file", "") or "")
+    if log_file in (stored, running):
+        return None                 # the path already in use, saved again untouched
+    allowed = {_os.path.dirname(_real(current)) for current in (stored, running) if current}
+    allowed.add(_os.path.dirname(_real(str(audit_writer.AUDIT_LOG_PATH))))
+    target = _os.path.expanduser(log_file)
+    where = ", ".join(sorted(allowed))
+    if _os.path.dirname(_real(target)) not in allowed or _os.path.realpath(_os.path.dirname(target)) not in allowed:
+        return (f"Log file: from the portal the log can be moved within its directory only ({where}). "
+                "For another place, set log_file under [server] in config.toml.")
+    if not _os.path.basename(target).lower().endswith(".log"):
+        return "Log file: the name must end in .log (for example server.log)."
+    if _os.path.islink(target) or (_os.path.exists(target) and not _os.path.isfile(target)):
+        return f"Log file: {log_file} exists and is not a plain file. Pick another name."
+    return None
 
 
 def _normalize_ip_entry(entry: str) -> str:
@@ -353,6 +469,7 @@ _TEMPLATE_KEYS = {
         "service_name")},
     "admin": {"port": "admin_port"},
     "admin_ai": {key: f"ai_{key}" for key in ("enabled", "provider", "model", "api_base", "timeout", "max_tokens")},
+    "limits": {entry.name: f"limit_{entry.name}" for entry in _limits.LIMITS},
 }
 
 _SECRET_LABELS = {"api_key": "API key", "smtp_password": "SMTP password", "headers": "headers"}
@@ -546,6 +663,15 @@ def _stored_settings(config_path) -> tuple[dict, bool, dict[str, list[str]]]:
             settings["mail_timeout"] = _number("report_email", mail_cfg, "timeout", 30, "[reporting.email]")
             _recips = mail_cfg.get("allowed_recipients", []) or []
             settings["mail_allowed_recipients"] = ", ".join(str(x) for x in _recips) if isinstance(_recips, list) else str(_recips)
+            # [limits] - only what the file sets; an empty field shows the
+            # default as its placeholder and stands for "not set"
+            limits_cfg = dict(doc.get("limits", {})) if isinstance(doc.get("limits"), dict) else {}
+            for entry in _limits.LIMITS:
+                stored = _plain(limits_cfg.get(entry.name, ""))
+                if stored != "" and (isinstance(stored, bool) or not isinstance(stored, int)):
+                    unreadable.setdefault("limits", []).append(f"[limits].{entry.name}")
+                    stored = ""
+                settings[f"limit_{entry.name}"] = stored
         except Exception as e:
             logger.error("Failed to read config: %s", e)
             # whatever was not read yet shows its defaults: no form is saved from this
@@ -576,6 +702,8 @@ async def settings_view(request: Request, _resubmit: dict | None = None) -> Resp
         "has_legacy_token": has_legacy_token,
         "can_edit": session.role in ("admin", "operator"),
         "config_mtime": _config_mtime(admin_app.config_path),
+        "limit_groups": [(group, [entry for entry in _limits.LIMITS if entry.group == group])
+                         for group in _limits.GROUPS],
     }
     if _resubmit:
         # what the page says about the running state (TLS active, the ports in
@@ -648,6 +776,30 @@ async def settings_update(request: Request) -> Response:
         return await _invalid(
             f"Not saved: this page cannot read {', '.join(unreadable[section])} as it is written in "
             "config.toml, and saving would replace it with the default. Correct it in the file first.")
+
+    # [limits]: an empty field is "not set" (the default applies); everything
+    # else has to be a whole number in the range of its option. Checked by
+    # the same function as the file, so the page takes what the loader takes.
+    limit_values: dict[str, int] = {}
+    if section == "limits":
+        import re as _re
+        problems = []
+        for entry in _limits.LIMITS:
+            typed = str(form.get(entry.name, "") or "").strip()
+            if not typed:
+                continue
+            allowed = f"a whole number from {entry.range_text()} ({entry.unit})"
+            # (int() also takes "1_000" and digits of other scripts, and refuses
+            # a number of thousands of digits with an error of its own)
+            if not _re.fullmatch(r"-?[0-9]{1,18}", typed):
+                problems.append(f"{entry.label} must be {allowed}.")
+                continue
+            if _limits.validate({entry.name: int(typed)})[1]:
+                problems.append(f"{entry.label} must be {allowed}, not {typed[:20]}.")
+                continue
+            limit_values[entry.name] = int(typed)
+        if problems:
+            return await _invalid("Not saved: " + " ".join(problems))
 
     # Field-level validation: catch bad input before it lands in
     # config.toml and bricks the next server start.
@@ -797,6 +949,9 @@ async def settings_update(request: Request) -> Response:
             if not _os.path.isdir(parent):
                 return await _invalid(f"Log file: the directory {parent} does not exist or is not a directory. "
                     f"Create it first, or pick another path.")
+            problem = _log_file_problem(admin_app, log_file)
+            if problem:
+                return await _invalid(problem)
 
     if section == "report_email":
         # STARTTLS and SSL both ticked is not refused: the form ticks STARTTLS
@@ -850,7 +1005,22 @@ async def settings_update(request: Request) -> Response:
                     config_section[part] = tomlkit.table()
             config_section = config_section[part]
 
+        # what the section says before this save, for _secret_kept_for_new_destination below
+        destination_before = _destination(section, config_section)
+
         for key in allowed_keys:
+            if section == "limits":
+                # Only what differs from the default is written: a file that
+                # names no limit follows the defaults of a later version.
+                if key not in form:
+                    continue
+                typed_limit = limit_values.get(key)
+                if typed_limit is None or typed_limit == _limits.BY_NAME[key].default:
+                    if key in config_section:
+                        del config_section[key]
+                elif key not in config_section or _plain(config_section[key]) != typed_limit:
+                    config_section[key] = typed_limit
+                continue
             if section == "telemetry" and key in ("headers", "sample_ratio"):
                 # the two that are neither text, a whole number nor a switch
                 if key == "headers":
@@ -934,6 +1104,18 @@ async def settings_update(request: Request) -> Response:
                 config_section[key] = value
             else:
                 continue
+
+        if section == "limits" and not len(config_section):
+            # no limit differs from its default: no empty [limits] header is left behind
+            del doc["limits"]
+
+        _secret_key = _SECRET_DESTINATIONS.get(section, ("",))[0]
+        refusal = _secret_kept_for_new_destination(
+            section, destination_before, config_section,
+            entered=(bool(otel_headers) or "headers_clear" in form) if section == "telemetry"
+            else bool(str(form.get(_secret_key, "") or "").strip()))
+        if refusal:
+            return await _invalid(refusal)
 
         # File-content diff: only flag restart if the serialized TOML
         # actually differs from before. Replaces the previous

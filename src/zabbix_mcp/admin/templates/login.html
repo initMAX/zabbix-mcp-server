@@ -45,6 +45,7 @@
             {% endif %}
 
             <form method="post" action="/login" autocomplete="on">
+                <input type="hidden" name="login_token" value="{{ login_token | default('') }}">
                 <div class="form-group">
                     <label class="form-label" for="username">Username</label>
                     <input type="text" id="username" name="username" class="form-input" autocapitalize="none" spellcheck="false" value="{{ username | default('') }}" required autofocus autocomplete="username">

@@ -318,7 +318,7 @@ class TestTheServerStaysLenient(unittest.TestCase):
         with patch.object(MGR, "call", return_value=[]), patch.object(MGR, "get_version", return_value="7.4.14"):
             with self.assertRaises(Exception) as ctx:
                 asyncio.run(MCP.call_tool("problem_get", {"sortfield": ["clock"]}))
-        self.assertIn("cannot sort by clock", str(ctx.exception))
+        self.assertIn("cannot sort by 'clock'", str(ctx.exception))
         with self.assertRaises(GetParamError):
             validate_get_params("host.get", {"output": ["hostid", "nosuch"]}, "7.4.0")
 

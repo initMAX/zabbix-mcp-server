@@ -40,6 +40,12 @@ from tests.test_oauth_e2e import (
 from tests.test_oauth_role_e2e import _rpc
 
 
+def _consent_token(page: str) -> str:
+    """The value the consent page carries in a hidden field; Allow sends it back."""
+    import re
+    return re.search(r'name="consent_token" value="([^"]+)"', page).group(1)
+
+
 class _FakeZabbix(BaseHTTPRequestHandler):
     """Answers every JSON-RPC call; just enough for the client to connect."""
 
@@ -156,7 +162,7 @@ read_only = true
             "request_id": request_id, "username": username, "password": self.password})
         self.assertEqual(status, 200, body[:200])
         self.assertIn('name="browser_timezone"', body, "consent form carries the hidden zone input")
-        consent = [("request_id", request_id), ("step", "consent"), ("action", "allow"), ("scope", "monitoring")]
+        consent = [("request_id", request_id), ("step", "consent"), ("consent_token", _consent_token(body)), ("action", "allow"), ("scope", "monitoring")]
         if browser_timezone is not None:
             consent.append(("browser_timezone", browser_timezone))
         status, _b, headers = _http_post_form(f"{self.base}/oauth/login", consent)

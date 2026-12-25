@@ -499,7 +499,7 @@
     <span class="text-sm text-muted">Authentication:</span>
     {% for mode in auth_mode_choices %}
       {% set is_active = (effective_auth_mode == mode) %}
-      <a href="?server={{ zabbix_server_name | urlencode }}&token={{ token_id | urlencode }}&client={{ client_id | urlencode }}&transport={{ transport }}{% if os_choice %}&os={{ os_choice | urlencode }}{% endif %}{% if url_ctx.host and url_ctx.host != url_ctx.raw_host %}&override_host={{ url_ctx.host | urlencode }}{% endif %}&auth_mode={{ mode }}#wiz-step-4"
+      <a href="?server={{ zabbix_server_name | urlencode }}&token={{ token_id | urlencode }}&client={{ client_id | urlencode }}&transport={{ transport }}{% if os_choice %}&os={{ os_choice | urlencode }}{% endif %}{% if url_ctx.host and url_ctx.host != url_ctx.raw_host %}&override_host={{ url_ctx.host | urlencode }}&hk={{ wizard_host_key }}{% endif %}&auth_mode={{ mode }}#wiz-step-4"
          class="badge wiz-choice {% if is_active %}badge-success{% else %}badge-muted{% endif %}"{% if is_active %} aria-current="true"{% endif %}
          style="text-decoration: none; padding: 4px 10px;">
         {% if mode == "bearer" %}Bearer token{% else %}OAuth (browser login){% endif %}
@@ -526,7 +526,7 @@
     {% for tr in selected_client.transports %}
       {% set is_active = (transport == tr) %}
       {% set is_server_default = (server_transport == tr) %}
-      <a href="?server={{ zabbix_server_name | urlencode }}&token={{ token_id | urlencode }}&client={{ client_id | urlencode }}&transport={{ tr }}{% if os_choice %}&os={{ os_choice | urlencode }}{% endif %}{% if url_ctx.host and url_ctx.host != url_ctx.raw_host %}&override_host={{ url_ctx.host | urlencode }}{% endif %}{% if effective_auth_mode %}&auth_mode={{ effective_auth_mode }}{% endif %}#wiz-step-4"
+      <a href="?server={{ zabbix_server_name | urlencode }}&token={{ token_id | urlencode }}&client={{ client_id | urlencode }}&transport={{ tr }}{% if os_choice %}&os={{ os_choice | urlencode }}{% endif %}{% if url_ctx.host and url_ctx.host != url_ctx.raw_host %}&override_host={{ url_ctx.host | urlencode }}&hk={{ wizard_host_key }}{% endif %}{% if effective_auth_mode %}&auth_mode={{ effective_auth_mode }}{% endif %}#wiz-step-4"
          class="badge wiz-choice {% if is_active %}badge-success{% else %}badge-muted{% endif %}"{% if is_active %} aria-current="true"{% endif %}
          style="text-decoration: none; padding: 4px 10px;">
         {{ tr }}
@@ -571,11 +571,16 @@
     <p class="wiz-host-help">
       Enter the host name or IP address your AI client will use to reach this MCP server (no <code>http://</code>, no path, no port: the port and path are added for you). This is typically your <strong>public DNS name</strong>, <strong>public IP</strong>, or a <strong>reverse-proxy hostname</strong>. Auto-detected values (Docker container IPs, private ranges) are usually NOT reachable from the client machine - verify before using.
     </p>
+    {% if url_ctx.override_refused %}
+    <p class="wiz-host-help" id="wiz-host-refused" role="alert" style="color:var(--color-danger-text, var(--color-danger));">
+      The link you opened named the host <code style="overflow-wrap:anywhere;">{{ url_ctx.override_refused }}</code>. It was not used: a host is only taken when it is typed on this page. If it is the address of this server, enter it below and press Apply.
+    </p>
+    {% endif %}
     <label for="wiz-custom-host" class="form-label" style="margin-top:8px;">Host name or IP address</label>
     <div class="wiz-host-row">
       <input type="text" id="wiz-custom-host" class="form-input" aria-label="Host name or IP address clients use" aria-describedby="wiz-host-msg" autocapitalize="none"
              placeholder="e.g. mcp.example.com or 203.0.113.42…"
-             value="{{ url_ctx.host }}"
+             value="{{ url_ctx.host }}" data-host-key="{{ wizard_host_key }}"
              autocomplete="off" spellcheck="false">
       <button type="button" class="btn btn-sm btn-primary" id="wiz-apply-host">Apply</button>
     </div>
@@ -626,7 +631,7 @@
       {% if selected_client.config_paths | length > 1 %}
       <div class="wiz-os-tabs">
         {% for os_key in selected_client.config_paths.keys() %}
-          <a href="?server={{ zabbix_server_name | urlencode }}&token={{ token_id | urlencode }}&client={{ client_id | urlencode }}&transport={{ transport }}&os={{ os_key | urlencode }}{% if url_ctx.host and url_ctx.host != url_ctx.raw_host %}&override_host={{ url_ctx.host | urlencode }}{% endif %}{% if effective_auth_mode %}&auth_mode={{ effective_auth_mode }}{% endif %}#wiz-step-4"
+          <a href="?server={{ zabbix_server_name | urlencode }}&token={{ token_id | urlencode }}&client={{ client_id | urlencode }}&transport={{ transport }}&os={{ os_key | urlencode }}{% if url_ctx.host and url_ctx.host != url_ctx.raw_host %}&override_host={{ url_ctx.host | urlencode }}&hk={{ wizard_host_key }}{% endif %}{% if effective_auth_mode %}&auth_mode={{ effective_auth_mode }}{% endif %}#wiz-step-4"
              class="wiz-os-tab {% if (os_choice == os_key) or (not os_choice and loop.first) %}selected{% endif %}"{% if (os_choice == os_key) or (not os_choice and loop.first) %} aria-current="true"{% endif %}>{{ os_key }}</a>
         {% endfor %}
       </div>
@@ -849,6 +854,8 @@
       if (msg) { msg.hidden = true; msg.textContent = ''; }
       var params = new URLSearchParams(window.location.search);
       params.set('override_host', val);
+      // the page's own mark: a host in a link from elsewhere is not used
+      params.set('hk', hostInput.getAttribute('data-host-key') || '');
       window.location.search = params.toString();
     }
     if (applyBtn) applyBtn.addEventListener('click', applyHost);

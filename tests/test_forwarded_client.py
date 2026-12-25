@@ -188,7 +188,8 @@ class TestTheServerDecidesAlone(unittest.TestCase):
             self.assertIsNone(seen["base"], peer)
         # a local client that forwards nobody is a local client
         self.assertEqual(_through([], peer="127.0.0.1")["ip"], "127.0.0.1")
-        self.assertEqual(_through([], peer="127.0.0.1", x_forwarded_proto="https")["ip"], "127.0.0.1")
+        # X-Forwarded-Proto alone is a proxy's header as well: who it forwards is unknown
+        self.assertIsNone(_through([], peer="127.0.0.1", x_forwarded_proto="https")["ip"])
 
     def test_localhost_as_an_entry_means_loopback(self):
         # the peer is always an address; the name worked until v1.41 only because uvicorn believed loopback anyway
