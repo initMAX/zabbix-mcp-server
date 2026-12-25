@@ -646,6 +646,19 @@
                 </div>
             </div>
         </div>
+        <div class="settings-row">
+            <div class="settings-label"><span id="set-report-delivery-links-over-restart-label">Links Over a Restart</span> <span class="tooltip-icon" tabindex="0" data-tooltip="In config.toml: [reporting] links_over_restart. The files are in state/reports of the data directory, readable by the service account only, and are named by a SHA-256 digest of the report id: a listing of the directory gives nobody a link.">&#x1F6C8;</span>{{ restart_mark('report_delivery', ['links_over_restart']) }}</div>
+            <div>
+                <label class="toggle-label">
+                    <span class="toggle">
+                        <input id="set-report-delivery-links-over-restart" aria-labelledby="set-report-delivery-links-over-restart-label set-report-delivery-links-over-restart-text" aria-describedby="set-report-delivery-links-over-restart-hint" type="checkbox" name="links_over_restart" {% if settings.report_links_over_restart is not defined or settings.report_links_over_restart %}checked{% endif %} {% if current_user_role != 'admin' %}disabled{% endif %}>
+                        <span class="toggle-slider"></span>
+                    </span>
+                    <span id="set-report-delivery-links-over-restart-text">Keep stored reports when the server restarts</span>
+                </label>
+                <div class="form-hint" id="set-report-delivery-links-over-restart-hint">On, a report link handed out before a restart or an upgrade still opens after it, until the link lifetime above ends. Off, reports are held in memory and every restart ends every link: the report has to be generated again. The lifetime and the stored reports limit apply either way.</div>
+            </div>
+        </div>
         {% if current_user_role == 'admin' %}
         <div style="margin-top:16px;">
             <button type="submit" class="btn btn-primary btn-sm">Save Delivery Settings</button>

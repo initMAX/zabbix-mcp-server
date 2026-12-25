@@ -116,6 +116,7 @@ SETTINGS: dict[str, tuple[str, str, str]] = {
     "reporting.link_ttl": (LIVE, "Report link lifetime", ""),
     "reporting.link_max_reports": (LIVE, "Reports kept for download", ""),
     "reporting.download_urls": (LIVE, "Report download links", ""),
+    "reporting.links_over_restart": (LIVE, "Report links kept over a restart", ""),
     # [charts]
     "charts.links": (LIVE, "Chart links", ""),
     "charts.link_ttl": (LIVE, "Chart link lifetime", ""),

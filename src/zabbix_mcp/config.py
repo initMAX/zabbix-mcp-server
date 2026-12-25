@@ -545,6 +545,11 @@ class ReportingConfig:
     # URL, deliberately usable without a bearer token so the operator can
     # simply open it. Set false to hand out the MCP link only.
     download_urls: bool = True
+    # Keep stored reports in state/reports of the data directory, so a link
+    # handed out before a restart still works after it, until its own
+    # lifetime ends. False: reports are held in memory only, as before
+    # v1.51.2, and every restart ends every link.
+    links_over_restart: bool = True
     email: ReportEmailConfig = field(default_factory=ReportEmailConfig)
 
 
@@ -1792,6 +1797,7 @@ def load_config(path: str | Path) -> AppConfig:
         link_ttl=link_ttl_raw,
         link_max_reports=link_max_raw,
         download_urls=download_urls_raw,
+        links_over_restart=_bool_setting(reporting_raw, "links_over_restart", True, "[reporting]"),
         email=email_cfg,
     )
 

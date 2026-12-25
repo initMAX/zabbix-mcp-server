@@ -3672,6 +3672,7 @@ def _refresh_report_tool(mcp: Any, config: Any) -> None:
     store = getattr(config, "_report_store", None)
     if store is not None:
         store.set_limits(config.reporting.link_ttl, config.reporting.link_max_reports)
+        store.set_persistence(config.reporting.links_over_restart)
     try:
         tool = mcp._tool_manager.get_tool("report_generate")
     except Exception:  # noqa: BLE001
@@ -5050,10 +5051,16 @@ def _register_tools(
             # Backs zabbix://reports/<id> links so a finished PDF can be
             # handed to the client as a pointer instead of a base64 blob
             # in the model's context (issue #68).
-            from zabbix_mcp.reporting.store import ReportStore
+            # The reports are files in state/reports of the data directory
+            # ([reporting] links_over_restart), so a link handed out before a
+            # restart works after it. Switched off, the files of an earlier
+            # run are removed here and reports are held in memory only.
+            from zabbix_mcp.reporting.store import ReportStore, default_directory as _report_directory
             report_store = ReportStore(
                 ttl_s=config.reporting.link_ttl,
                 max_reports=config.reporting.link_max_reports,
+                directory=_report_directory(),
+                persist=config.reporting.links_over_restart,
             )
             # Reachable from the /reports/<id>.pdf HTTP route, which is
             # registered later, when the ASGI app is built, and so cannot
@@ -5083,7 +5090,8 @@ def _register_tools(
                         _limiter.check(_calling_client())
                     except RateLimitError as exc:
                         raise ValueError(str(exc) or "Rate limit exceeded. Try again in a minute.")
-                item = report_store.get(report_id)
+                # in a thread: a report that outlived a restart is read from its file
+                item = await asyncio.to_thread(lambda: report_store.get(report_id))
                 if item is None:
                     raise ValueError(
                         f"Report {report_id} is unknown or has expired - generate it again."
@@ -5312,8 +5320,10 @@ def _register_tools(
                         filename = _delivery_filename(report_type, hostgroupid)
                         from zabbix_mcp.charts import store_owner as _store_owner
                         from zabbix_mcp.usage import caller_of as _caller_of
-                        rid = report_store.put(
-                            pdf_bytes, filename,
+                        # in a thread: the report is written to a file and
+                        # synced before its link is handed out
+                        rid = await asyncio.to_thread(
+                            report_store.put, pdf_bytes, filename,
                             owner=_store_owner(_report_token, _caller_of(_report_token)[0]))
                         uri = report_store.uri(rid)
                         summary["report_uri"] = uri
@@ -6986,6 +6996,7 @@ _ACCESS_KEYS = frozenset({
 _REPORT_KEYS = frozenset({
     "server.report_logo", "server.report_company", "server.report_subtitle",
     "reporting.link_ttl", "reporting.link_max_reports", "reporting.output_dir",
+    "reporting.links_over_restart",
     "reporting.email.enabled", "report_templates",
 })
 
@@ -8506,7 +8517,9 @@ def run_server(
                 store = getattr(config, "_report_store", None)
                 if store is None or not config.reporting.download_urls:
                     return _StarletteResponse("Report downloads are not available.", status_code=404)
-                item = store.get(request.path_params["report_id"])
+                _wanted = request.path_params["report_id"]
+                # in a thread: a report that outlived a restart is read from its file
+                item = await asyncio.to_thread(lambda: store.get(_wanted))
                 if item is None:
                     return _StarletteResponse(
                         "This report link has expired or does not exist.", status_code=404)

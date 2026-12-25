@@ -727,6 +727,18 @@ compact_output = true
 # link_ttl = 3600           # seconds a link stays fetchable (60 - 86400)
 # link_max_reports = 20     # reports held at once; oldest evicted first (1 - 500)
 
+# Keep the stored reports over a restart of the server (default true). Each
+# report is a file in state/reports of the data directory (mode 0600, the
+# directory 0700), named by a SHA-256 digest of the report id: a listing of
+# the directory is not a list of working links. After a restart or an
+# upgrade a link works until its own lifetime ends (link_ttl, counted over
+# the downtime too); expired files are deleted at the start and whenever the
+# store is used. Set false to hold reports in memory only, as before v1.51.2:
+# every restart then ends every link, and files of an earlier run are deleted.
+# In Docker the data directory needs the "state" volume of docker-compose.yml
+# to outlive a recreated container. A change applies at a reload.
+# links_over_restart = true
+
 # Publish the same report at a plain HTTP(S) URL as well, so the AI can hand
 # the user a link they can click - a zabbix:// link only an MCP client can
 # open. The random report id in the path IS the credential (unguessable, one

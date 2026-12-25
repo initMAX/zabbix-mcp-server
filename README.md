@@ -956,7 +956,7 @@ Even with tasks, the finished PDF still has to travel back through the MCP chann
 // -> text summary + resource_link zabbix://reports/<id> (application/pdf, 37 kB)
 ```
 
-This also kicks in **automatically** when the inline payload would exceed `[server].response_max_chars` - those calls used to fail outright, so a link is strictly better. Links expire after an hour by default; the lifetime and how many reports are held at once are set in **Settings -> Report Delivery** (`[reporting].link_ttl` / `link_max_reports`).
+This also kicks in **automatically** when the inline payload would exceed `[server].response_max_chars` - those calls used to fail outright, so a link is strictly better. Links expire after an hour by default; the lifetime and how many reports are held at once are set in **Settings -> Report Delivery** (`[reporting].link_ttl` / `link_max_reports`). A link outlives a restart of the server (since v1.51.2, `[reporting].links_over_restart`, on by default).
 
 **A `zabbix://` link can only be opened by an MCP client**, so the person reading the chat cannot click it. When the server runs over HTTP the same report is therefore also published at an ordinary URL the AI can simply hand over:
 
@@ -1442,6 +1442,7 @@ All available options with detailed descriptions are in [`config.example.toml`](
 <tr><td><code>link_ttl</code></td><td>Seconds a stored chart and its link exist (default: <code>86400</code>, 60 to 31536000). <code>0</code> = kept until an administrator deletes it</td></tr>
 <tr><td><code>max_charts</code></td><td>Ceiling on stored charts (default: <code>200</code>, 1 to 5000). The oldest chart that expires makes room; kept charts are never dropped automatically</td></tr>
 <tr><td><code>default_output</code></td><td>What <code>graph_render</code> answers with when the call does not say: <code>"image"</code> (default) or <code>"url"</code></td></tr>
+<tr><td rowspan="1"><code>[reporting]</code></td><td><code>links_over_restart</code></td><td>Keep report links over a restart (default: <code>true</code>): a stored report is a file in <code>state/reports</code>, mode 0600, named by a SHA-256 digest of its id, and its link works until <code>link_ttl</code> ends. <code>false</code> holds reports in memory and ends every link at every restart. See <a href="docs/REPORTING.md#links-over-a-restart">Links over a restart</a></td></tr>
 <tr><td rowspan="11"><code>[telemetry]</code></td><td><code>enabled</code></td><td>Send traces, metrics and logs to an OpenTelemetry collector (default: <code>false</code>). Needs the <code>otel</code> extra, which the Docker image has. See <a href="#metrics-and-opentelemetry">Metrics and OpenTelemetry</a></td></tr>
 <tr><td><code>otlp_endpoint</code></td><td>Host and port of the collector (default: <code>OTEL_EXPORTER_OTLP_ENDPOINT</code>, else <code>http://localhost:4318</code>, for gRPC <code>:4317</code>)</td></tr>
 <tr><td><code>protocol</code></td><td><code>"http"</code> (default), <code>"https"</code>, <code>"grpc"</code> or <code>"grpc+tls"</code>. <code>http</code> and <code>grpc</code> are plain text</td></tr>

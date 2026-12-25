@@ -52,7 +52,7 @@ BOOL_KEYS = {"compact_output", "enabled", "update_check_enabled", "use_starttls"
              "mask_secrets", "traces", "metrics", "logs",
              "use_ssl", "download_urls", "links", "dynamic_registration_enabled", "register_write_tools", "strip_write_params",
              "validate_get_params", "schema_constraints", "reject_unknown_arguments", "verify_tls", "require_auth",
-             "persist_refresh_tokens", "sessions_over_restart"}
+             "persist_refresh_tokens", "sessions_over_restart", "links_over_restart"}
 
 # Map UI section names to actual config.toml section + allowed keys
 SECTION_CONFIG = {
@@ -89,7 +89,7 @@ SECTION_CONFIG = {
     # plus the recipient allowlist that fences what an AI client may do.
     "report_delivery": {
         "toml_section": "reporting",
-        "allowed_keys": {"output_dir", "link_ttl", "link_max_reports", "download_urls"},
+        "allowed_keys": {"output_dir", "link_ttl", "link_max_reports", "download_urls", "links_over_restart"},
         "min_role": "admin",
     },
     # [charts] - rendered charts behind a link (issue #121). Admin-only: it
@@ -455,7 +455,8 @@ from zabbix_mcp.admin.config_writer import config_mtime as _config_mtime  # re-e
 #: own name (settings_view prefixes the sections that are not [server])
 _TEMPLATE_KEYS = {
     "report_delivery": {"output_dir": "report_output_dir", "link_ttl": "report_link_ttl",
-                        "link_max_reports": "report_link_max", "download_urls": "report_download_urls"},
+                        "link_max_reports": "report_link_max", "download_urls": "report_download_urls",
+                        "links_over_restart": "report_links_over_restart"},
     "report_email": {key: f"mail_{key}" for key in (
         "enabled", "smtp_host", "smtp_port", "smtp_user", "from_address", "use_starttls",
         "use_ssl", "verify_tls", "timeout", "allowed_recipients")},
@@ -624,6 +625,7 @@ def _stored_settings(config_path) -> tuple[dict, bool, dict[str, list[str]]]:
             settings["report_link_ttl"] = _number("report_delivery", rep_cfg, "link_ttl", 3600, "[reporting]")
             settings["report_link_max"] = _number("report_delivery", rep_cfg, "link_max_reports", 20, "[reporting]")
             settings["report_download_urls"] = bool(rep_cfg.get("download_urls", True))
+            settings["report_links_over_restart"] = _parse_bool(rep_cfg.get("links_over_restart"), True) is not False
             # [oauth] - lifetimes and client registration
             oauth_cfg = dict(doc.get("oauth", {})) if isinstance(doc.get("oauth"), dict) else {}
             settings["oauth_enabled"] = _parse_bool(oauth_cfg.get("enabled"), False) is True
