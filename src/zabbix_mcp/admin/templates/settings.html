@@ -1072,6 +1072,19 @@
                 <div class="form-hint">Separate port for admin UI. Shares host and TLS with MCP server.</div>
             </div>
         </div>
+        <div class="settings-row">
+            <div class="settings-label"><span id="set-admin-sessions-label">Sign-Ins Over a Restart</span> <span class="tooltip-icon" tabindex="0" data-tooltip="In config.toml: [admin] sessions_over_restart. The file is state/portal-sessions/sessions.json in the data directory, readable by the service account only. It holds SHA-256 digests of session cookies, never a cookie: a copy of it signs nobody in.">&#x1F6C8;</span>{{ restart_mark('admin', ['sessions_over_restart']) }}</div>
+            <div>
+                <label class="toggle-label">
+                    <span class="toggle">
+                        <input id="set-admin-sessions" aria-labelledby="set-admin-sessions-label set-admin-sessions-text" aria-describedby="set-admin-sessions-hint" type="checkbox" name="sessions_over_restart" {% if settings.admin_sessions_over_restart is not defined or settings.admin_sessions_over_restart %}checked{% endif %}>
+                        <span class="toggle-slider"></span>
+                    </span>
+                    <span id="set-admin-sessions-text">Keep portal users signed in when the server restarts</span>
+                </label>
+                <div class="form-hint" id="set-admin-sessions-hint">On, whoever was signed in before a restart or an upgrade carries on, and a form that was open can still be sent. Off, every restart signs everybody out. A session ends 8 hours after the sign-in either way, and so does one whose user was deleted, disabled or given another role or password.</div>
+            </div>
+        </div>
         </fieldset>
         {# "Check Now" is allowed for every signed-in role, so this row is
            outside the fieldsets; its toggle is switched off on its own. #}

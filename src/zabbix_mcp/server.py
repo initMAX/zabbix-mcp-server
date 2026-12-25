@@ -8693,6 +8693,24 @@ def run_server(
                 # Admin shares host and TLS with MCP server
                 admin_host = host
 
+                # Portal sign-ins kept over a restart: digests of the session
+                # cookies in the state directory. Switched off, a file of an
+                # earlier run goes, so nothing in it can come back when the
+                # option is switched on again.
+                from zabbix_mcp import paths as _state_paths
+                from zabbix_mcp.admin.session_file import DIRECTORY_NAME as _SESSIONS_DIR, SessionFile
+                from zabbix_mcp.config import parse_bool as _switch
+                _session_file = SessionFile(_state_paths.state_dir() / _SESSIONS_DIR)
+                if _switch(admin_section.get("sessions_over_restart", True), True) is not False:
+                    try:
+                        _state_paths.ensure_dir(_state_paths.state_dir(), _state_paths.SUBDIR_MODES["state"])
+                    except OSError as exc:
+                        logger.warning("Admin portal: %s cannot be created (%s); sign-ins are lost at a restart.",
+                                       _state_paths.state_dir(), exc)
+                else:
+                    _session_file.remove()
+                    _session_file = None
+
                 from zabbix_mcp.admin.app import AdminApp
                 admin_app_instance = AdminApp(
                     config=config,
@@ -8702,6 +8720,7 @@ def run_server(
                     oauth_provider=oauth_provider,
                     reloader=reloader,
                     health_monitor=health_monitor,
+                    session_file=_session_file,
                 )
 
                 # Run admin on a separate thread with its own uvicorn

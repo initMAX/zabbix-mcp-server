@@ -1036,6 +1036,19 @@ port = 9090
 # air-gapped deployments. Default: true.
 update_check_enabled = true
 
+# Keep portal users signed in over a restart of the server (default true).
+# The sessions are written to state/portal-sessions/sessions.json in the data
+# directory (mode 0600), the session cookie as a SHA-256 digest only: a copy
+# of the file signs nobody in. After a restart or an upgrade whoever was
+# signed in carries on, and a form that was open can still be sent. A session
+# still ends 8 hours after the sign-in (the time the server was down counts),
+# at a sign-out, and when its user is deleted, disabled or given another role
+# or password. Set false to sign everybody out at every restart, as before
+# v1.51.2 (the file is then deleted at the start). In Docker the data
+# directory needs the "state" volume of docker-compose.yml to outlive a
+# recreated container. A change needs a restart.
+sessions_over_restart = true
+
 # Admin users — create via the admin portal or manually here.
 # Password hashes are generated with scrypt. To set a password manually:
 #   python3 -c "import hashlib,os; s=os.urandom(16); print(f'scrypt:16384:8:1${s.hex()}${hashlib.scrypt(input(\"Password: \").encode(),salt=s,n=16384,r=8,p=1,dklen=32).hex()}')"

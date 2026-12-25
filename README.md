@@ -592,6 +592,14 @@ The installer generates an admin password automatically. To reset: `sudo ./deplo
 
 All changes are written back to `config.toml` (preserving comments and formatting via tomlkit) and applied to the running server when they are saved; see [Changing the configuration without a restart](#changing-the-configuration-without-a-restart).
 
+**A sign-in outlives a restart** (since v1.51.2, `[admin] sessions_over_restart`, on by default). Whoever was signed in before a restart, an upgrade or the portal's own Restart button carries on with the same cookie, and a form that was open before can still be sent. Up to v1.51.1 a restart signed everybody out.
+
+- The sessions are kept in `state/portal-sessions/sessions.json` in the [data directory](INSTALL.md#data-directory), mode 0600 in a directory of mode 0700. Of the session cookie only the SHA-256 digest is stored, and nothing for the CSRF check (its value is derived from the cookie): a copy of the file signs nobody in.
+- What ended a session before ends it after a restart too: the 8 hours since the sign-in (the time the server was down counts), a sign-out, and a user who was deleted, disabled or given another role or password, also when that happened in `config.toml` while the server was down. A session from the file is checked against its user when its cookie is first presented.
+- A file that is damaged or was not written by this server is not used: everybody signs in again and the log says why. When the file cannot be written, sign-ins keep working and are lost at the next restart; the log says so.
+- Set `sessions_over_restart = false` (or switch it off under Settings - Admin Portal) to sign everybody out at every restart; the file is deleted at the next start. A change needs a restart.
+- **Docker:** `docker restart` keeps the file; a recreated container keeps it only with the `state` volume of `docker-compose.yml`.
+
 #### Client MCP Wizard (beta)
 
 > **Beta** - introduced in v1.20 with 14 supported clients and wide test coverage, but we are still collecting real-world feedback on the per-client snippets, the OAuth-vs-Bearer handling (especially Claude Desktop + ChatGPT), and edge cases around Docker / NAT / reverse-proxy host overrides. Please report issues at https://github.com/initMAX/zabbix-mcp-server/issues so we can graduate it out of beta.
@@ -1446,6 +1454,7 @@ All available options with detailed descriptions are in [`config.example.toml`](
 <tr><td><code>sample_ratio</code></td><td>Share of the traces that is sent, 0.0 to 1.0 (default: <code>1.0</code>)</td></tr>
 <tr><td><code>service_name</code></td><td><code>service.name</code> of what is sent (default: <code>"zabbix-mcp-server"</code>)</td></tr>
 <tr><td><code>[limits]</code></td><td>(all options)</td><td>Sizes, deadlines and queue lengths that bound one request, caller or report. See <a href="#limits">Limits</a></td></tr>
+<tr><td><code>[admin]</code></td><td><code>sessions_over_restart</code></td><td>Keep portal users signed in over a restart (default: <code>true</code>): the sessions are stored in <code>state/portal-sessions/sessions.json</code>, mode 0600, the session cookie as a SHA-256 digest only. <code>false</code> signs everybody out at every restart. Needs a restart. See <a href="#admin-portal">Admin Portal</a></td></tr>
 <tr><td rowspan="6"><code>[oauth]</code></td><td><code>enabled</code></td><td>Turn the embedded OAuth 2.1 authorization server on (default: <code>false</code>). Required by ChatGPT custom apps and Claude Desktop remote connectors. Login uses <code>[admin.users.*]</code>; needs <code>[server].public_url</code>. See <a href="#oauth-21-authorization-server">OAuth 2.1 Authorization Server</a></td></tr>
 <tr><td><code>auth_code_ttl_seconds</code></td><td>Lifetime of single-use authorization codes (default: <code>600</code> = 10 min)</td></tr>
 <tr><td><code>access_token_ttl_seconds</code></td><td>Default access-token lifetime (default: <code>3600</code> = 1 h). Per-client override via <code>[oauth_clients.&lt;id&gt;].access_token_ttl_seconds</code></td></tr>
@@ -1562,6 +1571,7 @@ Since v1.45 a change of `config.toml` is taken over by the running server. MCP s
 | Setting | Why |
 |---|---|
 | `host`, `port`, `transport`, `[admin].port`, `[admin].enabled` | the listening sockets are opened at start |
+| `[admin].sessions_over_restart` | the file of portal sign-ins is opened at start |
 | `tls_cert_file` / `tls_key_file` when TLS is switched on or off | the listener is opened with or without TLS |
 | `tools`, `disabled_tools`, `register_write_tools`, `compact_output`, `validate_get_params`, `schema_constraints`, `reject_unknown_arguments`, `strip_write_params` | they are part of the tool catalog (names, schemas, descriptions), which is built at start and which clients keep |
 | `[oauth].enabled`, `login_path`, `dynamic_registration_enabled`, `default_scopes` | the OAuth endpoints are built at start |

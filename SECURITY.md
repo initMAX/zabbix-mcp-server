@@ -50,6 +50,7 @@ Zabbix 5.0 and 5.2 have no API tokens (introduced in 5.4) and are out of upstrea
 
 - Session-based authentication with scrypt password hashing (N=131072, r=8, p=1 for a password set in the portal; N=16384 for one set by the installer)
 - Session cookies: `HttpOnly`, `SameSite=Strict`, `Secure` (on HTTPS) - prevents XSS and CSRF
+- Portal sessions are kept over a restart (v1.51.2, `[admin] sessions_over_restart`) in `state/portal-sessions/sessions.json`, mode 0600: the session cookie as a SHA-256 digest only, with the user, role, password fingerprint and expiry. A session from the file is checked against its user in `config.toml` when the cookie is first presented, and the 8 hours keep counting while the server is down
 - Login rate limiting: 5 failed attempts per IP inside a rolling 5-minute window; further attempts are refused until the oldest one leaves the window
 - POST rate limiting: 30 requests per minute per client address (the TCP peer, or the address forwarded by a proxy; see Network Security for which proxy is believed)
 - Password policy: minimum 10 characters, at least one uppercase letter and one digit

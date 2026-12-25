@@ -614,6 +614,7 @@ class AdminApp:
         oauth_provider: object | None = None,
         reloader: object | None = None,
         health_monitor: object | None = None,
+        session_file: object | None = None,
     ) -> None:
         self.config = config
         self.config_path = config_path
@@ -629,7 +630,10 @@ class AdminApp:
         # Session management
         import secrets
         signing_key = secrets.token_hex(32)
-        self.sessions = SessionManager(signing_key)
+        # With a file ([admin] sessions_over_restart, handed in by the server)
+        # the sign-ins outlive a restart; each one from the file is checked
+        # against the user in config.toml when its cookie comes back.
+        self.sessions = SessionManager(signing_key, session_file=session_file, config_path=config_path)
         self.rate_limiter = LoginRateLimiter()
         if oauth_provider is not None:
             # One count for both doors: the OAuth sign-in on the MCP port checks

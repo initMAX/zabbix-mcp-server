@@ -52,7 +52,7 @@ BOOL_KEYS = {"compact_output", "enabled", "update_check_enabled", "use_starttls"
              "mask_secrets", "traces", "metrics", "logs",
              "use_ssl", "download_urls", "links", "dynamic_registration_enabled", "register_write_tools", "strip_write_params",
              "validate_get_params", "schema_constraints", "reject_unknown_arguments", "verify_tls", "require_auth",
-             "persist_refresh_tokens"}
+             "persist_refresh_tokens", "sessions_over_restart"}
 
 # Map UI section names to actual config.toml section + allowed keys
 SECTION_CONFIG = {
@@ -132,7 +132,7 @@ SECTION_CONFIG = {
         # portal from inside the admin portal is a foot-gun (operator
         # locks themselves out). To disable: edit config.toml directly
         # and restart.
-        "allowed_keys": {"port", "update_check_enabled"},
+        "allowed_keys": {"port", "update_check_enabled", "sessions_over_restart"},
         "min_role": "admin",
     },
     # [admin.ai] - optional sub-table driving the "Generate with AI"
@@ -469,7 +469,7 @@ _TEMPLATE_KEYS = {
         "enabled", "protocol", "otlp_endpoint", "certificate_file", "client_certificate_file",
         "client_key_file", "traces", "metrics", "logs", "sample_ratio",
         "service_name")},
-    "admin": {"port": "admin_port"},
+    "admin": {"port": "admin_port", "sessions_over_restart": "admin_sessions_over_restart"},
     "admin_ai": {key: f"ai_{key}" for key in ("enabled", "provider", "model", "api_base", "timeout", "max_tokens")},
     "limits": {entry.name: f"limit_{entry.name}" for entry in _limits.LIMITS},
 }
@@ -596,6 +596,7 @@ def _stored_settings(config_path) -> tuple[dict, bool, dict[str, list[str]]]:
             settings["admin_enabled"] = _parse_bool(admin_cfg.get("enabled"), False) is True
             settings["admin_port"] = admin_cfg.get("port", 9090)
             settings["update_check_enabled"] = admin_cfg.get("update_check_enabled", True)
+            settings["admin_sessions_over_restart"] = _parse_bool(admin_cfg.get("sessions_over_restart"), True) is not False
 
             # [admin.ai] sub-table. We expose the provider, model,
             # and enabled flag verbatim, but never the raw api_key -

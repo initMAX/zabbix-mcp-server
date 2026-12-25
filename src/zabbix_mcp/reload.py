@@ -168,6 +168,8 @@ SETTINGS: dict[str, tuple[str, str, str]] = {
     "admin.enabled": (RESTART, "Admin portal", "the portal is started with the server"),
     "admin.port": (RESTART, "Admin portal port", _SOCKET),
     "admin.update_check_enabled": (LIVE, "Update check", ""),
+    "admin.sessions_over_restart": (RESTART, "Portal sign-ins kept over a restart",
+                                    "the file of portal sign-ins is opened when the server starts"),
 }
 
 # [limits]: one entry per option of zabbix_mcp.limits.LIMITS. A limit is a
@@ -298,6 +300,7 @@ def _admin_values(raw: dict) -> dict[str, Any]:
         "admin.enabled": enabled,
         "admin.port": section.get("port", 9090),
         "admin.update_check_enabled": _parse_bool(section.get("update_check_enabled", True), True) is not False,
+        "admin.sessions_over_restart": _parse_bool(section.get("sessions_over_restart", True), True) is not False,
     }
 
 

@@ -95,7 +95,8 @@ class TestEverySettingIsClassified(unittest.TestCase):
         self.assertEqual(missing, [], "say in zabbix_mcp/reload.py SETTINGS whether these apply at once")
 
     def test_no_entry_for_a_setting_that_does_not_exist(self):
-        known = self._fields() | {"admin.enabled", "admin.port", "admin.update_check_enabled"}
+        known = self._fields() | {"admin.enabled", "admin.port", "admin.update_check_enabled",
+                                  "admin.sessions_over_restart"}
         self.assertEqual(sorted(set(SETTINGS) - known), [])
 
     def test_modes_labels_and_reasons(self):
