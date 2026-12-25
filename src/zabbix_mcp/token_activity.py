@@ -196,7 +196,12 @@ class TokenActivityFile:
                 flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
                 fd = os.open(temporary, flags, 0o600)
                 try:
-                    os.write(fd, body)
+                    view = memoryview(body)
+                    while view:                 # os.write may write a part only
+                        done = os.write(fd, view)
+                        if done <= 0:
+                            raise OSError(28, "the write stopped before the end of the data")
+                        view = view[done:]
                     os.fsync(fd)
                 finally:
                     os.close(fd)

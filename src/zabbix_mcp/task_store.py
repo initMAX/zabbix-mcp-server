@@ -489,7 +489,15 @@ class BoundedInMemoryTaskStore:
                     # On disk before the caller learns the id: a task that is
                     # known to a client is known after a restart, as failed
                     # if the restart came before it ended.
-                    await anyio.to_thread.run_sync(written.result)
+                    try:
+                        await anyio.to_thread.run_sync(written.result)
+                    except BaseException:
+                        # The request was cancelled while the file was written:
+                        # nobody learns this id and no work starts for it. Left
+                        # in, it stayed "working" and held a place of its caller
+                        # until the longest lifetime had passed.
+                        self._drop(task.task_id)
+                        raise
             return task
 
     def get_entry(self, task_id: str) -> _Entry | None:

@@ -233,9 +233,16 @@ class SessionFile:
                         os.unlink(temporary)
                     with contextlib.suppress(OSError):
                         os.unlink(self.path)
+                stale = ours and os.path.lexists(self.path)
                 now = time.monotonic()
                 if now - self._last_warning >= _WARN_SECONDS or not self._last_warning:
                     self._last_warning = now
+                    if stale:
+                        logger.error(
+                            "Admin portal: %s can be neither written nor removed (%s). It is out of "
+                            "date: a session that was signed out since would be signed in again "
+                            "after a restart. Make the directory writable, or delete the file "
+                            "before the server is restarted.", self.path, exc)
                     logger.warning(
                         "Admin portal: could not write %s (%s). Sign-ins keep working, and are lost at "
                         "the next restart until the file can be written.", self.path, exc)

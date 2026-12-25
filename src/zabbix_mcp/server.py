@@ -5059,7 +5059,11 @@ def _register_tools(
             report_store = ReportStore(
                 ttl_s=config.reporting.link_ttl,
                 max_reports=config.reporting.link_max_reports,
-                directory=_report_directory(),
+                # Not over stdio: every client starts a server of its own
+                # there, and two of them (or one beside the HTTP service)
+                # would each push the other's reports out of the directory.
+                directory=(None if getattr(config, "_runtime_transport", None) == "stdio"
+                           else _report_directory()),
                 persist=config.reporting.links_over_restart,
             )
             # Reachable from the /reports/<id>.pdf HTTP route, which is
@@ -7934,6 +7938,15 @@ def run_server(
         or config.oauth.enabled
         or tokens_declared
     )
+    if transport in ("http", "sse") and not config.oauth.enabled:
+        # OAuth is off: the sign-ins of an earlier run end here. Left in the
+        # file, they would all be live again when OAuth is switched back on
+        # within their lifetime - and "switch OAuth off and restart" is how
+        # an administrator cuts every client off. (Not over stdio: that
+        # process may run beside the service.)
+        from zabbix_mcp import paths as _oauth_paths
+        from zabbix_mcp.oauth_refresh_file import FILE_NAME as _OAUTH_FILE, RefreshTokenFile as _OAuthFile
+        _OAuthFile(_oauth_paths.state_dir() / _OAUTH_FILE).remove()
     if has_auth and transport in ("http", "sse"):
         # Prefer the operator's explicit public URL when set (deployments
         # behind a reverse proxy, NAT, or with the bind host = 0.0.0.0).
@@ -8722,6 +8735,11 @@ def run_server(
                 except Exception:
                     logger.debug("Admin portal: [admin] could not be read from %s; the portal is not started", config_path, exc_info=True)
 
+            if not admin_enabled and transport != "stdio":
+                # the portal is off: its sign-ins of an earlier run end here
+                from zabbix_mcp import paths as _off_paths
+                from zabbix_mcp.admin.session_file import DIRECTORY_NAME as _OFF_DIR, SessionFile as _OffFile
+                _OffFile(_off_paths.state_dir() / _OFF_DIR).remove()
             if admin_enabled and config_path:
                 admin_port = admin_section.get("port", 9090)
                 # Admin shares host and TLS with MCP server

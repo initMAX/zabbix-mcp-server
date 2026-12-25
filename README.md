@@ -1619,6 +1619,8 @@ What a restart still resets, each of it short-lived by design:
 | A write prepared with `action_prepare` and not yet confirmed (5 minutes) | Prepare it again; nothing was written to Zabbix |
 | Counters of `GET /metrics`, the "Latest Requests" list, sign-in rate limits and lockouts | Start from zero |
 
+A start with a whole feature off (`[oauth] enabled = false`, the portal off) deletes what that feature kept. A server started over stdio keeps reports and tasks in memory only.
+
 In Docker `state/` is the `state` volume of `docker-compose.yml`; without it everything above survives `docker restart` but not a recreated container. A configuration reload (previous section) resets none of this.
 
 ## OAuth 2.1 Authorization Server

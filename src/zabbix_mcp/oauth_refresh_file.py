@@ -65,6 +65,18 @@ _HEX = frozenset("0123456789abcdef")
 _WARN_SECONDS = 60.0
 
 
+def _write_all(fd: int, data: bytes) -> None:
+    """All of *data*, or OSError. ``os.write`` may write a part (a full
+    disk, a quota) and say so only in what it returns: a batch cut after a
+    whole line would lose a removal without anybody noticing."""
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError(28, "the write stopped before the end of the data")
+        view = view[written:]
+
+
 class Damaged(ValueError):
     """The file is not what this server wrote."""
 
@@ -296,7 +308,7 @@ class RefreshTokenFile:
             flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
             fd = os.open(self.path, flags)
             try:
-                os.write(fd, ("\n".join(lines) + "\n").encode("ascii"))
+                _write_all(fd, ("\n".join(lines) + "\n").encode("ascii"))
                 os.fsync(fd)
             finally:
                 os.close(fd)
@@ -320,7 +332,7 @@ class RefreshTokenFile:
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
             fd = os.open(temporary, flags, 0o600)
             try:
-                os.write(fd, ("\n".join(lines) + "\n").encode("ascii"))
+                _write_all(fd, ("\n".join(lines) + "\n").encode("ascii"))
                 os.fsync(fd)
             finally:
                 os.close(fd)
@@ -345,9 +357,18 @@ class RefreshTokenFile:
             # revoked: better no file, and a new sign-in after the restart.
             with contextlib.suppress(OSError):
                 os.unlink(self.path)
+            stale = os.path.lexists(self.path)
             now = time.monotonic()
             if now - self._last_warning >= _WARN_SECONDS or not self._last_warning:
                 self._last_warning = now
+                if stale:
+                    # neither written nor removed (a read-only file system):
+                    # the file now says less than the memory does
+                    logger.error(
+                        "OAuth: %s can be neither written nor removed (%s). It is out of date: a "
+                        "refresh token that was used or revoked since would work again after a "
+                        "restart. Make the directory writable, or delete the file before the "
+                        "server is restarted.", self.path, exc)
                 logger.warning(
                     "OAuth: could not write %s (%s). Sign-ins keep working, and are lost at the next "
                     "restart until the file can be written.", self.path, exc)
