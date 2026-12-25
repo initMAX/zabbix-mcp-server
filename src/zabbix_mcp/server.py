@@ -8798,6 +8798,11 @@ def run_server(
                 _stopping.on_stop("usage statistics", usage_stats.flush)
             _stopping.on_stop("token activity", token_store.flush_activity)
             _stopping.on_stop("telemetry", watch.stop)
+            # the ends of tasks are written in the background: what is still
+            # queued would come back as "interrupted by the restart"
+            _held_tasks = getattr(config, "_task_store", None)
+            if _held_tasks is not None:
+                _stopping.on_stop("task results", lambda: _held_tasks.flush(2.0))
             _stopping.on_drain(_stop_listeners)
             logger.info("#### Zabbix MCP Server started successfully ####")
             _serve(asgi_app, uvicorn_kwargs, notification_streams)

@@ -1594,6 +1594,33 @@ The server reports what waits with the value it runs with and the value in the f
 
 Over stdio there is nothing to reload: the client starts the server and starts it anew.
 
+## What a restart keeps and what it resets
+
+Since v1.51.2 a restart, an upgrade or a recreated container is meant to pass without anybody noticing. What has to outlive the process is written to `state/` in the data directory (files readable by the service account only); each of these can be switched off, and the files of an earlier run are then deleted at the next start.
+
+| What | After a restart | Switch (default on) |
+|---|---|---|
+| OAuth sign-ins | The client's access token is refused once, it presents its refresh token and carries on. Nobody signs in again. Stored: SHA-256 digests of refresh tokens | `[oauth] persist_refresh_tokens` |
+| Admin portal sign-ins | Still signed in, and a form that was open can be sent. Stored: SHA-256 digests of session cookies | `[admin] sessions_over_restart` |
+| Report links (`download_url`, `zabbix://reports/<id>`) | Open until their own lifetime ends. Stored: the PDF, under a digest of its id | `[reporting] links_over_restart` |
+| Background tasks | A finished task still answers `tasks/get` and `tasks/result`. One that was running answers `failed` with "The server was restarted while this task was running"; submit it again | `[server] tasks_over_restart` |
+| Chart links | Open as before (they were on disk already) | `[charts] links` |
+| "Last Used" of MCP tokens | Kept, as are the usage statistics | - |
+| Registered OAuth clients, MCP tokens, portal users | In `config.toml` | - |
+
+Downtime counts: a link, a task, a session or a refresh token that would have expired while the server was down is gone when it starts. Whatever ended one of these before ends it over a restart too (a revoked client, a deleted user, a changed password or role, a sign-out).
+
+What a restart still resets, each of it short-lived by design:
+
+| What | What the client or person does |
+|---|---|
+| MCP sessions (`mcp-session-id`) | The next request is answered 404, which the MCP specification defines as "start a new session": the client sends `initialize` again. Not every client library does that by itself, so a script that keeps a session id has to handle the 404. Clients on protocol 2026-07-28 have no session |
+| A sign-in that was in progress in the browser (OAuth, 10 minutes) | Start the connection from the client again |
+| A write prepared with `action_prepare` and not yet confirmed (5 minutes) | Prepare it again; nothing was written to Zabbix |
+| Counters of `GET /metrics`, the "Latest Requests" list, sign-in rate limits and lockouts | Start from zero |
+
+In Docker `state/` is the `state` volume of `docker-compose.yml`; without it everything above survives `docker restart` but not a recreated container. A configuration reload (previous section) resets none of this.
+
 ## OAuth 2.1 Authorization Server
 
 Since v1.28 the server ships an embedded OAuth 2.1 authorization server. Clients that auto-discover authentication (ChatGPT custom apps, Claude Desktop remote, MCP Inspector, any [MCP 2025-11-25 or 2026-07-28](https://modelcontextprotocol.io/specification) client) can sign in against your Zabbix MCP deployment **without an external IdP, without a hardcoded bearer, and without operators learning OAuth library internals**.

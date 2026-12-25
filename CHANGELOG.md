@@ -1,27 +1,38 @@
 # Changelog
 
-## v1.51.2 - 2026-12-25
+## v1.51.2 - 2026-12-26
 
-An OAuth sign-in now outlives a restart of the server. Until now every restart, upgrade or recreated container ended every OAuth sign-in, and a person had to sign in again in a browser before the client had its tools back.
+A restart of the server, an upgrade or a recreated container no longer ends what people and clients were in the middle of. Until now every restart ended every OAuth sign-in (a person had to sign in again in a browser before the client had its tools back), signed everybody out of the portal, broke report links and forgot background tasks.
 
 ### Upgrading
 
-- **Nothing to change in `config.toml`.** The first restart into this version still ends the sign-ins made before it (they were in memory only); from then on they are kept.
-- **Docker: add the `state` volume** to a compose file written before this version, or the sign-ins are kept over `docker restart` only and lost when the container is recreated (an image upgrade): `- state:/etc/zabbix-mcp/state` under `volumes:` of the service and `state:` under the top-level `volumes:`. The `docker-compose.yml` of the repository has it.
-- **To keep the earlier behaviour** set `[oauth] persist_refresh_tokens = false` (portal: Settings - OAuth - Sign-Ins Over a Restart). The file is then deleted at the next start.
+- **Nothing to change in `config.toml`.** The first restart into this version still ends the sign-ins made before it, because they were in memory only; from then on they are kept.
+- **The server now writes to `state/` in the data directory**: digests of OAuth refresh tokens and of portal session cookies, reports behind a link, results of background tasks, and the last use of each MCP token. All of it is readable by the service account only (files 0600) and is deleted when it expires. Reports and task results were held in memory only before; a report behind a link is now a file for the lifetime of the link (`[reporting].link_ttl`, one hour by default).
+- **Each of these has a switch, on by default**, in `config.toml` and in the portal: `[oauth] persist_refresh_tokens`, `[admin] sessions_over_restart`, `[reporting] links_over_restart`, `[server] tasks_over_restart`. Set one to `false` for the earlier behaviour; the files of an earlier run are deleted at the next start. The first, second and fourth need a restart to change, the third applies at a reload.
+- **Docker: add the `state` volume** to a compose file written before this version, or all of this is kept over `docker restart` only and lost when the container is recreated (an image upgrade): `- state:/etc/zabbix-mcp/state` under `volumes:` of the service and `state:` under the top-level `volumes:`. The `docker-compose.yml` of the repository has it.
+- **`tasks/get`, `tasks/result` and `tasks/cancel` answer only the caller that created the task.** Before, the task id alone was enough. A client that creates a task with one token and asks for it with another now gets "unknown task".
+- **The CSRF token of a portal page is derived from the session cookie** and no longer a separate random value. Nothing changes for a browser; a script that drives the portal reads the token from the page as before.
+- **The portal's Restart button takes up to about 10 seconds** (it was 1): it lets running calls finish for up to 5 seconds and writes the statistics before the process exits. During that time the portal's `/health` answers 503.
 
 ### Added
 
-- **OAuth sign-ins are kept over a restart** ([#132](https://github.com/initMAX/zabbix-mcp-server/issues/132), proposed by @gorynychzmey). Refresh tokens are written to `state/oauth-refresh-tokens.jsonl` in the data directory, as SHA-256 digests with what a refresh checks (client, scopes, expiry, portal user, role, password fingerprint, time zone, audience, token family), mode 0600. After a restart the client's access token is refused, it presents its refresh token and gets a new pair; nobody signs in again. Access tokens and authorization codes stay in memory only. On by default, `[oauth] persist_refresh_tokens`, with a switch in the portal; a change needs a restart.
+- **OAuth sign-ins are kept over a restart** ([#132](https://github.com/initMAX/zabbix-mcp-server/issues/132), reported and proposed by @gorynychzmey). Refresh tokens are written to `state/oauth-refresh-tokens.jsonl` as SHA-256 digests with what a refresh checks (client, scopes, expiry, portal user, role, password fingerprint, time zone, audience, token family). After a restart the client's access token is refused, it presents its refresh token and gets a new pair; nobody signs in again. Access tokens and authorization codes stay in memory only.
   - A copy of the file signs nobody in: it holds no token, and a digest presented as a token is refused.
   - What ends a sign-in ends it over a restart too: a revoked or removed client, a narrowed scope, a deleted or demoted user, a changed password, the expiry. Refresh tokens that were already used are kept as digests, so a replayed one still revokes its family.
   - A rotation is on disk, the used token and the new one in one write, before the new pair is returned.
   - A file that is damaged or that this server did not write is not used: the log says why, everybody signs in again and the file is written anew. A disk that cannot be written does not stop sign-ins; the file is removed rather than left without a change.
+- **Portal sign-ins are kept over a restart.** The session cookie is stored as a SHA-256 digest only (`state/portal-sessions/`). A page that was open before the restart can still be submitted. A session still ends 8 hours after the sign-in (downtime counts), at a sign-out, and when its user is deleted, disabled or given another role or password, also when that was done in `config.toml` while the server was down.
+- **Report links are kept over a restart.** A `download_url` or `zabbix://reports/<id>` handed out before a restart opens until its own lifetime ends. The files in `state/reports/` are named by a digest of the report id, so a listing of the directory is not a list of working links.
+- **Background tasks are kept over a restart.** A finished task still answers `tasks/get` and `tasks/result` for the rest of its lifetime. A task that was running is answered as `failed`, with the message that the server was restarted while it ran and that the request has to be submitted again; before, it was an unknown task.
 - **Docker: a `state` volume** in `docker-compose.yml`, and the image creates `/etc/zabbix-mcp/state` owned by the service account. Stored charts (`state/charts`) outlive a recreated container with it as well.
+- **README: "What a restart keeps and what it resets"**, with what is still reset (MCP sessions, a sign-in in progress, a prepared write, counters) and what a client does about it.
 
 ### Fixed
 
+- **"Last Used", the last address and the request count of an MCP token are kept over a restart** (`state/token-activity.json`, keyed by the token's name in `config.toml`, no token value). Before, every token read "Never" after a restart, and a token in use could be taken for an unused one. The token's page says since when the count runs.
+- **The portal's Restart button stops the server in order.** It ended the process at once: up to 30 seconds of usage statistics were lost and running calls were cut.
 - **A caller one session below `[limits] sessions_per_caller` was refused one session early** (HTTP 429) when its next `initialize` arrived while the previous one was still being answered: the new session was counted twice for that moment. Only visible with a limit of a few sessions; the default is 5,000.
+- **`docs/OAUTH.md` said that clients re-authorize by themselves after a restart.** They could not: the refresh token was gone with the rest.
 
 ## v1.51.1 - 2026-12-25
 
