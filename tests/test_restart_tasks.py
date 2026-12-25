@@ -240,8 +240,10 @@ class TestWhatEndedATaskBeforeEndsItAfterARestart(_Case):
         self.assertLessEqual(entry.created_monotonic, time.monotonic())
 
     async def test_only_the_caller_that_created_it_gets_it(self):
-        reset = self.as_caller("alice")
-        self.addCleanup(current_token_info.reset, reset)
+        self.as_caller("alice")
+        # set, not reset: before Python 3.11 the clean-up of an async test
+        # runs in another context than the test, where a token cannot be used
+        self.addCleanup(current_token_info.set, None)
         first = self.store()
         extension = task_store.build_tasks_extension(first, {"report_generate"})
 

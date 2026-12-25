@@ -352,7 +352,11 @@ class TestCleaningARecord(unittest.TestCase):
                         and isinstance(node.func.value, ast.Name) and node.func.value.id in ("logger", "log", "_log")
                         and node.args and not isinstance(node.args[0], ast.Constant)):
                     found.append(f"{path.name}:{ast.unparse(node.args[0])}")
-        self.assertEqual(found, ["config.py:_message"], "that one is put together from constants")
+        # config.py puts its line together from constants; reporting/store.py
+        # hands a constant of each of its call sites to one "at most once a
+        # minute" helper
+        self.assertEqual(sorted(found), ["config.py:_message", "store.py:message"],
+                         "those two are constants; anything else formats a value into the wording")
 
 
 @unittest.skipUnless(AVAILABLE, "needs the otel extra")
