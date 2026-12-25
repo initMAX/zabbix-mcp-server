@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.51.1 - 2026-12-24
+## v1.51.1 - 2026-12-25
 
 A security release. It fixes a report against the admin portal of v1.51 (an operator could take over a token that reads `GET /metrics`) and what a full code audit made after it found: the same gap for OAuth clients, form pages that took a `HEAD` request for a submission, several ways a server could end up without authentication after a restart, and limits that were missing on what a caller without a login can make the server store.
 
