@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.51.2 - 2026-12-26
+## v1.51.2 - 2026-12-25
 
 A restart of the server, an upgrade or a recreated container no longer ends what people and clients were in the middle of. Until now every restart ended every OAuth sign-in (a person had to sign in again in a browser before the client had its tools back), signed everybody out of the portal, broke report links and forgot background tasks.
 
